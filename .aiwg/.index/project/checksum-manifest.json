@@ -1,0 +1,141 @@
+{
+  "version": 1,
+  "generated": "2026-10-28T15:39:35.725Z",
+  "entries": {
+    ".aiwg/AIWG.md": {
+      "checksum": "374b0f8405aa88e4",
+      "mtime": "2026-10-28T15:36:47.454Z",
+      "size": 4014
+    },
+    ".aiwg/architecture/README.md": {
+      "checksum": "da6d146e2dc941ed",
+      "mtime": "2026-10-28T15:39:23.061Z",
+      "size": 339
+    },
+    ".aiwg/cli-extensions.json": {
+      "checksum": "19b7383b57404131",
+      "mtime": "2026-10-28T15:36:45.610Z",
+      "size": 11209
+    },
+    ".aiwg/frameworks/forensics-complete/chain-of-custody.md": {
+      "checksum": "e6ca03fc979114fc",
+      "mtime": "2026-10-28T15:36:44.271Z",
+      "size": 6322
+    },
+    ".aiwg/frameworks/knowledge-base/index.md": {
+      "checksum": "0a3745f5a0c5c39e",
+      "mtime": "2026-10-28T15:36:44.271Z",
+      "size": 9
+    },
+    ".aiwg/frameworks/registry.json": {
+      "checksum": "bca08fcd485d3a4d",
+      "mtime": "2026-10-28T15:36:44.272Z",
+      "size": 1141
+    },
+    ".aiwg/index.md": {
+      "checksum": "c2f10d843c579236",
+      "mtime": "2026-10-28T15:39:23.061Z",
+      "size": 1609
+    },
+    ".aiwg/intake/option-matrix.md": {
+      "checksum": "7b09085cf45f9ff9",
+      "mtime": "2026-10-28T15:38:13.790Z",
+      "size": 1468
+    },
+    ".aiwg/intake/project-intake.md": {
+      "checksum": "78e3dd52b0143df1",
+      "mtime": "2026-10-28T15:38:13.788Z",
+      "size": 5783
+    },
+    ".aiwg/intake/solution-profile.md": {
+      "checksum": "6973d55170ab88c5",
+      "mtime": "2026-10-28T15:38:13.789Z",
+      "size": 1712
+    },
+    ".aiwg/receipts/providers/claude.project.evidence.json": {
+      "checksum": "e8b4fdf9bbff964f",
+      "mtime": "2026-10-28T15:36:47.464Z",
+      "size": 201
+    },
+    ".aiwg/requirements/supplementary-spec.md": {
+      "checksum": "6457cab7d95909f1",
+      "mtime": "2026-10-28T15:39:23.059Z",
+      "size": 4320
+    },
+    ".aiwg/requirements/use-cases.md": {
+      "checksum": "7cca4d06394acc7c",
+      "mtime": "2026-10-28T15:39:23.058Z",
+      "size": 3898
+    },
+    ".aiwg/research/provenance/records/README.prov.yaml": {
+      "checksum": "086dc59acf1f10f9",
+      "mtime": "2026-10-28T15:39:23.086Z",
+      "size": 1901
+    },
+    ".aiwg/research/provenance/records/defect-register.prov.yaml": {
+      "checksum": "28d9d8c505c36cb9",
+      "mtime": "2026-10-28T15:39:23.086Z",
+      "size": 2439
+    },
+    ".aiwg/research/provenance/records/option-matrix.prov.yaml": {
+      "checksum": "7097daf9d7c99ceb",
+      "mtime": "2026-10-28T15:39:23.085Z",
+      "size": 3840
+    },
+    ".aiwg/research/provenance/records/project-intake.prov.yaml": {
+      "checksum": "07f8d24d7722b2eb",
+      "mtime": "2026-10-28T15:39:23.085Z",
+      "size": 4939
+    },
+    ".aiwg/research/provenance/records/risk-list.prov.yaml": {
+      "checksum": "148a36e8d9d21666",
+      "mtime": "2026-10-28T15:39:23.085Z",
+      "size": 2729
+    },
+    ".aiwg/research/provenance/records/solution-profile.prov.yaml": {
+      "checksum": "3296108fc564ec0d",
+      "mtime": "2026-10-28T15:39:23.085Z",
+      "size": 2786
+    },
+    ".aiwg/research/provenance/records/supplementary-spec.prov.yaml": {
+      "checksum": "8704d69c6a867ec2",
+      "mtime": "2026-10-28T15:39:23.085Z",
+      "size": 4435
+    },
+    ".aiwg/research/provenance/records/test-strategy.prov.yaml": {
+      "checksum": "0293c83c02bdab28",
+      "mtime": "2026-10-28T15:39:23.085Z",
+      "size": 2741
+    },
+    ".aiwg/research/provenance/records/use-cases.prov.yaml": {
+      "checksum": "7256ef7797845b41",
+      "mtime": "2026-10-28T15:39:23.085Z",
+      "size": 5864
+    },
+    ".aiwg/risks/risk-list.md": {
+      "checksum": "edc5de76c6fa07b4",
+      "mtime": "2026-10-28T15:39:23.059Z",
+      "size": 2535
+    },
+    ".aiwg/testing/defect-register.md": {
+      "checksum": "dda8b3c6a12b982f",
+      "mtime": "2026-10-28T15:39:23.060Z",
+      "size": 879
+    },
+    ".aiwg/testing/test-strategy.md": {
+      "checksum": "553c1a36097babdb",
+      "mtime": "2026-10-28T15:39:23.059Z",
+      "size": 2295
+    },
+    "WORKSPACE.md": {
+      "checksum": "700f0c267e01f7c8",
+      "mtime": "2026-10-28T15:39:35.233Z",
+      "size": 3669
+    },
+    "AIWG.md": {
+      "checksum": "4fe9cf57f0d6fd15",
+      "mtime": "2026-10-28T15:36:47.456Z",
+      "size": 5875
+    }
+  }
+}

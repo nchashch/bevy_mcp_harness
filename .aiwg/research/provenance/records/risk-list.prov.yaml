@@ -1,0 +1,63 @@
+metadata:
+  schema_version: "1.0.0"
+  created_at: "2026-10-28T15:39:23Z"
+  description: "Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)"
+entity:
+  id: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
+  type: "document"
+  created_at: "2026-10-28T15:39:23Z"
+  checksum: "sha256:edc5de76c6fa07b4b6a91e1851e8c13a9d4f3f0f79ad7d5fa6209a60a6bc560a"
+  size_bytes: 2535
+activity:
+  id: "urn:aiwg:activity:derivation:risk-list:1"
+  type: "derivation"
+  started_at: "2026-10-28T15:39:23Z"
+  ended_at: "2026-10-28T15:39:23Z"
+  description: "Derived from the repository records cited in the page"
+agent:
+  id: "urn:aiwg:agent:claude-opus-5-5"
+  type: "ai_assistant"
+  name: "Claude Code"
+  tool: "claude-opus-5-5"
+relationships:
+  wasGeneratedBy:
+    entity: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
+    activity: "urn:aiwg:activity:derivation:risk-list:1"
+    time: "2026-10-28T15:39:23Z"
+  used:
+    - activity: "urn:aiwg:activity:derivation:risk-list:1"
+      entity: "urn:aiwg:artifact:AGENTS.md"
+      role: "source_record"
+    - activity: "urn:aiwg:activity:derivation:risk-list:1"
+      entity: "urn:aiwg:artifact:docs/agents/adr/0004-agent-guides-bundled-into-the-binary.md"
+      role: "source_record"
+    - activity: "urn:aiwg:activity:derivation:risk-list:1"
+      entity: "urn:aiwg:artifact:docs/agents/bug_reports/bug_0001.md"
+      role: "source_record"
+    - activity: "urn:aiwg:activity:derivation:risk-list:1"
+      entity: "urn:aiwg:artifact:docs/agents/skills/playtest.md"
+      role: "source_record"
+  wasDerivedFrom:
+    - entity: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
+      source: "urn:aiwg:artifact:AGENTS.md"
+      derivation_type: "derives_from"
+      activity: "urn:aiwg:activity:derivation:risk-list:1"
+    - entity: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
+      source: "urn:aiwg:artifact:docs/agents/adr/0004-agent-guides-bundled-into-the-binary.md"
+      derivation_type: "derives_from"
+      activity: "urn:aiwg:activity:derivation:risk-list:1"
+    - entity: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
+      source: "urn:aiwg:artifact:docs/agents/bug_reports/bug_0001.md"
+      derivation_type: "derives_from"
+      activity: "urn:aiwg:activity:derivation:risk-list:1"
+    - entity: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
+      source: "urn:aiwg:artifact:docs/agents/skills/playtest.md"
+      derivation_type: "derives_from"
+      activity: "urn:aiwg:activity:derivation:risk-list:1"
+  wasAssociatedWith:
+    activity: "urn:aiwg:activity:derivation:risk-list:1"
+    agent: "urn:aiwg:agent:claude-opus-5-5"
+    role: "primary_author"
+  wasAttributedTo:
+    entity: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
+    agent: "urn:aiwg:agent:claude-opus-5-5"

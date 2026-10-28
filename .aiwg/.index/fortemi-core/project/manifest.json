@@ -1,0 +1,17 @@
+{
+  "schema_version": "aiwg.fortemi.core-sync.v1",
+  "backend": "fortemi-core",
+  "graph": "project",
+  "generated_at": "2026-10-28T15:39:35.727Z",
+  "export_path": ".aiwg/.index/fortemi-core/project/aiwg-fortemi-index-v2.json",
+  "export_schema_version": "aiwg.fortemi.index.export.v2",
+  "export_checksum": "8b8d570db5d94a4762e4e12efc17250bf59b5fcf77d3033a805b9e2ddccb7123",
+  "item_count": 27,
+  "skos_coverage": {
+    "records_with_concepts": 27,
+    "total_records": 27,
+    "ratio": 1
+  },
+  "status": "unchanged",
+  "source_index_built_at": "2026-10-28T15:39:35.724Z"
+}

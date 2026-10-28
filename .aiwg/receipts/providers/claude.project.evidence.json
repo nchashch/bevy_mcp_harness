@@ -1,0 +1,7 @@
+{
+  "schemaVersion": "aiwg.provider-transformation-evidence-state.v1",
+  "recordedAt": "2026-10-28T15:36:47.464Z",
+  "provider": "claude",
+  "scope": "project",
+  "disposition": "source-unavailable"
+}

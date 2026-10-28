@@ -1,0 +1,464 @@
+{
+  "version": "1.0.0",
+  "extractorVersion": "2026.08.24.1",
+  "builtAt": "2026-10-28T15:39:35.724Z",
+  "buildTimeMs": 27,
+  "entries": {
+    ".aiwg/AIWG.md": {
+      "path": ".aiwg/AIWG.md",
+      "type": "document",
+      "phase": "other",
+      "title": "AIWG.md",
+      "tags": [],
+      "created": "2026-10-28T15:36:47.454Z",
+      "updated": "2026-10-28T15:36:47.454Z",
+      "checksum": "374b0f8405aa88e4",
+      "summary": "<!-- aiwg-managed --> <!-- Normalized project-local AIWG context. Operator notes may live outside AIWG-managed blocks. --> This file is the stable `.aiwg/AIWG.md` entry point for AIWG skills, rules, and generated provider context. <!-- aiwg-context-finalization:START --> This section is synthesized after template emission from the current workspace state. Preserve operator-authored content outside AIWG-managed blocks; rerun `aiwg regenerate` to refresh this section after provider, framework, or",
+      "dependencies": [
+        "github.com"
+      ],
+      "markdownLinks": [
+        "./aiwg.config"
+      ],
+      "dependents": [
+        "AIWG.md"
+      ]
+    },
+    ".aiwg/architecture/README.md": {
+      "path": ".aiwg/architecture/README.md",
+      "type": "document",
+      "phase": "architecture",
+      "title": "Architecture",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.060Z",
+      "updated": "2026-10-28T15:39:23.061Z",
+      "checksum": "da6d146e2dc941ed",
+      "summary": "Kept outside `.aiwg/` and not copied here: - **Current state:** @AGENTS.md (\"What this is\", \"Headless support\", \"Hard-won invariants\"); the load-bearing doc comments in `src/headless.rs` and `src/brp.rs`. - **Decisions:** @docs/agents/adr/README.md (ADRs 0001–0011). Record new decisions as ADRs in `docs/agents/adr/`.",
+      "dependencies": [
+        "AGENTS.md",
+        "docs/agents/adr/README.md"
+      ],
+      "dependents": []
+    },
+    ".aiwg/cli-extensions.json": {
+      "path": ".aiwg/cli-extensions.json",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:36:44.631Z",
+      "updated": "2026-10-28T15:36:45.610Z",
+      "checksum": "19b7383b57404131",
+      "summary": "{   \"century-readiness\": {     \"source\": \"/home/a/.local/lib/node_modules/aiwg/agentic/code/addons/century-readiness/commands\",     \"description\": \"Review long-horizon obligations, dependencies, replacement paths, and meaning packages\",     \"subcommands\": {",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/frameworks/forensics-complete/chain-of-custody.md": {
+      "path": ".aiwg/frameworks/forensics-complete/chain-of-custody.md",
+      "type": "document",
+      "phase": "other",
+      "title": "Chain of Custody Log",
+      "tags": [],
+      "created": "2026-10-28T15:36:44.271Z",
+      "updated": "2026-10-28T15:36:44.271Z",
+      "checksum": "e6ca03fc979114fc",
+      "summary": "> This document records the collection, transfer, and storage of all evidence for the referenced case. > Every person who handles evidence MUST log a transfer entry. Gaps in custody chain may compromise > the admissibility of evidence. Complete all fields — do not leave entries blank. --- | Field | Value |",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/frameworks/knowledge-base/index.md": {
+      "path": ".aiwg/frameworks/knowledge-base/index.md",
+      "type": "document",
+      "phase": "other",
+      "title": "Index",
+      "tags": [],
+      "created": "2026-10-28T15:36:44.271Z",
+      "updated": "2026-10-28T15:36:44.271Z",
+      "checksum": "0a3745f5a0c5c39e",
+      "summary": "",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/frameworks/registry.json": {
+      "path": ".aiwg/frameworks/registry.json",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:36:44.272Z",
+      "updated": "2026-10-28T15:36:44.272Z",
+      "checksum": "bca08fcd485d3a4d",
+      "summary": "{   \"version\": \"1.0.0\",   \"created\": \"2026-10-28T15:36:44.272Z\",   \"frameworks\": [     {",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/index.md": {
+      "path": ".aiwg/index.md",
+      "type": "document",
+      "phase": "other",
+      "title": "SDLC Index — bevy_mcp_harness",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.061Z",
+      "updated": "2026-10-28T15:39:23.061Z",
+      "checksum": "c2f10d843c579236",
+      "summary": "_Generated: 2026-10-28 — 9 pages · consumer `sdlc-complete` · workspace `noetic-basho-technologies` (root: `../aiwg`)_ Derived pages cite their sources with `@path` mentions; provenance records are in `.aiwg/research/provenance/records/`. Authoritative: `AGENTS.md`, `docs/agents/adr/`, `docs/agents/bug_reports/`, `docs/agents/skills/`. - [Project intake](intake/project-intake.md) — localhost BRP + MCP tool surface for agent QA of Bevy apps; 0.4.0 on crates.io; used by four studio projects - [Sol",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/intake/option-matrix.md": {
+      "path": ".aiwg/intake/option-matrix.md",
+      "type": "document",
+      "phase": "intake",
+      "title": "Option Matrix (Project Context and Priorities)",
+      "tags": [],
+      "created": "2026-10-28T15:38:13.789Z",
+      "updated": "2026-10-28T15:38:13.790Z",
+      "checksum": "7b09085cf45f9ff9",
+      "summary": "| Field | Value | |---|---| | Derived from | `AGENTS.md`, ADRs 0001, 0002, 0004, 0007 | | Source state | `de20c66`, 2026-10-28 | - A dev-time library for agents; its users are Bevy hosts and the agents driving them.",
+      "dependencies": [
+        "AGENTS.md",
+        "docs/agents/adr/0001-extract-the-agent-tool-api-into-a-reusable-crate.md",
+        "docs/agents/adr/0002-generalization-boundary-what-stays-generic.md",
+        "docs/agents/adr/0004-agent-guides-bundled-into-the-binary.md",
+        "docs/agents/adr/0006-pre-flight-preconditions-and-no-pddl-planner.md",
+        "docs/agents/adr/0007-token-efficiency-tool-set.md"
+      ],
+      "dependents": [
+        ".aiwg/intake/project-intake.md"
+      ]
+    },
+    ".aiwg/intake/project-intake.md": {
+      "path": ".aiwg/intake/project-intake.md",
+      "type": "document",
+      "phase": "intake",
+      "title": "Project Intake Form (Existing System)",
+      "tags": [],
+      "created": "2026-10-28T15:38:13.787Z",
+      "updated": "2026-10-28T15:38:13.788Z",
+      "checksum": "78e3dd52b0143df1",
+      "summary": "| Field | Value | |---|---| | Project | bevy_mcp_harness (crate `bevy_mcp_harness`) | | Repository | `github.com/nchashch/bevy_mcp_harness` (branch `main`; 39 commits, 2026-10-08 to 2026-10-09); crates.io 0.4.0 (2026-10-09) | | Intake type | Existing system (brownfield), generated by `intake-from-codebase` |",
+      "dependencies": [
+        "AGENTS.md",
+        ".aiwg/intake/solution-profile.md",
+        ".aiwg/intake/option-matrix.md",
+        ".aiwg/requirements/use-cases.md",
+        ".aiwg/requirements/supplementary-spec.md",
+        ".aiwg/risks/risk-list.md",
+        ".aiwg/testing/test-strategy.md",
+        ".aiwg/testing/defect-register.md",
+        "CHANGELOG.md",
+        "docs/agents/adr/README.md",
+        "docs/agents/adr/0001-extract-the-agent-tool-api-into-a-reusable-crate.md",
+        "docs/agents/adr/0002-generalization-boundary-what-stays-generic.md",
+        "docs/agents/adr/0003-host-owned-vs-harness-owned-headless-rendering.md",
+        "docs/agents/adr/0007-token-efficiency-tool-set.md",
+        "docs/agents/bug_reports/bug_0001.md",
+        "docs/agents/skills/playtest.md"
+      ],
+      "dependents": []
+    },
+    ".aiwg/intake/solution-profile.md": {
+      "path": ".aiwg/intake/solution-profile.md",
+      "type": "document",
+      "phase": "intake",
+      "title": "Solution Profile (Current System)",
+      "tags": [],
+      "created": "2026-10-28T15:38:13.788Z",
+      "updated": "2026-10-28T15:38:13.789Z",
+      "checksum": "6973d55170ab88c5",
+      "summary": "| Field | Value | |---|---| | Derived from | `AGENTS.md`, ADRs 0001–0011, bug_0001, CI workflow | | Source state | `de20c66`, 2026-10-28 | **Published developer tool (0.x), used by four studio projects.** Strong design records (11 ADRs, an API friction log, hard-won invariants in `AGENTS.md` and load-bearing doc comments) and a \"verify by running\" rule with the headless example as the fixture. Since 2026-10-09 the code has been idle while its documentation drifted, and one open defect affects ev",
+      "dependencies": [
+        "AGENTS.md",
+        "docs/agents/adr/README.md",
+        "docs/agents/bug_reports/bug_0001.md",
+        "docs/agents/api-friction.md"
+      ],
+      "dependents": [
+        ".aiwg/intake/project-intake.md"
+      ]
+    },
+    ".aiwg/receipts/providers/claude.project.evidence.json": {
+      "path": ".aiwg/receipts/providers/claude.project.evidence.json",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:36:47.464Z",
+      "updated": "2026-10-28T15:36:47.464Z",
+      "checksum": "e8b4fdf9bbff964f",
+      "summary": "{   \"schemaVersion\": \"aiwg.provider-transformation-evidence-state.v1\",   \"recordedAt\": \"2026-10-28T15:36:47.464Z\",   \"provider\": \"claude\",   \"scope\": \"project\",",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/requirements/supplementary-spec.md": {
+      "path": ".aiwg/requirements/supplementary-spec.md",
+      "type": "document",
+      "phase": "requirements",
+      "title": "Supplementary Specification (Non-Functional Requirements)",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.058Z",
+      "updated": "2026-10-28T15:39:23.059Z",
+      "checksum": "6457cab7d95909f1",
+      "summary": "| Field | Value | |---|---| | Template | `requirements/supplementary-spec-template.md` | | Derived from | `AGENTS.md` (\"Rules\", \"Hard-won invariants\", \"Headless support\", \"Configuration\"), ADRs 0003, 0007, `.github/workflows/ci.yml` | | Source state | `de20c66`, 2026-10-28 |",
+      "dependencies": [
+        "AGENTS.md",
+        "docs/agents/adr/0002-generalization-boundary-what-stays-generic.md",
+        "docs/agents/adr/0003-host-owned-vs-harness-owned-headless-rendering.md",
+        "docs/agents/adr/0004-agent-guides-bundled-into-the-binary.md",
+        "docs/agents/adr/0007-token-efficiency-tool-set.md",
+        "docs/agents/adr/0011-always-full-res-captures-and-annotation-workflow.md",
+        "docs/agents/bug_reports/bug_0001.md"
+      ],
+      "dependents": [
+        ".aiwg/intake/project-intake.md",
+        ".aiwg/testing/test-strategy.md"
+      ]
+    },
+    ".aiwg/requirements/use-cases.md": {
+      "path": ".aiwg/requirements/use-cases.md",
+      "type": "use-case",
+      "phase": "requirements",
+      "title": "Use-Case Briefs",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.057Z",
+      "updated": "2026-10-28T15:39:23.058Z",
+      "checksum": "7cca4d06394acc7c",
+      "summary": "| Field | Value | |---|---| | Template | `requirements/use-case-brief-template.md` (one brief per section) | | Derived from | `AGENTS.md` (\"What this is\", \"Extension points\", \"Configuration\", \"Commands\"), ADRs 0001–0011, `docs/agents/skills/playtest.md` | | Source state | `de20c66`, 2026-10-28 |",
+      "dependencies": [
+        "AGENTS.md",
+        "docs/agents/adr/0003-host-owned-vs-harness-owned-headless-rendering.md",
+        "docs/agents/adr/0005-extension-ergonomics-from-the-first-host-adoption.md",
+        "docs/agents/adr/0006-pre-flight-preconditions-and-no-pddl-planner.md",
+        "docs/agents/adr/0007-token-efficiency-tool-set.md",
+        "docs/agents/adr/0008-entity-to-pixel-correlation.md",
+        "docs/agents/adr/0009-render-debug-views-on-screenshots.md",
+        "docs/agents/adr/0010-batched-debug-views.md",
+        "docs/agents/adr/0011-always-full-res-captures-and-annotation-workflow.md",
+        "docs/agents/bug_reports/bug_0001.md",
+        "docs/agents/skills/playtest.md"
+      ],
+      "dependents": [
+        ".aiwg/intake/project-intake.md"
+      ]
+    },
+    ".aiwg/research/provenance/records/README.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/README.prov.yaml",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.086Z",
+      "updated": "2026-10-28T15:39:23.086Z",
+      "checksum": "086dc59acf1f10f9",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/research/provenance/records/defect-register.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/defect-register.prov.yaml",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.085Z",
+      "updated": "2026-10-28T15:39:23.086Z",
+      "checksum": "28d9d8c505c36cb9",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/research/provenance/records/option-matrix.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/option-matrix.prov.yaml",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.085Z",
+      "updated": "2026-10-28T15:39:23.085Z",
+      "checksum": "7097daf9d7c99ceb",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/research/provenance/records/project-intake.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/project-intake.prov.yaml",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.084Z",
+      "updated": "2026-10-28T15:39:23.085Z",
+      "checksum": "07f8d24d7722b2eb",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/research/provenance/records/risk-list.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/risk-list.prov.yaml",
+      "type": "risk",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.085Z",
+      "updated": "2026-10-28T15:39:23.085Z",
+      "checksum": "148a36e8d9d21666",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/research/provenance/records/solution-profile.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/solution-profile.prov.yaml",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.085Z",
+      "updated": "2026-10-28T15:39:23.085Z",
+      "checksum": "3296108fc564ec0d",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/research/provenance/records/supplementary-spec.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/supplementary-spec.prov.yaml",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.085Z",
+      "updated": "2026-10-28T15:39:23.085Z",
+      "checksum": "8704d69c6a867ec2",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/research/provenance/records/test-strategy.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/test-strategy.prov.yaml",
+      "type": "document",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.085Z",
+      "updated": "2026-10-28T15:39:23.085Z",
+      "checksum": "0293c83c02bdab28",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/research/provenance/records/use-cases.prov.yaml": {
+      "path": ".aiwg/research/provenance/records/use-cases.prov.yaml",
+      "type": "use-case",
+      "phase": "other",
+      "title": "Untitled",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.085Z",
+      "updated": "2026-10-28T15:39:23.085Z",
+      "checksum": "7256ef7797845b41",
+      "summary": "metadata:   schema_version: \"1.0.0\"   created_at: \"2026-10-28T15:39:23Z\"   description: \"Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)\" entity:",
+      "dependencies": [],
+      "dependents": []
+    },
+    ".aiwg/risks/risk-list.md": {
+      "path": ".aiwg/risks/risk-list.md",
+      "type": "risk",
+      "phase": "risks",
+      "title": "Risk List",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.059Z",
+      "updated": "2026-10-28T15:39:23.059Z",
+      "checksum": "edc5de76c6fa07b4",
+      "summary": "| Field | Value | |---|---| | Template | `management/risk-list-template.md` | | Derived from | `AGENTS.md`, ADRs 0004, 0009, bug_0001, `Cargo.toml`, consumers' manifests (2026-10-28) | | Source state | `de20c66`, 2026-10-28 |",
+      "dependencies": [
+        "AGENTS.md",
+        "docs/agents/adr/0004-agent-guides-bundled-into-the-binary.md",
+        "docs/agents/bug_reports/bug_0001.md",
+        "docs/agents/skills/playtest.md"
+      ],
+      "dependents": [
+        ".aiwg/intake/project-intake.md"
+      ]
+    },
+    ".aiwg/testing/defect-register.md": {
+      "path": ".aiwg/testing/defect-register.md",
+      "type": "document",
+      "phase": "testing",
+      "title": "Defect Register",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.059Z",
+      "updated": "2026-10-28T15:39:23.060Z",
+      "checksum": "dda8b3c6a12b982f",
+      "summary": "| Field | Value | |---|---| | Derived from | `docs/agents/bug_reports/README.md`, bug_0001 (both uncommitted), `docs/agents/api-friction.md` | | Source state | `de20c66`, 2026-10-28 | An index; the bug reports are authoritative.",
+      "dependencies": [
+        "docs/agents/bug_reports/README.md",
+        "docs/agents/bug_reports/bug_0001.md",
+        "docs/agents/api-friction.md"
+      ],
+      "dependents": [
+        ".aiwg/intake/project-intake.md"
+      ]
+    },
+    ".aiwg/testing/test-strategy.md": {
+      "path": ".aiwg/testing/test-strategy.md",
+      "type": "document",
+      "phase": "testing",
+      "title": "Test Strategy",
+      "tags": [],
+      "created": "2026-10-28T15:39:23.059Z",
+      "updated": "2026-10-28T15:39:23.059Z",
+      "checksum": "553c1a36097babdb",
+      "summary": "| Field | Value | |---|---| | Template | `test/test-strategy-template.md` (condensed) | | Derived from | `AGENTS.md` (\"Rules\", \"Commands\"), `.github/workflows/ci.yml`, `src/*` tests | | Source state | `de20c66`, 2026-10-28 |",
+      "dependencies": [
+        ".aiwg/testing/defect-register.md.",
+        ".aiwg/requirements/supplementary-spec.md",
+        "AGENTS.md",
+        "docs/agents/skills/bugreport.md",
+        "docs/agents/skills/playtest.md",
+        "docs/agents/api-friction.md"
+      ],
+      "dependents": [
+        ".aiwg/intake/project-intake.md"
+      ]
+    },
+    "WORKSPACE.md": {
+      "path": "WORKSPACE.md",
+      "type": "document",
+      "phase": "other",
+      "title": "WORKSPACE.md",
+      "tags": [],
+      "created": "2026-10-28T15:36:47.451Z",
+      "updated": "2026-10-28T15:39:35.233Z",
+      "checksum": "700f0c267e01f7c8",
+      "summary": "<!-- aiwg-managed --> <!-- Generated structure by AIWG; operator content is protected by markers. --> <!-- AIWG:workspace-context:start --> This file is the canonical provider-neutral home for project and operator context. Provider startup files are generated adapters: they direct the harness here first,",
+      "dependencies": [
+        "AGENTS.md"
+      ],
+      "markdownLinks": [
+        "./AIWG.md",
+        ".aiwg/aiwg.config",
+        ".aiwg/quickref.json"
+      ],
+      "dependents": []
+    },
+    "AIWG.md": {
+      "path": "AIWG.md",
+      "type": "document",
+      "phase": "other",
+      "title": "AIWG.md",
+      "tags": [],
+      "created": "2026-10-28T15:36:47.456Z",
+      "updated": "2026-10-28T15:36:47.456Z",
+      "checksum": "4fe9cf57f0d6fd15",
+      "summary": "<!-- aiwg-managed --> <!-- CLAUDE.md companion for non-Claude providers. --> CLAUDE.md was not found at project root. AIWG.md normally mirrors that content. See [.aiwg/AIWG.md](.aiwg/AIWG.md) for the project framework context. <!-- AIWG-PARALLELISM-CAP:START -->",
+      "dependencies": [
+        "github.com"
+      ],
+      "markdownLinks": [
+        ".aiwg/AIWG.md",
+        "./.aiwg/aiwg.config"
+      ],
+      "dependents": [
+        "WORKSPACE.md"
+      ]
+    }
+  }
+}
