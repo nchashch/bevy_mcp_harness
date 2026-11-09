@@ -305,6 +305,36 @@ equivalent). Wheel `unit` is `Line` (default) or `Pixel`.
 state in `game/ui` rows; the whole click → hit-test → signal/Interaction
 pipeline is the real one.
 
+**Clicking the world (mesh/sprite picking, `ViewportNode`s) on a headless
+host needs a primary `Window` entity.** UI clicks work without one (the UI
+backend hit-tests nodes directly), but bevy_picking 0.20's ray backends
+don't: `RayMap::repopulate` only casts a ray when
+`Location::is_in_viewport` passes, and that returns `false` whenever
+`primary_window.single()` fails — before it even compares the pointer's
+target with the camera's, so an image target (the offscreen texture, or a
+`ViewportNode`'s forwarded pointer) never gets a ray. Symptom: `move_to` and
+`button` calls succeed, `game/ui` shows the hover, but no `Pointer<…>` event
+ever reaches a mesh (`RayMap` stays empty for every pointer). Fix, in the
+host's headless composition: give `WindowPlugin` a primary window. Without
+winit it never gets a native handle (`RawHandleWrapper`), so the renderer
+never extracts it, and the harness still targets the offscreen texture:
+
+```rust
+.set(bevy::window::WindowPlugin {
+    // A Window entity with no OS window behind it: bevy_picking's ray
+    // casting requires a primary window even for image targets.
+    primary_window: Some(Window::default()),
+    exit_condition: ExitCondition::DontExit,
+    ..default()
+})
+```
+
+`examples/headless.rs --render` composes this way. **Verified live**
+(bevy_markup's `canvas` example, offscreen, 2026-11-09): with
+`primary_window: None` a drag over a 3D portrait did nothing; with the
+window it turned the model through mesh picking, and a click changed its
+armor.
+
 **The gotcha that cost real debugging time, same shape as the gamepad
 analog/digital one**: `AccumulatedMouseMotion`/`AccumulatedMouseScroll` cannot
 be set with a direct `world.insert_resource(...)` — Bevy's own
@@ -561,6 +591,7 @@ from the same tables `game/mouse` clicks in:
 | `game/screenshot` errors "no rendering enabled" | Host configured `no_render` — correct behavior | Use `game/ui` + BRP queries, or relaunch rendered |
 | `game/state` returns `{}` | The host registered no `state_snapshot` hook | Ask for the hook, or fall back to BRP `world.query` on the game's own components |
 | Test results look impossible / old behavior | Stale binary from a failed build | Rebuild, `grep -cE "^error"` must be 0 |
+| Mouse clicks hit UI but never meshes/sprites on a headless host: `Pointer<…>` events never reach world entities, `RayMap` is empty | bevy_picking 0.20's ray casting requires a primary `Window` entity even for image targets (§4b) | Compose the headless host with `primary_window: Some(Window::default())` (no winit: no OS window is created) |
 | `pkill -f` kills your own test command | `-f` matches your shell's own command line | Use `pkill -x` |
 | Rendered host hangs at startup: log stops after `SystemInfo`, no `AdapterInfo`, no window | NVIDIA's Vulkan ICD calls `XOpenDisplay` during instance creation whenever `DISPLAY` is set; a wedged or never-started Xwayland leaves that `connect` blocked forever (main thread in `unix_wait_for_peer`; `ss -xl` shows `/tmp/.X11-unix/X0` with a full backlog, `LISTEN 1 1`) | Launch with `env -u DISPLAY` (winit uses Wayland anyway); restarting the compositor restores Xwayland. Not an app bug |
 
@@ -692,6 +723,10 @@ For a game/app that wants to be drivable by this playbook:
 - Windowed app: `BevyMcpHarnessPlugin::default()`. Headless agent host: compose
   without winit yourself (see `examples/headless.rs`) and set
   `offscreen_size: Some(...)`; add `no_render: true` for GPU-less hosts.
+- Headless host whose tests click the world (mesh/sprite picking, drags,
+  `ViewportNode`s): keep a primary `Window` entity
+  (`primary_window: Some(Window::default())`) — bevy_picking's ray casting
+  needs one even offscreen (§4b).
 - Register a `state_snapshot` hook so `game/state` carries your game's real
   state (position, health, app states) — this is what makes the data-first
   workflow (§6) possible at all.

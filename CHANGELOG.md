@@ -9,6 +9,16 @@ Before 1.0, a minor version bump (0.2 → 0.3) may contain breaking changes.
 The design history behind these changes lives in
 [`docs/agents/adr/`](docs/agents/adr/README.md).
 
+## [Unreleased]
+
+### Changed
+
+- `examples/headless.rs --render` composes with a primary `Window` entity (no OS window:
+  winit stays off). bevy_picking 0.20 casts no ray without a primary window, even for image
+  targets, so mouse clicks on a headless host reached UI nodes but never meshes or sprites.
+  The README, `AGENTS.md` and the playtest guide (§4b, §7, §11) describe the setup for hosts
+  whose tests click the world.
+
 ## [0.4.0] - 2026-10-09
 
 ### Changed

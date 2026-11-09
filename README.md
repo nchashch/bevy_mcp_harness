@@ -96,6 +96,14 @@ for hosts with existing headless camera machinery: they keep their own target/re
 harness adds only the cursor overlay. `no_render: true` additionally runs with no wgpu/Vulkan
 at all — UI layout, `game/ui`, hover, and clicks still work; screenshots return a clean error.
 
+Mouse-driven tests of the world itself (mesh or sprite picking, dragging a 3D model, clicking
+through a `ViewportNode`) need one more thing on a headless host: a primary `Window` entity.
+bevy_picking 0.20 casts no ray without one, even for image targets, so clicks reach UI nodes
+but never meshes. Compose with `WindowPlugin { primary_window: Some(Window::default()), .. }`:
+without winit no OS window is created, and the harness still renders and points into its
+offscreen texture (`examples/headless.rs --render` does this; details in the playtest guide,
+§4b).
+
 Customization beyond the config fields (`state_snapshot`, `client_info_host` for game-specific
 mode flags, `clickable` for non-`Interaction` UI conventions, `extra_tools`, `method_prefix`
 for non-game apps, `disabled_tools`, `register_game_method`): see `AGENTS.md` and the crate

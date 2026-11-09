@@ -212,7 +212,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `bevy::window`; `TextFont::font_size` is a `FontSize` (`Px`/`Vw`/…), not an f32.
 - **Rendered headless must disable `PipelinedRenderingPlugin`** (the render app runs a frame
   behind; with `ScheduleRunnerPlugin` driving, no-winit pipelining breaks) — the example shows
-  the proven composition (`DefaultPlugins` minus winit + pipelining, `primary_window: None`).
+  the proven composition (`DefaultPlugins` minus winit + pipelining, plus a primary `Window`
+  entity: without winit it never gets a `RawHandleWrapper`, so the renderer never extracts it,
+  but bevy_picking 0.20's `Location::is_in_viewport` returns `false` with no primary window —
+  even for image targets — so without it no ray is cast and mesh/sprite picking never hits
+  offscreen. UI picking doesn't need it).
 
 ## Known limitations
 

@@ -45,7 +45,12 @@ fn main() {
                 // frames, that pipeline deadlocks/segfaults (the prototype hit this too).
                 .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
                 .set(bevy::window::WindowPlugin {
-                    primary_window: None,
+                    // A primary `Window` entity with no OS window behind it (no winit:
+                    // it never gets a `RawHandleWrapper`, so the renderer never extracts
+                    // it). bevy_picking 0.20's ray casting requires one even for image
+                    // targets (`Location::is_in_viewport`), so without it mouse clicks
+                    // reach UI nodes but never meshes or sprites.
+                    primary_window: Some(Window::default()),
                     exit_condition: ExitCondition::DontExit,
                     ..default()
                 }),
