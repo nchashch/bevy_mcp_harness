@@ -49,13 +49,15 @@ struct FuzzButton;
 // `Interaction` is the harness's default clickable convention (deprecated upstream in favor
 // of picking's `Hovered`/`Pressed`, which this scene doesn't need).
 #[allow(deprecated)]
-fn spawn_scene(mut commands: Commands) {
+fn spawn_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     commands.spawn((
         Camera3d::default(),
         Transform::from_xyz(0.0, 2.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
         Name::new("fuzz_camera"),
     ));
-    commands.spawn((Name::new("fuzz_cube"), Transform::default(), Visibility::default()));
+    // A mesh (so it gets an `Aabb` and `entities_on_screen` projects it) at the origin, which
+    // the camera looks at: its projection is centered in the 1280×800 frame.
+    commands.spawn((Name::new("fuzz_cube"), Mesh3d(meshes.add(Cuboid::default())), Transform::default()));
     commands
         .spawn(Node {
             width: Val::Percent(100.0),
@@ -115,6 +117,7 @@ fn render_less_app() -> App {
         bevy::app::TaskPoolPlugin::default(),
         bevy::diagnostic::FrameCountPlugin,
         bevy::time::TimePlugin,
+        bevy::transform::TransformPlugin,
         bevy::window::WindowPlugin {
             primary_window: None,
             exit_condition: bevy::window::ExitCondition::DontExit,

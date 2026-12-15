@@ -25,6 +25,11 @@ with the bugs it found.
 
 ### Added
 
+- `examples/headless.rs` has a small static 3D scene: five named primitives (ground, cube,
+  sphere, torus, cylinder) with PBR materials, a shadowed directional light, a point light and
+  a named `main_camera` — so `entities_on_screen`, the screenshot tables and the `debug_view`
+  overlays have content. Its render-less composition adds `TransformPlugin`.
+
 - Robustness testing (ADR 0012): a `fuzzing` feature exposing `bevy_mcp_harness::fuzz`
   (`#[doc(hidden)]`, not covered by semver — the in-process BRP harness, a served-app
   launcher, fuzz entry points); integration suites under `tests/` (hostile params to every
@@ -39,6 +44,15 @@ with the bugs it found.
   image even when unchanged); the MCP `screenshot` tool takes `refresh` [A03, A13].
 
 ### Fixed
+
+- `game/entities_on_screen` (and the screenshot `entities` table) on a render-less host: the
+  camera's `clip_from_view` stayed identity, so every projection fell outside the frame and
+  the table was empty; and with no frustum computed, visibility culling kept or dropped meshes
+  at random. The `no_render` shim now sets the projection like `camera_system` does, and the
+  harness adds `CameraProjectionPlugin` when missing (next to `VisibilityPlugin`).
+- A `debug_view` capture whose pipelines were still compiling after the fixed 5-frame warm-up
+  came back black (`normals` right after `depth`, on a mesh scene). The capture now also waits
+  until no render pipeline is compiling (at most 300 frames).
 
 - **Mocked keys and mouse buttons now produce `just_pressed`/`just_released`** [A01]. They
   are injected as `KeyboardInput`/`MouseButtonInput` messages instead of being written to

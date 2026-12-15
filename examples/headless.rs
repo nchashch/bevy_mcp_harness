@@ -1,6 +1,6 @@
 //! Minimal headless usage of `BevyMcpHarnessPlugin`: an agent host (no window) with an
-//! offscreen 1280×800 capture target, one clickable UI button, and the full tool surface up on
-//! localhost. Default composition is render-less (no wgpu at all); run with `--render` to
+//! offscreen 1280×800 capture target, a small lit 3D scene of named primitives, one clickable UI
+//! button, and the full tool surface up on localhost. Default composition is render-less (no wgpu at all); run with `--render` to
 //! include the render plugins and exercise the `game/screenshot` capture path on real Vulkan.
 //!
 //! Run it, then from another terminal:
@@ -62,6 +62,9 @@ fn main() {
             TaskPoolPlugin::default(),
             FrameCountPlugin,
             TimePlugin,
+            // `GlobalTransform` propagation: without it every scene entity (camera included)
+            // sits at the origin, and `entities_on_screen` projects garbage.
+            bevy::transform::TransformPlugin,
             bevy::log::LogPlugin::default(),
             bevy::window::WindowPlugin {
                 primary_window: None,
@@ -108,7 +111,7 @@ fn main() {
     })
     // `bevy::ui_widgets::UiWidgetsPlugins` (the widget-button observers) is part of
     // `DefaultPlugins` already — nothing to add here.
-    .add_systems(Startup, spawn_ui)
+    .add_systems(Startup, (spawn_scene, spawn_ui))
     .add_systems(Update, (observe_mocked_input, exit_after_warmup));
     // Custom BRP methods attach any time after the harness plugin: the system is registered
     // here, in `main`, and served from the `RemoteMethods` resource from then on.
@@ -200,6 +203,102 @@ fn describe_button_tool() -> HarnessTool {
 }
 
 // ----------------------------------------------------------------------------------------------
+
+/// A static 3D scene for the scene-facing tools: `game/entities_on_screen` and the screenshot
+/// `entities` table project its named meshes, `game/cameras` lists `main_camera`, and the
+/// `debug_view` overlays (depth, normals, …) have geometry to show. Static on purpose: an
+/// unchanged frame is what the screenshot `unchanged` suppression is checked against.
+///
+/// Spawned in both compositions. Render-less, the meshes still get `Aabb`s (the harness adds
+/// visibility/bounds) so projections work; there is no PBR plugin, so no materials.
+fn spawn_scene(
+    mut commands: Commands,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: Option<ResMut<Assets<StandardMaterial>>>,
+) {
+    let mut material = |color: Color, metallic: f32, roughness: f32| {
+        materials.as_mut().map(|materials| {
+            MeshMaterial3d(materials.add(StandardMaterial {
+                base_color: color,
+                metallic,
+                perceptual_roughness: roughness,
+                ..default()
+            }))
+        })
+    };
+    // (name, mesh, material, transform) — placed left and right of the screen-center button.
+    let objects = [
+        (
+            "ground",
+            meshes.add(Plane3d::default().mesh().size(14.0, 14.0)),
+            material(Color::srgb(0.35, 0.37, 0.33), 0.0, 0.9),
+            Transform::IDENTITY,
+        ),
+        (
+            "red_cube",
+            meshes.add(Cuboid::new(1.2, 1.2, 1.2)),
+            material(Color::srgb(0.8, 0.15, 0.12), 0.0, 0.5),
+            Transform::from_xyz(-3.2, 0.6, 0.4).with_rotation(Quat::from_rotation_y(0.5)),
+        ),
+        (
+            "metal_sphere",
+            meshes.add(Sphere::new(0.8).mesh().uv(48, 24)),
+            material(Color::srgb(0.85, 0.85, 0.9), 1.0, 0.15),
+            Transform::from_xyz(3.0, 0.8, 0.6),
+        ),
+        (
+            "green_torus",
+            meshes.add(Torus::new(0.35, 0.8)),
+            material(Color::srgb(0.2, 0.7, 0.3), 0.0, 0.4),
+            Transform::from_xyz(-1.6, 0.35, -2.6),
+        ),
+        (
+            "yellow_cylinder",
+            meshes.add(Cylinder::new(0.45, 2.0)),
+            material(Color::srgb(0.9, 0.75, 0.2), 0.0, 0.6),
+            Transform::from_xyz(2.0, 1.0, -2.8),
+        ),
+    ];
+    for (name, mesh, material, transform) in objects {
+        let mut entity = commands.spawn((Name::new(name), Mesh3d(mesh), transform));
+        if let Some(material) = material {
+            entity.insert(material);
+        }
+    }
+
+    // Key light with shadows, a warm fill point light, and a little ambient.
+    commands.spawn((
+        Name::new("sun"),
+        DirectionalLight {
+            illuminance: 9_000.0,
+            shadow_maps_enabled: true,
+            ..default()
+        },
+        Transform::from_xyz(4.0, 8.0, 3.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        Name::new("fill_light"),
+        PointLight {
+            color: Color::srgb(1.0, 0.85, 0.7),
+            intensity: 400_000.0,
+            range: 20.0,
+            ..default()
+        },
+        Transform::from_xyz(-4.0, 3.0, 4.0),
+    ));
+    commands.insert_resource(GlobalAmbientLight {
+        brightness: 150.0,
+        ..default()
+    });
+
+    // The scene camera. The harness retargets it into the offscreen capture texture; its
+    // `Name` is how an agent picks it out of `game/cameras`.
+    commands.spawn((
+        Name::new("main_camera"),
+        Camera3d::default(),
+        Transform::from_xyz(0.0, 4.5, 9.0).looking_at(Vec3::new(0.0, 0.5, -0.5), Vec3::Y),
+    ));
+}
 
 fn spawn_ui(mut commands: Commands) {
     // The harness's bootstrap UI camera exists already (headless mode); all we add is one

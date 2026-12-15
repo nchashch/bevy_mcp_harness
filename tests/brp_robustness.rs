@@ -292,3 +292,47 @@ fn wrongly_typed_fields_are_named() {
         assert!(err.message.contains("input"), "{}", err.message);
     });
 }
+
+/// Render-less scene projection: with no render app, the harness computes what `camera_system`
+/// and `CameraProjectionPlugin` normally do — the camera's frustum (or visibility culling runs
+/// against an all-zero one and drops meshes at random) and its `clip_from_view` (or
+/// `world_to_viewport` puts every point off-frame). Each gap alone left `entities_on_screen`
+/// missing meshes on a render-less host.
+#[test]
+fn render_less_scene_projection_works() {
+    let mut harness = BrpHarness::new();
+    let mesh = harness.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    // Right of the cube at the origin the camera looks at; off-center is what the all-zero
+    // frustum culled.
+    harness
+        .world_mut()
+        .spawn((Name::new("right_cube"), Mesh3d(mesh), Transform::from_xyz(2.0, 0.0, 0.0)));
+    for _ in 0..3 {
+        harness.update();
+    }
+
+    let world = harness.world_mut();
+    let mut cameras = world.query::<(&Name, &bevy::camera::primitives::Frustum)>();
+    let (_, frustum) = cameras
+        .iter(world)
+        .find(|(name, _)| name.as_str() == "fuzz_camera")
+        .expect("the scene camera has a Frustum");
+    assert!(
+        frustum.half_spaces.iter().all(|half| half.normal_d() != Vec4::ZERO),
+        "the frustum is computed, not all zeros"
+    );
+
+    let result = harness.call("game/entities_on_screen", Some(json!({}))).unwrap();
+    let center = |name: &str| -> Vec<f64> {
+        let entry = result["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == json!(name))
+            .unwrap_or_else(|| panic!("{name} is on screen: {result}"));
+        serde_json::from_value(entry["center"].clone()).unwrap()
+    };
+    let (origin, right) = (center("fuzz_cube"), center("right_cube"));
+    assert!((origin[0] - 640.0).abs() < 2.0 && (origin[1] - 400.0).abs() < 2.0, "{origin:?}");
+    assert!(right[0] > origin[0] + 100.0, "x = 2 projects right of center: {right:?}");
+}

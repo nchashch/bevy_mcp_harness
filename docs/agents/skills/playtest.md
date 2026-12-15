@@ -43,8 +43,8 @@ this playbook works **except screenshots** — the render plugins (and the
 wgpu/Vulkan instance) are absent, so no GPU driver is needed and CPU cost drops
 by an order of magnitude. UI layout, `game/ui`, hover/clicks, input mocking are
 identical (`bevy_ui`'s layout/picking is render-free logic; the harness's
-`shim_camera_computed` feeds the one camera value UI reads back from the render
-side). Default choice for gameplay/UI/logic fleets on small boxes; use a
+`shim_camera_computed` feeds the camera values UI and `entities_on_screen` read
+back from the render side). Default choice for gameplay/UI/logic fleets on small boxes; use a
 rendered host when a check is inherently visual (§6).
 
 ## 1a. Host configurations — call `game/client_info` first

@@ -180,8 +180,9 @@ App::new()
     });
 ```
 
-`examples/headless.rs` is a complete render-less host with one UI button; run it and drive it
-with curl:
+`examples/headless.rs` is a complete host with a small lit 3D scene of named primitives and one
+UI button — render-less by default, `--render` for real captures; run it and drive it with
+curl:
 
 ```text
 curl -s http://127.0.0.1:15702 -X POST -H 'Content-Type: application/json' \

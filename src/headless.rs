@@ -53,18 +53,25 @@ impl OffscreenRenderTarget {
 #[derive(Resource)]
 pub struct NoRenderMode;
 
-/// `no_render` shim: feeds each camera's `Camera.computed.target_info` by hand, because the
-/// system that normally computes it (`camera_system` in `bevy_render`) doesn't run without the
-/// render app. `bevy_ui`'s camera propagation, layout, and `bevy_picking`'s UI backend all read
-/// exactly these accessors (`target_scaling_factor()` / `physical_target_size()` →
-/// `computed.target_info`), so with the shim in place UI *layout*, the `game/ui` dump, hover,
-/// and clicks all work with zero rendering. The size comes from the offscreen target when one
-/// exists (scale factor 1: image targets have no DPI scaling). `clip_from_view` stays identity,
-/// which nothing in a render-less app consumes.
+/// `no_render` shim: does the part of `camera_system` (in `bevy_render`, which doesn't run
+/// without the render app) that render-less hosts still need, per camera:
+///
+/// - `Camera.computed.target_info`: `bevy_ui`'s camera propagation, layout, and
+///   `bevy_picking`'s UI backend all read exactly these accessors (`target_scaling_factor()` /
+///   `physical_target_size()` → `computed.target_info`), so with it UI *layout*, the `game/ui`
+///   dump, hover, and clicks all work with zero rendering. The size comes from the offscreen
+///   target when one exists (scale factor 1: image targets have no DPI scaling).
+/// - The `Projection`'s aspect ratio for that size, and `computed.clip_from_view` from it:
+///   `Camera::world_to_viewport` projects through that matrix, so `game/entities_on_screen` and
+///   the screenshot `entities` table read nothing without it (identity put every point
+///   outside the frame — the tables were always empty on a render-less host).
+///
+/// Writes only on a difference, so `Changed<Camera>`/`Changed<Projection>` fire once, not every
+/// frame.
 pub fn shim_camera_computed(
     offscreen: Option<Res<OffscreenRenderTarget>>,
     images: Option<Res<Assets<Image>>>,
-    mut cameras: Query<&mut Camera>,
+    mut cameras: Query<(&mut Camera, Option<&mut Projection>)>,
 ) {
     const FALLBACK: UVec2 = UVec2::new(1280, 800);
     let size = offscreen
@@ -72,7 +79,7 @@ pub fn shim_camera_computed(
         .zip(images.as_ref())
         .and_then(|(target, images)| target.size(images))
         .unwrap_or(FALLBACK);
-    for mut camera in &mut cameras {
+    for (mut camera, projection) in &mut cameras {
         let needs_shim = !matches!(
             camera.computed.target_info,
             Some(bevy::camera::RenderTargetInfo {
@@ -85,6 +92,20 @@ pub fn shim_camera_computed(
                 physical_size: size,
                 scale_factor: 1.0,
             });
+        }
+        let (Some(mut projection), Some(viewport)) = (projection, camera.logical_viewport_size())
+        else {
+            continue;
+        };
+        if viewport.x == 0.0 || viewport.y == 0.0 {
+            continue;
+        }
+        let mut updated = projection.clone();
+        updated.update(viewport.x, viewport.y);
+        let clip_from_view = updated.get_clip_from_view();
+        if camera.computed.clip_from_view != clip_from_view {
+            *projection = updated;
+            camera.computed.clip_from_view = clip_from_view;
         }
     }
 }

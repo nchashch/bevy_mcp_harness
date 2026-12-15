@@ -475,6 +475,16 @@ fn mcp_tools_do_what_they_say() {
             .clone();
         let on_screen = tool(&mut mcp, "entities_on_screen", json!({})).await;
         assert_eq!(on_screen["camera_entity"], scene_camera, "the default is the scene camera");
+        // The cube at the origin the camera looks at projects to the frame's center. (Render-
+        // less: this needs the harness's frustum update, or culling drops the cube at random.)
+        let cube = on_screen["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["name"] == json!("fuzz_cube"))
+            .unwrap_or_else(|| panic!("the cube is on screen: {on_screen}"));
+        let center: Vec<f64> = serde_json::from_value(cube["center"].clone()).unwrap();
+        assert!((center[0] - 640.0).abs() < 2.0 && (center[1] - 400.0).abs() < 2.0, "{cube}");
 
         assert!(
             mcp.instructions.contains("read_guide") && mcp.instructions.contains("click_node"),

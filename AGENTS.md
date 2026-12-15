@@ -155,9 +155,12 @@ Verification checklist when touching a surface: `game/client_info` (mode flags),
 (dump lists the example button), `game/keyboard` (`{"key":"KeyW","pressed":true}` then watch the
 example's own log lines flip `KeyW pressed=true`), `game/screenshot` (clean error in no_render;
 PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unchanged frame
-still serves an image). MCP: `tools/list` shows 16 tools (15 built-ins + the example's
-`demo_button`), `tools/call demo_button` round-trips,
-`tools/call read_guide {"guide":"playtest","section":"6"}` returns the Screenshots section.
+still serves an image), `game/entities_on_screen` (the example's five meshes, `red_cube` left of
+center and `metal_sphere` right — render-less too), `debug_view` `depth` then `normals` with
+`--features render_debug -- --render` (both show the scene, neither is black). MCP:
+`tools/list` shows 16 tools (15 built-ins + the example's `demo_button`), `tools/call
+demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"6"}` returns
+the Screenshots section.
 
 Operational notes for agent-driven sessions: run the example as a supervised background process
 and gate on port 15702 listening; **a stale process from a previous run holds the ports** — its
@@ -201,14 +204,23 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   chain in `Update` (see `src/headless.rs` for the ordering invariants: exactly one clearer,
   `IsDefaultUiCamera` holder drawn last, `Projection::set_changed()` to force `target_info`
   recompute for late-retargeted cameras).
-- `no_render`: `NoRenderMode` marker + `shim_camera_computed` (feeds `Camera.computed.
-  target_info` by hand — `bevy_ui` layout and `bevy_picking`'s UI backend read exactly that).
+- `no_render`: `NoRenderMode` marker + `shim_camera_computed`, the part of `bevy_render`'s
+  `camera_system` a render-less host still needs: `Camera.computed.target_info` (`bevy_ui`
+  layout and `bevy_picking`'s UI backend read exactly that) and the projection's aspect +
+  `computed.clip_from_view` (`world_to_viewport` projects through it — identity left
+  `entities_on_screen` empty).
 - **Visibility propagation** (`bevy::camera::visibility::VisibilityPlugin`): normally added by
   the render app (`RenderPlugin → CameraPlugin`); render-less hosts never get it, and without
   it every UI node stays `InheritedVisibility(false)` — `game/ui` sees nothing and picking is
   blind. Added when missing, together with `Assets<Mesh>` /
   `Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>` (its bounds systems validate those
-  stores unconditionally and panic without them).
+  stores unconditionally and panic without them) and `CameraProjectionPlugin` (the frusta its
+  culling reads — `CameraPlugin` adds the two together; without it every frustum is all zeros
+  and `ViewVisibility` is arbitrary).
+- **`debug_view` warm-up** (`render_debug`): the deferred capture waits `WARMUP_FRAMES` (5) and
+  then until the render world's `PipelineCache` has no pipeline left compiling (mirrored into
+  the main world by `PendingPipelines`, wired in `Plugin::finish`), at most 300 frames. Five
+  frames alone served a black `normals` capture right after a `depth` one.
 - The agent cursor overlay (`brp/cursor.rs`): spawns only while an offscreen target exists; recolors
   by hover (`CURSOR_HOVER` = `srgb(1.0, 0.85, 0.1)` = `(255, 217, 26)` in captures — verified
   pixel-level) and press state; `Pickable::IGNORE` so it never occludes the UI it mirrors.
@@ -296,7 +308,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   error; don't "fix" it to return an empty image.
 - `game/state` returns `{}` unless the host registers a snapshot hook — the harness cannot know
   game-specific state.
-- The example's UI is a single button; text is exercised through the default font only. CJK /
+- The example's UI is a single button (over a static scene of five named primitives, two lights
+  and `main_camera`); text is exercised through the default font only. CJK /
   missing-glyph behavior of the `game/ui` text dump is inherited from bevy_text and untested
   here.
 - Screenshots are verified on one real GPU (NVIDIA, Vulkan) and the render-less path; no

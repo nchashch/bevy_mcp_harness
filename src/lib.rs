@@ -392,6 +392,14 @@ pub struct BevyMcpHarnessPlugin {
 
 
 impl Plugin for BevyMcpHarnessPlugin {
+    /// Wiring that needs the render sub-app, which other plugins' `build` may add after this
+    /// one's.
+    #[cfg_attr(not(feature = "render_debug"), allow(unused_variables))]
+    fn finish(&self, app: &mut App) {
+        #[cfg(feature = "render_debug")]
+        brp::render_debug::mirror_pending_pipelines(app);
+    }
+
     fn build(&self, app: &mut App) {
         let config = self.config.clone();
 
@@ -512,6 +520,13 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     }
     if !app.is_plugin_added::<bevy::camera::visibility::VisibilityPlugin>() {
         app.add_plugins(bevy::camera::visibility::VisibilityPlugin);
+    }
+    // Its frustum culling needs the frusta `CameraProjectionPlugin` computes — `CameraPlugin`
+    // adds the two together. Without it every camera's `Frustum` stays all zeros, culling
+    // sets `ViewVisibility` arbitrarily, and `entities_on_screen` on a render-less host kept
+    // or dropped meshes at random.
+    if !app.is_plugin_added::<bevy::camera::CameraProjectionPlugin>() {
+        app.add_plugins(bevy::camera::CameraProjectionPlugin);
     }
 
     // Render-debug views (`render_debug` feature): the bevy_dev_tools overlay that F1
