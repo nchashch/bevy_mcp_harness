@@ -114,10 +114,11 @@ pub(super) const ANNOTATE: &str = "\
     showed: {{e:<entity id or name>.<field>}}, {{ui:<id, name or text>.<field>}}, \
     {{m:<mark>.<field>}}, {{image.<field>}}; fields x y w h cx cy right bottom, plus an offset \
     (`{{e:enemy_0.y-30}}`). Writes <capture>-<label>.png (full size, beside the capture) and \
-    shows it to you; reference that file in your report. Default text: DejaVu Sans 16px — give \
-    text a stroke (paint-order=\"stroke\") to read on any background. Text is not measured or \
-    wrapped: one line per <text>, about 0.6 × font-size per character; draw a panel before its \
-    text, sized from that plus padding. `warnings` say how far text runs past the image or the \
+    shows it to you; reference that file in your report. Default text: Iosevka Slab Mono Fixed \
+    16px, monospaced with no ligatures — every character is exactly 0.5 × font-size wide, and \
+    box drawing, blocks and Braille line up for ASCII-art tables and charts. Give text a stroke (paint-order=\"stroke\") to read on any \
+    background. Text is not wrapped: one line per <text>; draw a panel before its text, \
+    characters × font-size / 2 wide plus padding. `warnings` say how far text runs past the image or the \
     panel behind it — widen and draw again. Stamp every image in a corner, two lines: \
     `annotated by <your model> at <8-char git commit>` and `{{utc}} · {{harness}}` ({{utc}} \
     writes the time in UTC, {{harness}} `bevy_mcp_harness <version>`; never type a time or a \

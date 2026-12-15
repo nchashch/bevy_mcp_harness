@@ -183,7 +183,10 @@ release, or `<unreleased>` for code ahead of it.
 
 The overlay is drawn inside the game process, so the harness accepts only a checked subset of
 SVG: shapes, paths, groups and text, with no references to files or other elements. Text uses
-the bundled DejaVu Sans font, with the system's fonts as a fallback for other scripts. The
+a bundled monospace font, Iosevka Slab Mono Fixed, a 0.28 MB subset covering Latin, Greek,
+Cyrillic, arrows, math and box drawing. Every character is half the font size wide and nothing
+turns into a ligature, so an agent can size a label exactly and draw tables and charts in
+ASCII art. The system's fonts are a fallback for other scripts. The
 annotated image is saved next to the original capture, which is never changed.
 
 ## Demo games
@@ -437,8 +440,8 @@ Licensed under either of
 
 at your option.
 
-The bundled DejaVu Sans fonts (`assets/fonts/`, compiled in for annotation text) are under
-their own permissive license: [assets/fonts/LICENSE-DejaVu](assets/fonts/LICENSE-DejaVu).
+The bundled Iosevka font (`assets/fonts/`, compiled in for annotation text) is under the SIL
+Open Font License 1.1: [assets/fonts/LICENSE-Iosevka.md](assets/fonts/LICENSE-Iosevka.md).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
 in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above,

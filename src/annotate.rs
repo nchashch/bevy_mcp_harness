@@ -28,9 +28,13 @@
 //!    checked on the parsed geometry (a fine `stroke-dasharray` on a long path is millions of
 //!    segments), and resvg draws it over the capture.
 //!
-//! Fonts: DejaVu Sans (regular + bold, bundled in `assets/fonts/`) is every generic family and
-//! the default, so ordinary text renders the same on every machine; system fonts are loaded
-//! after it as a fallback for scripts it lacks (CJK, emoji).
+//! Fonts (bundled in `assets/fonts/`, see its README): Iosevka Slab Mono Fixed, regular and
+//! bold, is the one bundled font: the default and every generic family. It is strictly
+//! monospaced at 0.5 em with no ligatures, so a label's width is known before drawing it
+//! (N characters × font-size / 2), and ASCII-art boxes and tables line up. It ships as WOFF2
+//! subsets, decoded once by `crate::woff2`. System fonts are loaded after it, as a fallback
+//! for characters outside the subset (CJK, emoji) and for a family an overlay names
+//! explicitly.
 
 use std::sync::{Arc, OnceLock};
 
@@ -65,10 +69,10 @@ pub(crate) const MAX_CAPTURE_SIDE: u32 = 8192;
 const SVG_NS: &str = "http://www.w3.org/2000/svg";
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
-/// The bundled default font.
-const DEFAULT_FAMILY: &str = "DejaVu Sans";
-static DEJAVU_SANS: &[u8] = include_bytes!("../assets/fonts/DejaVuSans.ttf");
-static DEJAVU_SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/DejaVuSans-Bold.ttf");
+/// The bundled default font: monospaced, 0.5 em per character.
+pub(crate) const DEFAULT_FAMILY: &str = "Iosevka Slab Mono Fixed";
+static IOSEVKA: &[u8] = include_bytes!("../assets/fonts/IosevkaSlabMonoFixed-Regular.woff2");
+static IOSEVKA_BOLD: &[u8] = include_bytes!("../assets/fonts/IosevkaSlabMonoFixed-Bold.woff2");
 
 // ---------------------------------------------------------------------------------------------
 // 1. Anchors
@@ -927,7 +931,8 @@ pub(crate) fn sanitize_svg(svg: &str) -> Result<String, String> {
 
 /// The document usvg parses: the sanitized `body` in a root of the capture's `size` (one user
 /// unit = one capture pixel), the built-in `#arrow` marker (an arrowhead in the referencing
-/// stroke's colour, scaled with its width), and DejaVu Sans 16 px as the default text.
+/// stroke's colour, scaled with its width), and Iosevka Slab Mono Fixed 16 px as the default
+/// text.
 pub(crate) fn overlay_document(body: &str, [width, height]: [u32; 2]) -> String {
     format!(
         "<svg xmlns=\"{SVG_NS}\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" \
@@ -942,15 +947,21 @@ orient=\"auto-start-reverse\"><path d=\"M0,0 L10,5 L0,10 z\" fill=\"context-stro
 // 3. Parse and render
 // ---------------------------------------------------------------------------------------------
 
-/// DejaVu Sans as every generic family, then the system's fonts (loaded once, on the first
-/// annotation — off the main thread).
-fn fonts() -> Arc<usvg::fontdb::Database> {
+/// The bundled fonts (module docs), then the system's (loaded once, on the first annotation —
+/// off the main thread).
+pub(crate) fn fonts() -> Arc<usvg::fontdb::Database> {
     static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     FONTS
         .get_or_init(|| {
             let mut database = usvg::fontdb::Database::new();
-            database.load_font_data(DEJAVU_SANS.to_vec());
-            database.load_font_data(DEJAVU_SANS_BOLD.to_vec());
+            for woff2 in [IOSEVKA, IOSEVKA_BOLD] {
+                match crate::woff2::decode(woff2) {
+                    Ok(font) => database.load_font_data(font),
+                    // The bundled files are checked by the tests; text falls back to the
+                    // system's fonts.
+                    Err(error) => bevy::log::error!("bundled annotation font: {error}"),
+                }
+            }
             database.load_system_fonts();
             database.set_sans_serif_family(DEFAULT_FAMILY);
             database.set_serif_family(DEFAULT_FAMILY);

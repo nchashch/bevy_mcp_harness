@@ -130,6 +130,7 @@ pub mod fuzz;
 pub mod headless;
 mod logs;
 pub mod mcp;
+mod woff2;
 
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
 pub use logs::{LOG_CAPACITY, LogBuffer, log_capture_layer};

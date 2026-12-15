@@ -679,8 +679,19 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
      `url()`s, `href`, `<use>`, `<image>`, filters, masks, `<style>`, `class`, scale
      transforms — the overlay is drawn inside the game process, so only a checked subset is
      accepted (each refusal names the element or attribute).
-   - Text: DejaVu Sans 16 px by default (bold available; other scripts fall back to the
-     system's fonts). `stroke` + `paint-order="stroke"` gives an outline that reads on any
+   - Text: Iosevka Slab Mono Fixed 16 px by default, bold available. It is monospaced with
+     no ligatures, so every character is one cell of exactly `0.5 × font-size` and
+     ASCII-art boxes, tables and bar charts line up. It covers Latin, Greek, Cyrillic, box
+     drawing (`┌─┬─┐ │ ├─┼─┤ └─┴─┘`), blocks (`▁▂▃▄▅▆▇█`), Braille dots (`⠿`), arrows
+     (`→ ⇒ ↑`), circled numbers (`① ②`), check marks (`✓ ✗`) and math symbols. It is
+     every generic family (`sans-serif` too). Other scripts (CJK, emoji) fall back to the
+     system's fonts, and so does a family you name explicitly, which then renders
+     differently from machine to machine.
+   - **ASCII-art tables and charts**: one `<text>` per row, with `xml:space="preserve"` (or
+     runs of spaces collapse and the columns slip), and rows exactly `1.25 × font-size`
+     apart (20 px at 16 px). At that spacing box-drawing verticals join from row to row. A
+     row of N characters is `N × font-size / 2` wide, so the panel behind it is exact. A bar
+     chart is a row of `▁▂▃▄▅▆▇█`, and Braille (`⡠⠔⠊⠉⠑⠢⣀`) gives a finer sparkline. `stroke` + `paint-order="stroke"` gives an outline that reads on any
      background. Text that runs past the image comes back as a `warnings` entry saying which
      edge and by how much — move it and annotate again (the same `label` overwrites).
    - **Text on panels** (a caption box, a label plate): nothing measures or wraps text for
@@ -689,10 +700,10 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
      42 px past its caption box). So:
      1. Keep lines short; split a long caption into several `<text>` lines,
         `1.3 × font-size` apart, rather than one long one.
-     2. Size the panel from the longest line: DejaVu Sans runs about `0.55 × font-size` per
-        character for mixed-case text, bold included — budget `0.6`, and `0.7` for capitals
-        and wide glyphs. Add at least `font-size` of padding on each side. A 20 px line of
-        70 characters needs a panel about `70 × 0.6 × 20 + 2 × 20 = 880` px wide.
+     2. Size the panel from the longest line. In the default font a line is exactly
+        `characters × font-size / 2` wide, bold included. Add at least `font-size` of
+        padding on each side. A 20 px line of 70 characters needs a panel of
+        `70 × 10 + 2 × 20 = 740` px.
      3. Draw the panel **before** its text: it must be behind the text, and the check below
         only treats an earlier filled shape as the panel.
      4. Read `warnings`: text that sticks out of the filled shape behind it is reported as
@@ -726,9 +737,9 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
      write a version from `Cargo.toml` by hand: it names the last release, not what runs.
 
    ```xml
-   <rect x="{{image.w-486}}" y="16" width="470" height="52" rx="6" fill="#0b0e14" opacity="0.8"/>
-   <text x="{{image.w-472}}" y="37" font-size="14" fill="#c4ccd8">annotated by Claude Opus 5.5 at a1bb6a67</text>
-   <text x="{{image.w-472}}" y="57" font-size="14" fill="#c4ccd8">{{utc}} · {{harness}}</text>
+   <rect x="{{image.w-408}}" y="16" width="392" height="52" rx="6" fill="#0b0e14" opacity="0.8"/>
+   <text x="{{image.w-394}}" y="37" font-size="14" fill="#c4ccd8">annotated by Claude Opus 5.5 at a1bb6a67</text>
+   <text x="{{image.w-394}}" y="57" font-size="14" fill="#c4ccd8">{{utc}} · {{harness}}</text>
    ```
 
    Size the plate by the panel rule above; pick a corner clear of the game's HUD and your

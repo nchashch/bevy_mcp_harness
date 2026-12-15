@@ -394,9 +394,15 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   PNG encode on `AsyncComputeTaskPool` (`Annotations` holds ≤ 4 in flight); the output is
   `<capture stem>-<label>.png` + the rendered `.svg` beside it via `.tmp` + rename. Anchors
   resolve against the capture's **sidecar** (`entities`, `ui`, `marks` of that frame —
-  `write_sidecar` adds `ui` and `marks` for this), never the live game. Fonts: the bundled
-  DejaVu Sans (regular + bold, `assets/fonts/`, *not* in LFS — `include_bytes!` of an LFS
-  pointer would compile) is every generic family; system fonts load once as a fallback.
+  `write_sidecar` adds `ui` and `marks` for this), never the live game. Fonts (`assets/fonts/`,
+  *not* in LFS — `include_bytes!` of an LFS pointer would compile; the README there records
+  the build): the default and `monospace` family is Iosevka Slab Mono Fixed, regular + bold.
+  It is strictly 0.5 em with no ligatures, so the skills size panels by character count. It
+  ships as null-transform WOFF2 subsets, decoded once by `src/woff2.rs`, because fontdb reads
+  only TTF/OTF. The decoder refuses transformed `glyf`/`loca` instead of reconstructing
+  them, so re-subset with `transform_tables=set()`. It is every generic family. No other
+  font is bundled (DejaVu Sans was, until this font replaced it); system fonts load once,
+  last, as the fallback.
 - **The harness version is decided at build time** (`build.rs` → `HARNESS_VERSION`, reported
   as `client_info` `harness_version` and by the `{{harness}}` anchor): the crate version only
   when the build is that release — a published package (cargo puts `.cargo_vcs_info.json` in

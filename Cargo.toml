@@ -84,8 +84,11 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["png"] }
 # `game/annotate`: the agent's SVG overlay, rasterized on the CPU onto a capture. Same line as
 # bevy_markup's `svg` feature (one copy when both are in a tree). `text` for `<text>` (fontdb,
-# shaping) and `system-fonts` for glyphs the bundled DejaVu Sans lacks (CJK, emoji); no
+# shaping) and `system-fonts` for glyphs the bundled Iosevka subset lacks (CJK, emoji); no
 # `raster-images` — annotations embed no images (src/annotate.rs refuses every reference).
+# Decodes the bundled WOFF2 annotation fonts (`src/woff2.rs`) — the decode half of the
+# `brotli` crate.
+brotli-decompressor = "5"
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
@@ -112,6 +115,9 @@ required-features = ["physics_debug"]
 [dev-dependencies]
 bevy = { version = "0.20" }
 proptest = "1"
+# Reads the decoded annotation fonts' glyphs and advances in `src/woff2.rs`'s tests (fontdb's
+# own parser, already in the tree).
+ttf-parser = "0.25"
 # Model-based state-machine tests (tests/input_model.rs) — proptest's own companion crate.
 proptest-state-machine = "0.9"
 # Arbitrary bytes through the fuzz targets, as ordinary tests (tests/arbtest.rs).

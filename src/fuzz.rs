@@ -638,7 +638,12 @@ pub fn pure_target(data: &[u8]) {
         return;
     };
     let mut u = Unstructured::new(rest);
-    let _ = match selector % 14 {
+    let _ = match selector % 15 {
+        14 => {
+            // The bundled-font decoder: any bytes are an sfnt or an error, never a panic.
+            let _ = woff2_decode(rest);
+            Ok(())
+        }
         13 => check_annotation(&mut u),
         12 => check_targets_and_schemas(&mut u),
         11 => check_marks_and_comparisons(&mut u),
@@ -1440,6 +1445,11 @@ pub fn unknown_arguments(
     args: &Map<String, Value>,
 ) -> Option<String> {
     crate::mcp::unknown_arguments(tool, schema, args)
+}
+
+/// The bundled-font WOFF2 decoder (`src/woff2.rs`): an sfnt, or why not.
+pub fn woff2_decode(woff2: &[u8]) -> Result<Vec<u8>, String> {
+    crate::woff2::decode(woff2)
 }
 
 /// Levenshtein distance (the unknown-argument check's "did you mean").

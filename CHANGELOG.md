@@ -226,6 +226,13 @@ with the bugs it found.
 
 ### Changed
 
+- **Annotation text defaults to Iosevka Slab Mono Fixed** (bundled, regular and bold, a
+  0.28 MB WOFF2 subset covering Latin, Greek, Cyrillic, arrows, math, box drawing, blocks
+  and Braille). It is monospaced with no ligatures: every character is exactly half the font
+  size wide, so agents size panels by character count, and ASCII-art tables and charts line
+  up. It replaces DejaVu Sans as every generic family. DejaVu is no longer bundled, so the
+  package is 1.2 MB smaller, and characters outside the subset fall back to the system's
+  fonts. Existing overlays render narrower than before.
 - **MCP tools reject arguments they don't declare** (`invalid params`, -32602). The error
   names the nearest real argument and lists them all. A misspelt argument used to be dropped
   without a word: `screenshot {"debug_view": "physics"}` took a plain capture, because the

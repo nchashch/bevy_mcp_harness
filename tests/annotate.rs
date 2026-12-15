@@ -182,7 +182,10 @@ fn warnings_of(overlay: &str) -> Vec<String> {
 
 const TITLE: &str = "Route: around goblin_1 to the ring, then back up the path to the gate";
 
-/// The README's caption panel: 760 px of panel for a 20 px bold line that needs more.
+/// A caption panel too narrow for its line. The default font is monospaced at 0.5 em, so the
+/// 69-character title at 20 px is 690 px wide, from x = 32 to 722: a panel from x = 16 at 680
+/// px (to 696) is short by 26 px, less the last glyph's right side bearing (the ink is
+/// measured, not the advance).
 #[test]
 fn text_past_the_panel_behind_it_is_reported() {
     let panel = |width: u32, text_first: bool| {
@@ -198,20 +201,32 @@ fn text_past_the_panel_behind_it_is_reported() {
             format!("{rect}{text}")
         }
     };
-    let warnings = warnings_of(&panel(760, false));
+    let warnings = warnings_of(&panel(680, false));
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert!(
         warnings[0].starts_with("text \"Route: around goblin_1 to the ring, then…\" runs past the panel behind it on the right by ")
             && warnings[0].ends_with(" px"),
         "{warnings:?}"
     );
+    let by: f64 = warnings[0]
+        .rsplit("by ")
+        .next()
+        .unwrap()
+        .trim_end_matches(" px")
+        .parse()
+        .unwrap();
+    let right = 32.0 + TITLE.chars().count() as f64 * 20.0 / 2.0;
+    assert!(
+        (right - 696.0 - 3.0..=right - 696.0).contains(&by),
+        "N × font-size / 2 is the width: {warnings:?}"
+    );
     assert_eq!(
-        warnings_of(&panel(900, false)),
+        warnings_of(&panel(760, false)),
         Vec::<String>::new(),
         "a wide enough panel"
     );
     // Drawn after the text, the rect is on top of it, not behind it.
-    assert_eq!(warnings_of(&panel(760, true)), Vec::<String>::new());
+    assert_eq!(warnings_of(&panel(680, true)), Vec::<String>::new());
     // An outline is not a panel; nor is a small filled shape the label only touches.
     let outline = format!(
         "<rect x='16' y='704' width='200' height='80' fill='none' stroke='red'/><text x='32' y='738' font-size='20'>{TITLE}</text>"
@@ -361,4 +376,23 @@ fn harness_expands_to_the_name_and_version() {
     );
     let png = fuzz::annotate_png(&fuzz::tiny_png_bytes(64, 32), &expanded);
     assert!(png.is_ok(), "it renders: {png:?}");
+}
+
+proptest! {
+    /// The font decoder on any bytes, and on the bundled font cut or flipped anywhere: an
+    /// sfnt or an error, never a panic.
+    #[test]
+    fn woff2_decoding_never_panics(
+        bytes in prop::collection::vec(any::<u8>(), 0..512),
+        cut in 0usize..141_104,
+        flip in 0usize..141_104,
+    ) {
+        let _ = fuzz::woff2_decode(&bytes);
+        let bundled = include_bytes!("../assets/fonts/IosevkaSlabMonoFixed-Regular.woff2");
+        let _ = fuzz::woff2_decode(&bundled[..cut.min(bundled.len())]);
+        let mut flipped = bundled.to_vec();
+        let at = flip % flipped.len();
+        flipped[at] ^= 0x5a;
+        let _ = fuzz::woff2_decode(&flipped);
+    }
 }
