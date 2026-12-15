@@ -161,7 +161,7 @@ of guessing coordinates it anchors each shape to something the capture recorded:
 numbered mark 3. The harness draws it onto a copy of the capture and shows the result back to
 the agent, so it can check the picture says what it meant before putting it in a report.
 
-![An annotated capture of the menu_ui settings screen: the volume slider boxed in orange with an arrow and the note "Volume: no value label", and the level list outlined in blue with "5 of 30 levels visible, scroll to reach the rest"](./docs/screenshots/annotated.png)
+![An annotated capture of the menu_ui settings screen: the volume slider boxed in orange with an arrow and the note "Volume: no value label", and the level list outlined in blue with "5 of 30 levels visible, scroll to reach the rest", and a stamp naming the model, the commit, the time in UTC and the harness version](./docs/screenshots/annotated.png)
 
 ```xml
 <rect x="{{ui:volume_slider.x-6}}" y="{{ui:volume_slider.y-6}}"
