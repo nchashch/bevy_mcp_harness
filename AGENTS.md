@@ -25,10 +25,19 @@ file in the same change; do not append changelog entries. Release-facing changes
   works. If a feature can't be finished, say so instead of shipping a no-op.
 - **Verify by running.** A compiling change is not a done change: run
   `examples/headless.rs` and exercise the changed surface over BRP/MCP (recipes under
-  "Commands"). `cargo test` covers the pure functions, `no_render` test scenes (UI dump,
-  input mocks, camera choice — `src/brp_tests.rs`, `src/brp_proptests.rs`) and the MCP
-  helpers; it does not cover the GPU capture pipeline or the HTTP layers — the example is the
-  live fixture for those.
+  "Commands"). `cargo test --all-targets --features fuzzing` covers the pure functions,
+  `no_render` scenes (`src/brp_tests.rs`, `src/brp_proptests.rs`) and the robustness suites
+  under `tests/` (hostile input to every handler, the input-mock state machine, the MCP
+  validators' properties, fuzz seeds, the real listeners over loopback HTTP — ADR 0012); it
+  does not cover the GPU capture pipeline — the example is the live fixture for that.
+- **Every network input is untrusted** (ADR 0012): BRP params and MCP arguments answer with a
+  result or a JSON-RPC error, never a panic — a panic in a BRP handler kills the host app,
+  and any web page can reach BRP. Caller mistakes are `invalid params` (-32602, the
+  `brp::invalid_params` helper), not `internal error`. **Never call `Entity::from_bits` on
+  caller input** (it panics on invalid bits — one request crashed the app): use
+  `brp::parse_entity_param`. A new method or tool gets hostile-input coverage for free from
+  the suites (they enumerate the registry and `tools/list`); a new parser or validator gets
+  a property in `tests/` and a branch in `fuzz::pure_target`.
 - **MCP handlers never touch the Bevy `World`.** They run on a separate thread; all `World`
   access lives in BRP handler systems. A new tool that "just reads one component" still goes
   through BRP.
@@ -64,8 +73,12 @@ Three layers, in one data flow:
    `AGENTS.md`, `README.md`) — whole document, one `## ` section by number/title prefix, or an
    index. A pure-MCP agent can read the playbook from the server itself, zero setup.
 
-`src/lib.rs` owns `BevyMcpHarnessPlugin` + `McpHarnessConfig`; `src/headless.rs` owns the
-render-less/offscreen support machinery. `examples/headless.rs` is the canonical host
+`src/lib.rs` owns `BevyMcpHarnessPlugin` + `McpHarnessConfig` (`build` = the two listeners +
+`install`, which adds everything else — split so the fuzz glue can install the methods
+without binding ports); `src/headless.rs` owns the render-less/offscreen support machinery;
+`src/fuzz.rs` (feature `fuzzing`, `#[doc(hidden)]`, not semver) is the test/fuzz glue:
+`BrpHarness` (the real methods in-process), `spawn_server`, the fuzz entry points, wrappers
+over internal validators. `examples/headless.rs` is the canonical host
 composition and the smoke-test fixture.
 
 ## Extension points (host apps)
@@ -95,7 +108,24 @@ Both work after the plugin was added as a normal cargo dependency — no forking
 cargo build --examples                 # the lib + examples/headless.rs
 cargo run -q --example headless        # render-less host: no wgpu, no window
 cargo run -q --example headless -- --render   # + render plugins (real Vulkan, offscreen)
+cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
+scripts/fuzz.sh <brp|pure> [seconds]   # cargo-fuzz (nightly + cargo-fuzz installed)
+scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
 ```
+
+Tests (`tests/*.rs` need `--features fuzzing`): `brp_robustness` (hostile params to every
+`game/*` method in-process), `input_model` (proptest-state-machine model of keyboard/mouse/
+gamepad: held sets, one-frame edges, reset counts), `mcp_properties` (MCP validators against
+independent oracles), `arbtest` (arbitrary bytes through both fuzz targets), `fuzz_corpus`
+(replays `testing/fuzz/libfuzzer/seeds/` — add every fuzz finding there), `network` (the real
+listeners over loopback: malformed bodies, hostile tool arguments, broken sessions, foreign
+`Host`; `mcp_tools_do_what_they_say` checks every tool's effect against the app — extend it
+when a tool changes; it also pins the upstream BRP hole, so it fails when `bevy_remote`
+closes it).
+Fuzz targets (`testing/fuzz/libfuzzer/`, excluded from the package): `brp` (method calls +
+frames + a reset that must release everything) and `pure` (validators, parsers, PNG
+crop/downscale). CI: `ci.yml` (the tests above), `nightly.yml` (30 min per target, corpus
+carried over, crashing inputs uploaded), `mutants.yml` (weekly, informational).
 
 The example runs ~10 minutes (60 fps, exits at frame 36000), logs observation lines every 120
 frames, and brings up both surfaces. Drive it from another terminal:
@@ -270,6 +300,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `unchanged` for a view only the other client saw; `refresh: true` forces it.
 - `game/keyboard`'s logical key and text follow a US layout with no modifiers applied
   (`ShiftLeft` + `KeyA` types `"a"`).
+- A `crop` hanging off the frame is served as its intersection with the frame — down to one
+  pixel when it starts outside (with a `coordinate_scale` to match); only a zero-size crop is
+  an error.
 
 ## Dependency notes
 

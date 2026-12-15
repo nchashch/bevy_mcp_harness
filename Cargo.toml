@@ -9,6 +9,9 @@ repository = "https://github.com/nchashch/bevy_mcp_harness"
 documentation = "https://docs.rs/bevy_mcp_harness"
 keywords = ["bevy", "mcp", "testing", "playtesting", "gamedev"]
 categories = ["game-development", "development-tools::testing"]
+# The fuzz crate, its seeds and the CI/mutation scripts are repository tooling, not part of the
+# published library.
+exclude = ["testing/", "scripts/", ".github/", ".cargo/"]
 
 # `default-features = false`: the harness must not drag winit/wayland/X11 system deps into
 # hosts whose bevy is minimal (a headless dedicated server with the harness as a dependency
@@ -25,6 +28,10 @@ render_debug = [
     "bevy/bevy_core_pipeline",
     "bevy/bevy_pbr",
 ]
+# Exposes `bevy_mcp_harness::fuzz` (`#[doc(hidden)]`, not covered by semver): the in-process
+# BRP harness, fuzz entry points and wrappers over the internal parsers, for `testing/fuzz/`
+# and the robustness tests under `tests/`.
+fuzzing = ["dep:arbitrary"]
 # Physics debug views (`physics_debug`): NOT on this line. avian3d 0.7 — the newest release —
 # requires bevy ^0.19, so no avian3d release can compile against bevy 0.20 and the feature is
 # removed until avian3d updates (the `physics` debug_view then errors cleanly instead of
@@ -66,9 +73,42 @@ schemars = "1.0"
 # Render-debug views (`render_debug` feature): `bevy_dev_tools`' overlay reads prepass/gbuffer
 # textures, so it needs the render-pipeline crates — none of which pull winit/wayland.
 bevy_dev_tools = { version = "0.20", optional = true }
+arbitrary = { version = "1.4", optional = true }
 
 # Examples build against the full bevy feature set (the `--render` branch uses `DefaultPlugins`)
 # — dev-dependency features only affect examples/tests, never host builds of the lib.
 [dev-dependencies]
 bevy = { version = "0.20" }
 proptest = "1"
+# Model-based state-machine tests (tests/input_model.rs) — proptest's own companion crate.
+proptest-state-machine = "0.9"
+# Arbitrary bytes through the fuzz targets, as ordinary tests (tests/arbtest.rs).
+arbtest = "0.3"
+arbitrary = "1.4"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+
+# The robustness suites drive the real handlers through `bevy_mcp_harness::fuzz`.
+[[test]]
+name = "brp_robustness"
+required-features = ["fuzzing"]
+
+[[test]]
+name = "input_model"
+required-features = ["fuzzing"]
+
+[[test]]
+name = "mcp_properties"
+required-features = ["fuzzing"]
+
+[[test]]
+name = "arbtest"
+required-features = ["fuzzing"]
+
+[[test]]
+name = "fuzz_corpus"
+required-features = ["fuzzing"]
+
+[[test]]
+name = "network"
+required-features = ["fuzzing"]

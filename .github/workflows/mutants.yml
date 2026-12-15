@@ -1,0 +1,70 @@
+# Weekly mutation testing (cargo-mutants; scripts/mutants.sh): informational — it never fails
+# on surviving mutants (some are equivalent). Survivors are listed in each shard's job summary
+# and uploaded, to be triaged into tests or notes. `--in-place` mutates the disposable
+# checkout instead of copying the tree.
+name: Mutants
+
+on:
+  schedule:
+    - cron: "17 3 * * 6" # Saturdays
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  mutants:
+    name: Mutants ${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { group: mcp, shard: 0, shards: 1 }
+          - { group: brp, shard: 0, shards: 3 }
+          - { group: brp, shard: 1, shards: 3 }
+          - { group: brp, shard: 2, shards: 3 }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies (Bevy/linux compile-time)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-mutants
+      - name: Mutate and test (${{ matrix.group }})
+        run: |
+          scripts/mutants.sh ${{ matrix.group }} --in-place --no-shuffle \
+            --shard ${{ matrix.shard }}/${{ matrix.shards }} --sharding round-robin || true
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Mutants ${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }}"
+            for outcome in caught missed timeout unviable; do
+              printf -- '- %s: %s\n' "$outcome" "$(wc -l < target/mutants.out/$outcome.txt 2>/dev/null || echo 0)"
+            done
+            echo
+            echo '#### Missed'
+            echo '```'
+            cat target/mutants.out/missed.txt 2>/dev/null || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-${{ matrix.group }}-${{ matrix.shard }}
+          path: target/mutants.out
+          retention-days: 30

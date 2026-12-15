@@ -54,7 +54,9 @@ jobs:
       # system libraries. Tests run in the all-targets job; the guard above is this job's
       # reason to exist.
       - name: Clippy (lib)
-        run: cargo clippy --lib -- -D warnings
+        run: |
+          cargo clippy --lib -- -D warnings
+          cargo clippy --lib --features fuzzing -- -D warnings
 
       - name: Doc (no warnings)
         run: cargo doc --no-deps
@@ -81,16 +83,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build (all targets)
-        run: cargo build --all-targets
+        run: cargo build --all-targets --features fuzzing
 
       - name: Test
-        # Doctests can't ride `--all-targets` — separate invocation.
+        # `fuzzing` enables the robustness suites (tests/*.rs drive the handlers through
+        # `bevy_mcp_harness::fuzz`): hostile params in-process, the input-mock state machine,
+        # the MCP validators' properties, arbitrary bytes and the committed fuzz seeds, and
+        # the network surfaces over real loopback HTTP. Doctests can't ride `--all-targets` —
+        # separate invocation.
         run: |
-          cargo test --all-targets
+          cargo test --all-targets --features fuzzing
           cargo test --doc
 
       - name: Clippy (all targets)
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --all-targets --features fuzzing -- -D warnings
 
       - name: Publish dry-run (standalone compile, package contents)
         run: cargo publish --dry-run

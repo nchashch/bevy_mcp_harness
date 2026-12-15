@@ -55,7 +55,10 @@ proptest! {
         numbers in prop::collection::vec(crop_number(), 4),
     ) {
         let parsed = super::parse_crop(&json!(numbers));
-        let all_valid = numbers.iter().all(|n| n.is_finite() && *n >= 0.0);
+        // Valid: finite, non-negative, and a width and height of at least 1 after rounding.
+        let all_valid = numbers.iter().all(|n| n.is_finite() && *n >= 0.0)
+            && numbers[2].round() >= 1.0
+            && numbers[3].round() >= 1.0;
         match parsed {
             Some(rect) => {
                 prop_assert!(all_valid, "accepted {numbers:?} with an invalid member");

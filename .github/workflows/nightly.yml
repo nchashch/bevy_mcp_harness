@@ -1,0 +1,85 @@
+# Nightly fuzzing (cargo-fuzz / libFuzzer + AddressSanitizer; scripts/fuzz.sh) of the two
+# targets in testing/fuzz/libfuzzer: `brp` (the game/* handlers through the real registry) and
+# `pure` (the MCP tools' validators and the BRP parsers). The working corpus carries over
+# between nights in the Actions cache; the committed seeds are read-only input.
+#
+# A finding fails the job and uploads the crashing input(s) as a plain artifact (14 days):
+# the harness is a localhost debug tool, so a crash input is not sensitive. Reproduce with
+# `cargo +nightly fuzz run --fuzz-dir testing/fuzz/libfuzzer <target> <input>`, then add the
+# input to seeds/<target>/ so tests/fuzz_corpus.rs replays it on every push.
+name: Nightly fuzz
+
+on:
+  schedule:
+    - cron: "43 2 * * *"
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Minutes per target
+        default: "30"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # A dated nightly, so the build cache survives across nights (the same pin as bevy_markup).
+  BEVY_MCP_HARNESS_NIGHTLY: nightly-2026-09-09
+
+jobs:
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [brp, pure]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install system dependencies (Bevy/linux compile-time)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.BEVY_MCP_HARNESS_NIGHTLY }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: testing/fuzz/libfuzzer
+          shared-key: fuzz
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - name: Restore the working corpus
+        uses: actions/cache/restore@v4
+        with:
+          path: testing/fuzz/libfuzzer/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      - name: Fuzz
+        run: |
+          minutes=${{ github.event.inputs.minutes || '30' }}
+          scripts/fuzz.sh ${{ matrix.target }} $((minutes * 60)) -jobs=2 -workers=2
+      - name: Minimize the corpus
+        if: success()
+        run: |
+          host=$(rustc "+$BEVY_MCP_HARNESS_NIGHTLY" -vV | sed -n 's/^host: //p')
+          cargo "+$BEVY_MCP_HARNESS_NIGHTLY" fuzz cmin --fuzz-dir testing/fuzz/libfuzzer \
+            --target "$host" ${{ matrix.target }} > /dev/null 2>&1 || true
+      - name: Save the working corpus
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: testing/fuzz/libfuzzer/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+      - name: Upload findings
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings-${{ matrix.target }}
+          path: |
+            testing/fuzz/libfuzzer/artifacts/${{ matrix.target }}
+            fuzz-*.log
+          retention-days: 14

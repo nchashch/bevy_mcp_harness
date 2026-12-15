@@ -122,6 +122,9 @@
 //! ```
 
 pub mod brp;
+#[cfg(feature = "fuzzing")]
+#[doc(hidden)]
+pub mod fuzz;
 pub mod headless;
 pub mod mcp;
 
@@ -403,163 +406,7 @@ impl Plugin for BevyMcpHarnessPlugin {
             app.add_plugins(RemoteHttpPlugin::default().with_port(config.brp_port));
         }
 
-        // Headless rendering, per `OffscreenMode`:
-        // - `HostManaged`: the host created its own offscreen texture and inserted it as an
-        //   `OffscreenRenderTarget` resource, and owns camera retargeting/bootstrap/clear-order
-        //   (+ the `target_info` shim under `no_render`). The harness seeds its internal
-        //   capture-target view and adds only the cursor overlay.
-        // - `Owned(size)`: the harness owns the full headless stack (see `headless.rs`).
-        // `init_asset::<Image>` in the owned path is defensive for hosts that disabled the
-        // render plugins entirely (`ImagePlugin` is what normally registers it) — guarded,
-        // because `init_asset` REPLACES an existing `Assets` store with a fresh one (divorcing
-        // it from handles the server already issued: index-out-of-bounds panics in
-        // `handle_internal_asset_events`), it is only for genuinely missing stores.
-        match config.offscreen.clone() {
-            OffscreenMode::HostManaged(handle) => {
-                app.insert_resource(headless::CaptureTarget(handle))
-                    // The agent cursor overlay (spawns only while an offscreen target
-                    // exists).
-                    .add_systems(
-                        Update,
-                        (brp::spawn_agent_cursor_if_headless, brp::update_agent_cursor),
-                    );
-            }
-            OffscreenMode::Owned(size) => {
-                if !app.world().contains_resource::<Assets<Image>>() {
-                    app.init_asset::<Image>();
-                }
-                let target = {
-                    let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-                    OffscreenRenderTarget::new(size.x, size.y, &mut images)
-                };
-                app.insert_resource(headless::CaptureTarget::from_offscreen(&target))
-                    .insert_resource(target)
-                    // A camera for UI that exists before any content camera does — otherwise
-                    // bevy_ui has nothing to render onto until the app's own cameras arrive.
-                    // `HeadlessUiCameraBootstrap` marks it so `maintain_default_ui_camera` can hand
-                    // the `IsDefaultUiCamera` marker back and forth between it and later cameras
-                    // instead of letting both hold it at once.
-                    .add_systems(
-                        Startup,
-                        |mut commands: Commands| {
-                            commands.spawn((Camera2d, IsDefaultUiCamera, HeadlessUiCameraBootstrap));
-                        },
-                    )
-                    .add_systems(
-                        Update,
-                        (
-                            headless::retarget_cameras_to_offscreen,
-                            headless::maintain_default_ui_camera,
-                            headless::keep_ui_camera_drawn_last,
-                        )
-                            .chain(),
-                    )
-                    // The agent cursor overlay (spawns only while an offscreen target exists).
-                    .add_systems(
-                        Update,
-                        (brp::spawn_agent_cursor_if_headless, brp::update_agent_cursor),
-                    );
-            }
-            OffscreenMode::Windowed => {}
-        }
-
-        if config.no_render {
-            app.insert_resource(NoRenderMode);
-            // The `target_info` shim only when the harness owns the cameras — a HostManaged
-            // host feeds its own (p19 does, because its headless machinery also runs without
-            // this crate compiled in).
-            if matches!(config.offscreen, OffscreenMode::Owned(_)) {
-                app.add_systems(Update, headless::shim_camera_computed);
-            }
-        }
-
-        // Visibility propagation normally arrives via the render app (`RenderPlugin` →
-        // `CameraPlugin` → `VisibilityPlugin`); render-less hosts have to add it themselves or
-        // every UI node stays `InheritedVisibility(false)` and `game/ui` (and picking) sees
-        // nothing. Skipped when a full plugin group already added it. Its mesh-bounds systems
-        // validate `Assets<Mesh>`/`Assets<SkinnedMeshInverseBindposes>` unconditionally — those
-        // stores are normally registered render-side, so init only the missing ones (guarded:
-        // `init_asset` replaces an existing store — see the offscreen branch above).
-        if !app.world().contains_resource::<Assets<Mesh>>() {
-            app.init_asset::<Mesh>();
-        }
-        if !app
-            .world()
-            .contains_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
-        {
-            app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
-        }
-        if !app.is_plugin_added::<bevy::camera::visibility::VisibilityPlugin>() {
-            app.add_plugins(bevy::camera::visibility::VisibilityPlugin);
-        }
-
-        // Render-debug views (`render_debug` feature): the bevy_dev_tools overlay that F1
-        // cycles in normal play — depth / normals / motion vectors / deferred buffers. Adds
-        // the pipeline (render app) and the F1/F2 keybinds (main world, `Update`); safe with
-        // no render app (the plugin early-returns its render-side setup). `debug_view` on
-        // `game/screenshot` sets this overlay on the capture camera for one capture.
-        // Guarded: `RenderDebugOverlayPlugin` is part of `DefaultPlugins` when the
-        // `bevy_dev_tools` feature is on, so full-feature hosts already have it. The runner
-        // is added UNCONDITIONALLY — it drives the deferred capture regardless of who added
-        // the overlay plugin.
-        #[cfg(feature = "render_debug")]
-        {
-            if !app.is_plugin_added::<bevy_dev_tools::render_debug::RenderDebugOverlayPlugin>() {
-                app.add_plugins(bevy_dev_tools::render_debug::RenderDebugOverlayPlugin);
-            }
-            // Wireframe rendering (bevy_pbr) — same render_debug feature gate; NOT part of
-            // DefaultPlugins, so it's opt-in. `debug_view: "wireframe"` toggles
-            // `WireframeConfig { global: true }` for the capture and restores after.
-            if !app.is_plugin_added::<bevy::pbr::wireframe::WireframePlugin>() {
-                app.add_plugins(bevy::pbr::wireframe::WireframePlugin::default());
-            }
-            app.add_systems(Update, brp::render_debug::runner);
-            app.add_systems(Update, brp::render_debug::wireframe_runner);
-        }
-
-        app.insert_resource(config.clone());
-        app.init_resource::<brp::LastServedCapture>();
-        app.init_resource::<brp::LastUiDump>();
-        app.init_resource::<brp::GamePreconditions>();
-
-        let state_method = app.register_system(brp::game_state_method);
-        let screenshot_start = app.register_system(brp::screenshot_start_method);
-        let screenshot_get = app.register_system(brp::screenshot_get_method);
-        let gamepad_method_id = app.register_system(brp::gamepad_method);
-        let keyboard_method_id = app.register_system(brp::keyboard_method);
-        let mouse_method_id = app.register_system(brp::mouse_method);
-        let ui_method = app.register_system(brp::ui_dump_method);
-        let client_info_method = app.register_system(brp::client_info_method);
-        let cameras_method = app.register_system(brp::cameras_method);
-        let entities_on_screen_method = app.register_system(brp::entities_on_screen_method);
-        let plan_check_method = app.register_system(brp::plan_check_method);
-        let mut methods = app
-            .world_mut()
-            .resource_mut::<bevy::remote::RemoteMethods>();
-        let instant = bevy::remote::RemoteMethodSystemId::Instant;
-        let prefix = config.method_prefix.clone();
-        methods.insert(format!("{prefix}/state"), instant(state_method));
-        methods.insert(format!("{prefix}/screenshot"), instant(screenshot_start));
-        methods.insert(
-            format!("{prefix}/screenshot/get"),
-            instant(screenshot_get),
-        );
-        methods.insert(format!("{prefix}/gamepad"), instant(gamepad_method_id));
-        methods.insert(format!("{prefix}/keyboard"), instant(keyboard_method_id));
-        methods.insert(format!("{prefix}/mouse"), instant(mouse_method_id));
-        methods.insert(format!("{prefix}/ui"), instant(ui_method));
-        methods.insert(format!("{prefix}/client_info"), instant(client_info_method));
-        methods.insert(format!("{prefix}/cameras"), instant(cameras_method));
-        methods.insert(format!("{prefix}/entities_on_screen"), instant(entities_on_screen_method));
-        methods.insert(format!("{prefix}/plan_check"), instant(plan_check_method));
-        // The one built-in with a meaningful declared precondition — a screenshot host that
-        // can't render (or has no capture target) fails before the agent burns a poll cycle.
-        app.world_mut()
-            .resource_mut::<brp::GamePreconditions>()
-            .0.insert(
-                format!("{prefix}/screenshot"),
-                Arc::new(brp::screenshot_precondition),
-            );
+        install(app, &config);
 
         mcp::start_mcp_server(
             config.brp_port,
@@ -569,4 +416,169 @@ impl Plugin for BevyMcpHarnessPlugin {
             config.extra_tools.clone(),
         );
     }
+}
+
+/// Everything [`BevyMcpHarnessPlugin`] adds except the two network listeners: the headless
+/// machinery, the config resources and the BRP methods (into the `RemoteMethods` that
+/// `RemotePlugin` created). Split out so the `fuzzing` glue can drive the real handlers
+/// through the real registry in-process — a fuzzer runs many processes, which can't all bind
+/// the same ports.
+pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
+    // Headless rendering, per `OffscreenMode`:
+    // - `HostManaged`: the host created its own offscreen texture and inserted it as an
+    //   `OffscreenRenderTarget` resource, and owns camera retargeting/bootstrap/clear-order
+    //   (+ the `target_info` shim under `no_render`). The harness seeds its internal
+    //   capture-target view and adds only the cursor overlay.
+    // - `Owned(size)`: the harness owns the full headless stack (see `headless.rs`).
+    // `init_asset::<Image>` in the owned path is defensive for hosts that disabled the
+    // render plugins entirely (`ImagePlugin` is what normally registers it) — guarded,
+    // because `init_asset` REPLACES an existing `Assets` store with a fresh one (divorcing
+    // it from handles the server already issued: index-out-of-bounds panics in
+    // `handle_internal_asset_events`), it is only for genuinely missing stores.
+    match config.offscreen.clone() {
+        OffscreenMode::HostManaged(handle) => {
+            app.insert_resource(headless::CaptureTarget(handle))
+                // The agent cursor overlay (spawns only while an offscreen target
+                // exists).
+                .add_systems(
+                    Update,
+                    (brp::spawn_agent_cursor_if_headless, brp::update_agent_cursor),
+                );
+        }
+        OffscreenMode::Owned(size) => {
+            if !app.world().contains_resource::<Assets<Image>>() {
+                app.init_asset::<Image>();
+            }
+            let target = {
+                let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+                OffscreenRenderTarget::new(size.x, size.y, &mut images)
+            };
+            app.insert_resource(headless::CaptureTarget::from_offscreen(&target))
+                .insert_resource(target)
+                // A camera for UI that exists before any content camera does — otherwise
+                // bevy_ui has nothing to render onto until the app's own cameras arrive.
+                // `HeadlessUiCameraBootstrap` marks it so `maintain_default_ui_camera` can hand
+                // the `IsDefaultUiCamera` marker back and forth between it and later cameras
+                // instead of letting both hold it at once.
+                .add_systems(
+                    Startup,
+                    |mut commands: Commands| {
+                        commands.spawn((Camera2d, IsDefaultUiCamera, HeadlessUiCameraBootstrap));
+                    },
+                )
+                .add_systems(
+                    Update,
+                    (
+                        headless::retarget_cameras_to_offscreen,
+                        headless::maintain_default_ui_camera,
+                        headless::keep_ui_camera_drawn_last,
+                    )
+                        .chain(),
+                )
+                // The agent cursor overlay (spawns only while an offscreen target exists).
+                .add_systems(
+                    Update,
+                    (brp::spawn_agent_cursor_if_headless, brp::update_agent_cursor),
+                );
+        }
+        OffscreenMode::Windowed => {}
+    }
+
+    if config.no_render {
+        app.insert_resource(NoRenderMode);
+        // The `target_info` shim only when the harness owns the cameras — a HostManaged
+        // host feeds its own (p19 does, because its headless machinery also runs without
+        // this crate compiled in).
+        if matches!(config.offscreen, OffscreenMode::Owned(_)) {
+            app.add_systems(Update, headless::shim_camera_computed);
+        }
+    }
+
+    // Visibility propagation normally arrives via the render app (`RenderPlugin` →
+    // `CameraPlugin` → `VisibilityPlugin`); render-less hosts have to add it themselves or
+    // every UI node stays `InheritedVisibility(false)` and `game/ui` (and picking) sees
+    // nothing. Skipped when a full plugin group already added it. Its mesh-bounds systems
+    // validate `Assets<Mesh>`/`Assets<SkinnedMeshInverseBindposes>` unconditionally — those
+    // stores are normally registered render-side, so init only the missing ones (guarded:
+    // `init_asset` replaces an existing store — see the offscreen branch above).
+    if !app.world().contains_resource::<Assets<Mesh>>() {
+        app.init_asset::<Mesh>();
+    }
+    if !app
+        .world()
+        .contains_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+    {
+        app.init_asset::<bevy::mesh::skinning::SkinnedMeshInverseBindposes>();
+    }
+    if !app.is_plugin_added::<bevy::camera::visibility::VisibilityPlugin>() {
+        app.add_plugins(bevy::camera::visibility::VisibilityPlugin);
+    }
+
+    // Render-debug views (`render_debug` feature): the bevy_dev_tools overlay that F1
+    // cycles in normal play — depth / normals / motion vectors / deferred buffers. Adds
+    // the pipeline (render app) and the F1/F2 keybinds (main world, `Update`); safe with
+    // no render app (the plugin early-returns its render-side setup). `debug_view` on
+    // `game/screenshot` sets this overlay on the capture camera for one capture.
+    // Guarded: `RenderDebugOverlayPlugin` is part of `DefaultPlugins` when the
+    // `bevy_dev_tools` feature is on, so full-feature hosts already have it. The runner
+    // is added UNCONDITIONALLY — it drives the deferred capture regardless of who added
+    // the overlay plugin.
+    #[cfg(feature = "render_debug")]
+    {
+        if !app.is_plugin_added::<bevy_dev_tools::render_debug::RenderDebugOverlayPlugin>() {
+            app.add_plugins(bevy_dev_tools::render_debug::RenderDebugOverlayPlugin);
+        }
+        // Wireframe rendering (bevy_pbr) — same render_debug feature gate; NOT part of
+        // DefaultPlugins, so it's opt-in. `debug_view: "wireframe"` toggles
+        // `WireframeConfig { global: true }` for the capture and restores after.
+        if !app.is_plugin_added::<bevy::pbr::wireframe::WireframePlugin>() {
+            app.add_plugins(bevy::pbr::wireframe::WireframePlugin::default());
+        }
+        app.add_systems(Update, brp::render_debug::runner);
+        app.add_systems(Update, brp::render_debug::wireframe_runner);
+    }
+
+    app.insert_resource(config.clone());
+    app.init_resource::<brp::LastServedCapture>();
+    app.init_resource::<brp::LastUiDump>();
+    app.init_resource::<brp::GamePreconditions>();
+
+    let state_method = app.register_system(brp::game_state_method);
+    let screenshot_start = app.register_system(brp::screenshot_start_method);
+    let screenshot_get = app.register_system(brp::screenshot_get_method);
+    let gamepad_method_id = app.register_system(brp::gamepad_method);
+    let keyboard_method_id = app.register_system(brp::keyboard_method);
+    let mouse_method_id = app.register_system(brp::mouse_method);
+    let ui_method = app.register_system(brp::ui_dump_method);
+    let client_info_method = app.register_system(brp::client_info_method);
+    let cameras_method = app.register_system(brp::cameras_method);
+    let entities_on_screen_method = app.register_system(brp::entities_on_screen_method);
+    let plan_check_method = app.register_system(brp::plan_check_method);
+    let mut methods = app
+        .world_mut()
+        .resource_mut::<bevy::remote::RemoteMethods>();
+    let instant = bevy::remote::RemoteMethodSystemId::Instant;
+    let prefix = config.method_prefix.clone();
+    methods.insert(format!("{prefix}/state"), instant(state_method));
+    methods.insert(format!("{prefix}/screenshot"), instant(screenshot_start));
+    methods.insert(
+        format!("{prefix}/screenshot/get"),
+        instant(screenshot_get),
+    );
+    methods.insert(format!("{prefix}/gamepad"), instant(gamepad_method_id));
+    methods.insert(format!("{prefix}/keyboard"), instant(keyboard_method_id));
+    methods.insert(format!("{prefix}/mouse"), instant(mouse_method_id));
+    methods.insert(format!("{prefix}/ui"), instant(ui_method));
+    methods.insert(format!("{prefix}/client_info"), instant(client_info_method));
+    methods.insert(format!("{prefix}/cameras"), instant(cameras_method));
+    methods.insert(format!("{prefix}/entities_on_screen"), instant(entities_on_screen_method));
+    methods.insert(format!("{prefix}/plan_check"), instant(plan_check_method));
+    // The one built-in with a meaningful declared precondition — a screenshot host that
+    // can't render (or has no capture target) fails before the agent burns a poll cycle.
+    app.world_mut()
+        .resource_mut::<brp::GamePreconditions>()
+        .0.insert(
+            format!("{prefix}/screenshot"),
+            Arc::new(brp::screenshot_precondition),
+        );
 }

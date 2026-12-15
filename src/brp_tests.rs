@@ -220,7 +220,11 @@ fn parse_crop_accepts_valid_rects_and_rounds() {
     assert_eq!(super::parse_crop(&json!([10, 20, 300, 400])), Some([10, 20, 300, 400]));
     // Floats round to pixels.
     assert_eq!(super::parse_crop(&json!([10.4, 20.6, 0.5, 1.5])), Some([10, 21, 1, 2]));
-    assert_eq!(super::parse_crop(&json!([0, 0, 0, 0])), Some([0, 0, 0, 0]));
+    // A zero-size crop (after rounding) is rejected: it used to be served as a 1×1 image
+    // with a meaningless coordinate_scale.
+    assert_eq!(super::parse_crop(&json!([0, 0, 0, 0])), None);
+    assert_eq!(super::parse_crop(&json!([5, 5, 0.4, 3])), None);
+    assert_eq!(super::parse_crop(&json!([0, 0, 1, 1])), Some([0, 0, 1, 1]));
 }
 
 #[test]

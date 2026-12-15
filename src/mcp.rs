@@ -42,7 +42,7 @@ pub struct ReadGuideParams {
 
 /// Splits a Markdown document into `(title, body)` chunks at `## ` headings (one per `##`
 /// section, `###` subsections included in their parent).
-fn markdown_sections(doc: &str) -> Vec<(String, String)> {
+pub(crate) fn markdown_sections(doc: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut current: Option<(String, usize)> = None;
     let line_count = doc.lines().count();
@@ -70,7 +70,7 @@ fn doc_lines_range(doc: &str, start: usize, end: usize) -> String {
 }
 
 /// The `read_guide` tool's body — shared by the whole-document, section, and index paths.
-fn read_guide_body(guide: Option<String>, section: Option<String>) -> Result<String, ErrorData> {
+pub(crate) fn read_guide_body(guide: Option<String>, section: Option<String>) -> Result<String, ErrorData> {
     match guide.as_deref().map(str::trim) {
         None | Some("") | Some("list") => {
             let mut index = String::from("# Bundled guides\n\nRead with read_guide(guide, [section]).\n");
@@ -174,14 +174,73 @@ pub struct WaitUntilParams {
     pub timeout_ms: Option<u64>,
 }
 
-enum WaitCondition {
+#[derive(Debug, PartialEq)]
+pub(crate) enum WaitCondition {
+    /// Lowercased needle; the `game/ui` fetch filters server-side, so "met" is "any node".
     UiText(String),
     PathEquals(String, serde_json::Value),
 }
 
+/// Validates `wait_until`'s arguments into the BRP method suffix to poll and the condition.
+pub(crate) fn plan_wait(
+    source: &str,
+    path: Option<String>,
+    equals: Option<Value>,
+    text_contains: Option<&str>,
+) -> Result<(&'static str, WaitCondition), ErrorData> {
+    let source_method = match source {
+        "game_state" => "state",
+        "game_ui" => "ui",
+        other => {
+            return Err(ErrorData::invalid_params(
+                format!("unknown source {other:?} (expected game_state|game_ui)"),
+                None,
+            ));
+        }
+    };
+    let needle = text_contains.map(str::trim).filter(|t| !t.is_empty());
+    let condition = match (needle, equals) {
+        (Some(_), Some(_)) => {
+            return Err(ErrorData::invalid_params(
+                "provide either path+equals or text_contains, not both",
+                None,
+            ));
+        }
+        (Some(_), None) if source != "game_ui" => {
+            return Err(ErrorData::invalid_params(
+                "text_contains only applies to source game_ui (use path+equals for game_state)",
+                None,
+            ));
+        }
+        (Some(needle), None) => WaitCondition::UiText(needle.to_lowercase()),
+        // An omitted/empty path compares the whole payload.
+        (None, Some(expected)) => WaitCondition::PathEquals(path.unwrap_or_default(), expected),
+        (None, None) => {
+            return Err(ErrorData::invalid_params(
+                "provide path+equals, or text_contains (game_ui only)",
+                None,
+            ));
+        }
+    };
+    Ok((source_method, condition))
+}
+
+/// Whether one polled payload meets a `wait_until` condition.
+pub(crate) fn wait_met(condition: &WaitCondition, payload: &Value) -> bool {
+    match condition {
+        WaitCondition::UiText(_) => payload
+            .get("nodes")
+            .and_then(Value::as_array)
+            .is_some_and(|nodes| !nodes.is_empty()),
+        WaitCondition::PathEquals(path, expected) => {
+            values_equal(json_path(payload, path).unwrap_or(&Value::Null), expected)
+        }
+    }
+}
+
 /// Extracts a dot-separated key path (numeric segments index arrays) from a JSON payload. An
 /// empty path is the whole payload.
-fn json_path<'a>(payload: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+pub(crate) fn json_path<'a>(payload: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
     if path.is_empty() {
         return Some(payload);
     }
@@ -200,7 +259,7 @@ fn json_path<'a>(payload: &'a serde_json::Value, path: &str) -> Option<&'a serde
 
 /// JSON equality with numeric leniency: `100 == 100.0`. Integers compare exactly first —
 /// through `f64`, two different u64 entity ids above 2^53 would compare equal.
-fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+pub(crate) fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
     if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
         return x == y;
     }
@@ -228,6 +287,90 @@ pub struct ClickNodeParams {
     pub step_delay_ms: Option<u64>,
 }
 
+/// `click_node`'s selector: exactly one of the three.
+#[derive(Debug, PartialEq)]
+pub(crate) enum ClickSelector {
+    /// Lowercased substring of the node's text.
+    Text(String),
+    Entity(u64),
+    Rect(Vec<f64>),
+}
+
+impl ClickSelector {
+    pub(crate) fn from_params(
+        text_contains: Option<String>,
+        entity: Option<u64>,
+        rect: Option<Vec<f64>>,
+    ) -> Result<Self, ErrorData> {
+        match (text_contains, entity, rect) {
+            (Some(text), None, None) => Ok(Self::Text(text.to_lowercase())),
+            (None, Some(entity), None) => Ok(Self::Entity(entity)),
+            (None, None, Some(rect)) => Ok(Self::Rect(rect)),
+            _ => Err(ErrorData::invalid_params(
+                "provide exactly one of: text_contains | entity | rect",
+                None,
+            )),
+        }
+    }
+
+    fn matches(&self, node: &Value) -> bool {
+        match self {
+            Self::Text(needle) => node
+                .get("text")
+                .and_then(Value::as_str)
+                .is_some_and(|text| text.to_lowercase().contains(needle)),
+            Self::Entity(want) => node.get("entity").and_then(Value::as_u64) == Some(*want),
+            // Element-wise numeric equality: the dump's rects are integers and the selector
+            // arrives as floats — `json!(560.0) != json!(560)`, so whole-value equality never
+            // matched a rect copied from a dump.
+            Self::Rect(want) => node
+                .get("rect")
+                .and_then(Value::as_array)
+                .is_some_and(|have| {
+                    have.len() == want.len()
+                        && have.iter().zip(want).all(|(h, w)| h.as_f64() == Some(*w))
+                }),
+        }
+    }
+}
+
+/// The first clickable node in a `game/ui` dump that the selector matches (dump order =
+/// back-to-front), and its rect's center in pointer-pixel space.
+pub(crate) fn find_click_target<'a>(
+    dump: &'a Value,
+    selector: &ClickSelector,
+) -> Result<(&'a Value, [f64; 2]), ErrorData> {
+    let nodes = dump
+        .get("nodes")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ErrorData::internal_error("game/ui returned no nodes array", None))?;
+    let node = nodes
+        .iter()
+        .find(|node| {
+            node.get("clickable").and_then(Value::as_bool) == Some(true) && selector.matches(node)
+        })
+        .ok_or_else(|| {
+            ErrorData::internal_error(
+                match selector {
+                    ClickSelector::Text(needle) => format!(
+                        "no clickable node with text containing {needle:?} — call ui_tree and pick from the clickable rows (clickable_only:true keeps this read small)"
+                    ),
+                    _ => "no clickable node matches — call ui_tree and pick from the clickable rows".to_owned(),
+                },
+                None,
+            )
+        })?;
+    let rect: Vec<f64> = node
+        .get("rect")
+        .and_then(Value::as_array)
+        .and_then(|values| values.iter().map(Value::as_f64).collect())
+        .ok_or_else(|| ErrorData::internal_error("matched node has no rect", None))?;
+    let [x, y, w, h] = rect[..] else {
+        return Err(ErrorData::internal_error("matched node's rect is not [x, y, w, h]", None));
+    };
+    Ok((node, [x + w / 2.0, y + h / 2.0]))
+}
+
 /// The `input_sequence` tool's parameters.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct InputSequenceParams {
@@ -240,13 +383,94 @@ pub struct InputSequenceParams {
 }
 
 /// `input_sequence` limits: steps per call, and the total of all `ticks` waits.
-const MAX_SEQUENCE_STEPS: usize = 100;
-const MAX_SEQUENCE_TICKS: u64 = 3600;
+pub(crate) const MAX_SEQUENCE_STEPS: usize = 100;
+pub(crate) const MAX_SEQUENCE_TICKS: u64 = 3600;
 
 /// One validated `input_sequence` step.
-enum SequenceStep {
+#[derive(Debug, PartialEq)]
+pub(crate) enum SequenceStep {
     Wait(u64),
     Device(String, Value),
+}
+
+/// Validates a whole `input_sequence` script before anything is sent (so a typo in step 7
+/// can't leave steps 0..6's presses held): the tick length, and every step as a wait or a
+/// device call with object params, within [`MAX_SEQUENCE_STEPS`] and [`MAX_SEQUENCE_TICKS`].
+pub(crate) fn plan_sequence(
+    steps: &[Value],
+    tick_ms: Option<f64>,
+) -> Result<(std::time::Duration, Vec<SequenceStep>), ErrorData> {
+    if steps.len() > MAX_SEQUENCE_STEPS {
+        return Err(ErrorData::invalid_params(
+            format!("too many steps ({}) — max {MAX_SEQUENCE_STEPS}", steps.len()),
+            None,
+        ));
+    }
+    let tick_ms = tick_ms.unwrap_or(16.7);
+    if !tick_ms.is_finite() {
+        return Err(ErrorData::invalid_params("tick_ms must be a finite number", None));
+    }
+    let tick = std::time::Duration::from_secs_f64(tick_ms.clamp(1.0, 1000.0) / 1000.0);
+
+    // Validate the whole script before sending anything, so a typo in step 7 can't leave
+    // steps 0..6's presses held.
+    let mut plan = Vec::with_capacity(steps.len());
+    let mut total_ticks = 0u64;
+    for (idx, step) in steps.iter().enumerate() {
+        let Some(object) = step.as_object() else {
+            return Err(ErrorData::invalid_params(format!("step {idx} must be an object"), None));
+        };
+        // Exactly one key: `{"ticks": 5, "keyboard": …}` or a step naming two devices would
+        // otherwise run one of them and silently drop the other.
+        let mut keys = object.keys();
+        let (Some(kind), None) = (keys.next(), keys.next()) else {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "step {idx}: expected exactly one of keyboard|gamepad|mouse|ticks, got {:?}",
+                    object.keys().collect::<Vec<_>>()
+                ),
+                None,
+            ));
+        };
+        if kind == "ticks" {
+            let ticks = object[kind].as_u64().ok_or_else(|| {
+                ErrorData::invalid_params(
+                    format!("step {idx}: ticks must be a non-negative integer"),
+                    None,
+                )
+            })?;
+            // Saturating: a wrapping sum let `[3000, u64::MAX - 2999]` pass the budget, and
+            // the step's sleep then overflowed `Duration` (a panic on the server thread).
+            total_ticks = total_ticks.saturating_add(ticks);
+            if total_ticks > MAX_SEQUENCE_TICKS {
+                return Err(ErrorData::invalid_params(
+                    format!(
+                        "step {idx}: total wait {total_ticks} ticks exceeds the budget of \
+                         {MAX_SEQUENCE_TICKS}"
+                    ),
+                    None,
+                ));
+            }
+            plan.push(SequenceStep::Wait(ticks));
+            continue;
+        }
+        if !matches!(kind.as_str(), "keyboard" | "gamepad" | "mouse") {
+            return Err(ErrorData::invalid_params(
+                format!("step {idx}: expected one of keyboard|gamepad|mouse|ticks, got {kind:?}"),
+                None,
+            ));
+        }
+        let device = kind;
+        let params = object[kind].clone();
+        if !params.is_object() {
+            return Err(ErrorData::invalid_params(
+                format!("step {idx}: {device} must be an object of mock params"),
+                None,
+            ));
+        }
+        plan.push(SequenceStep::Device(device.clone(), params));
+    }
+    Ok((tick, plan))
 }
 
 /// The `game_assert` tool's parameters.
@@ -257,6 +481,128 @@ pub struct AssertParams {
     /// `text_contains` (game_ui) checks any node's text, case-insensitive; numbers compare
     /// numerically.
     pub expectations: Vec<serde_json::Value>,
+}
+
+/// Validates `game_assert`'s expectations and returns the sources to fetch. Every source is
+/// checked before anything is fetched: the fetch maps a source onto a BRP method, so an
+/// unchecked source would call arbitrary `{prefix}/*` methods (a capture, an input mock) from
+/// what should be a read (review_0001 A06).
+pub(crate) fn assert_sources(
+    expectations: &[Value],
+) -> Result<std::collections::BTreeSet<&'static str>, ErrorData> {
+    if expectations.is_empty() {
+        return Err(ErrorData::invalid_params("provide at least one expectation", None));
+    }
+    let mut sources = std::collections::BTreeSet::new();
+    for (idx, expectation) in expectations.iter().enumerate() {
+        match expectation.get("source").and_then(Value::as_str) {
+            Some("game_state") => {
+                sources.insert("game_state");
+            }
+            Some("game_ui") => {
+                sources.insert("game_ui");
+            }
+            other => {
+                return Err(ErrorData::invalid_params(
+                    format!(
+                        "expectation {idx}: unknown source {} (expected game_state|game_ui)",
+                        other.map_or("(missing)".to_owned(), |source| format!("{source:?}"))
+                    ),
+                    None,
+                ));
+            }
+        }
+    }
+    Ok(sources)
+}
+
+/// Evaluates `game_assert` expectations against the fetched payloads (keyed by source):
+/// the pass count and one failure entry (with the actual value, or an `error`) per miss.
+pub(crate) fn evaluate_expectations(
+    expectations: &[Value],
+    payloads: &serde_json::Map<String, Value>,
+) -> (u32, Vec<Value>) {
+    let mut passed_count = 0u32;
+    let mut failures = Vec::new();
+    for expectation in expectations {
+        let source = expectation.get("source").and_then(Value::as_str).unwrap_or("");
+        let path = expectation.get("path").and_then(Value::as_str).unwrap_or("");
+        let op = expectation
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or(if expectation.get("text_contains").is_some() { "text_contains" } else { "eq" });
+        let Some(payload) = payloads.get(source) else {
+            failures.push(json!({
+                "expectation": expectation,
+                "error": format!("source {source:?} was not fetched (expected game_state|game_ui)"),
+            }));
+            continue;
+        };
+        let actual = json_path(payload, path).cloned().unwrap_or(Value::Null);
+
+        let passed = match op {
+            "exists" => !actual.is_null(),
+            "text_contains" => {
+                // A missing or non-string needle is an error, not "" — the empty needle is in
+                // every text, so the assertion would pass vacuously.
+                let Some(needle) = expectation
+                    .get("text_contains")
+                    .or_else(|| expectation.get("value"))
+                    .and_then(Value::as_str)
+                else {
+                    failures.push(json!({
+                        "expectation": expectation,
+                        "error": "op \"text_contains\" requires a string (text_contains or value)",
+                    }));
+                    continue;
+                };
+                let needle = needle.to_lowercase();
+                node_texts(payload).any(|text| text.to_lowercase().contains(&needle))
+            }
+            op => {
+                let Some(expected) = expectation.get("value") else {
+                    failures.push(json!({
+                        "expectation": expectation,
+                        "error": format!("op {op:?} requires a value"),
+                    }));
+                    continue;
+                };
+                match op {
+                    "eq" => values_equal(&actual, expected),
+                    "ne" => !values_equal(&actual, expected),
+                    "gt" | "gte" | "lt" | "lte" => {
+                        let (Some(x), Some(y)) = (actual.as_f64(), expected.as_f64()) else {
+                            failures.push(json!({
+                                "expectation": expectation,
+                                "actual": actual,
+                                "error": format!("op {op:?} requires numeric values"),
+                            }));
+                            continue;
+                        };
+                        match op {
+                            "gt" => x > y,
+                            "gte" => x >= y,
+                            "lt" => x < y,
+                            _ => x <= y,
+                        }
+                    }
+                    _ => {
+                        failures.push(json!({
+                            "expectation": expectation,
+                            "error": format!("unknown op {op:?} (expected eq|ne|gt|gte|lt|lte|exists|text_contains)"),
+                        }));
+                        continue;
+                    }
+                }
+            }
+        };
+        if passed {
+            passed_count += 1;
+        } else {
+            failures.push(json!({ "expectation": expectation, "actual": actual }));
+        }
+    }
+    (passed_count, failures)
 }
 
 /// The display text of every node in a UI dump payload.
@@ -815,40 +1161,8 @@ impl GameTools {
         &self,
         Parameters(WaitUntilParams { source, path, equals, text_contains, interval_ms, timeout_ms }): Parameters<WaitUntilParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let source_method = match source.as_str() {
-            "game_state" => "state",
-            "game_ui" => "ui",
-            other => {
-                return Err(ErrorData::invalid_params(
-                    format!("unknown source {other:?} (expected game_state|game_ui)"),
-                    None,
-                ))
-            }
-        };
-        let needle = text_contains.as_deref().map(str::trim).filter(|t| !t.is_empty());
-        let condition = match (needle, equals) {
-            (Some(_), Some(_)) => {
-                return Err(ErrorData::invalid_params(
-                    "provide either path+equals or text_contains, not both",
-                    None,
-                ));
-            }
-            (Some(_), None) if source != "game_ui" => {
-                return Err(ErrorData::invalid_params(
-                    "text_contains only applies to source game_ui (use path+equals for game_state)",
-                    None,
-                ));
-            }
-            (Some(needle), None) => WaitCondition::UiText(needle.to_lowercase()),
-            // An omitted/empty path compares the whole payload.
-            (None, Some(expected)) => WaitCondition::PathEquals(path.unwrap_or_default(), expected),
-            (None, None) => {
-                return Err(ErrorData::invalid_params(
-                    "provide path+equals, or text_contains (game_ui only)",
-                    None,
-                ));
-            }
-        };
+        let (source_method, condition) =
+            plan_wait(&source, path, equals, text_contains.as_deref())?;
         let interval = std::time::Duration::from_millis(interval_ms.unwrap_or(200).clamp(50, 2000));
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.unwrap_or(10_000).clamp(100, 60_000));
@@ -864,15 +1178,7 @@ impl GameTools {
                 _ => json!({}),
             };
             let payload = self.brp(&self.method(source_method), fetch_params).await?;
-            let met = match &condition {
-                WaitCondition::UiText(_) => payload
-                    .get("nodes")
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|nodes| !nodes.is_empty()),
-                WaitCondition::PathEquals(path, expected) => {
-                    values_equal(json_path(&payload, path).unwrap_or(&Value::Null), expected)
-                }
-            };
+            let met = wait_met(&condition, &payload);
             if met || std::time::Instant::now() >= deadline {
                 let response = json!({
                     "met": met,
@@ -894,70 +1200,16 @@ impl GameTools {
         &self,
         Parameters(ClickNodeParams { text_contains, entity, rect, step_delay_ms }): Parameters<ClickNodeParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let selectors = [&text_contains.is_some(), &entity.is_some(), &rect.is_some()]
-            .into_iter()
-            .filter(|provided| **provided)
-            .count();
-        if selectors != 1 {
-            return Err(ErrorData::invalid_params(
-                "provide exactly one of: text_contains | entity | rect".to_owned(),
-                None,
-            ));
-        }
+        let selector = ClickSelector::from_params(text_contains, entity, rect)?;
         let step_delay = std::time::Duration::from_millis(step_delay_ms.unwrap_or(50).clamp(0, 1000));
 
         // 1. Fresh full dump (refresh skips the unchanged suppression).
         let dump = self.brp(&self.method("ui"), json!({"refresh": true})).await?;
-        let nodes = dump
-            .get("nodes")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| ErrorData::internal_error("game/ui returned no nodes array", None))?;
-        let matches = |node: &serde_json::Value| -> bool {
-            if let Some(needle) = text_contains.as_deref().map(str::to_lowercase) {
-                return node
-                    .get("text")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|text| text.to_lowercase().contains(&needle));
-            }
-            if let Some(want) = entity {
-                return node.get("entity") == Some(&json!(want));
-            }
-            if let Some(want) = &rect {
-                return node.get("rect") == Some(&json!(want));
-            }
-            false
-        };
-        let node = nodes
-            .iter()
-            .find(|node| {
-                node.get("clickable").and_then(serde_json::Value::as_bool) == Some(true)
-                    && matches(node)
-            })
-            .ok_or_else(|| {
-                ErrorData::internal_error(
-                    match text_contains.as_deref() {
-                        Some(needle) => format!(
-                            "no clickable node with text containing {needle:?} — call ui_tree and pick from the clickable rows (clickable_only:true keeps this read small)"
-                        ),
-                        None => "no clickable node matches — call ui_tree and pick from the clickable rows".to_owned(),
-                    },
-                    None,
-                )
-            })?;
+        let (node, [x, y]) = find_click_target(&dump, &selector)?;
+        let node = node.clone();
 
         // 2. Move to the node's center. The rect is already in pointer-pixel space.
-        let node_rect: Vec<f64> = node
-            .get("rect")
-            .and_then(serde_json::Value::as_array)
-            .and_then(|values| values.iter().map(serde_json::Value::as_f64).collect())
-            .ok_or_else(|| ErrorData::internal_error("matched node has no rect", None))?;
-        let [x, y, w, h] = node_rect[..] else {
-            return Err(ErrorData::internal_error(
-                "matched node's rect is not [x, y, w, h]",
-                None,
-            ));
-        };
-        let center = json!({"input": "move_to", "x": x + w / 2.0, "y": y + h / 2.0});
+        let center = json!({"input": "move_to", "x": x, "y": y});
         self.brp(&self.method("mouse"), center).await?;
         tokio::time::sleep(step_delay).await;
 
@@ -995,67 +1247,7 @@ impl GameTools {
         &self,
         Parameters(InputSequenceParams { steps, tick_ms }): Parameters<InputSequenceParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        if steps.len() > MAX_SEQUENCE_STEPS {
-            return Err(ErrorData::invalid_params(
-                format!("too many steps ({}) — max {MAX_SEQUENCE_STEPS}", steps.len()),
-                None,
-            ));
-        }
-        let tick_ms = tick_ms.unwrap_or(16.7);
-        if !tick_ms.is_finite() {
-            return Err(ErrorData::invalid_params("tick_ms must be a finite number", None));
-        }
-        let tick = std::time::Duration::from_secs_f64(tick_ms.clamp(1.0, 1000.0) / 1000.0);
-
-        // Validate the whole script before sending anything, so a typo in step 7 can't leave
-        // steps 0..6's presses held.
-        let mut plan = Vec::with_capacity(steps.len());
-        let mut total_ticks = 0u64;
-        for (idx, step) in steps.iter().enumerate() {
-            let Some(object) = step.as_object() else {
-                return Err(ErrorData::invalid_params(format!("step {idx} must be an object"), None));
-            };
-            if let Some(ticks) = object.get("ticks") {
-                let ticks = ticks.as_u64().ok_or_else(|| {
-                    ErrorData::invalid_params(
-                        format!("step {idx}: ticks must be a non-negative integer"),
-                        None,
-                    )
-                })?;
-                total_ticks += ticks;
-                if total_ticks > MAX_SEQUENCE_TICKS {
-                    return Err(ErrorData::invalid_params(
-                        format!(
-                            "step {idx}: total wait {total_ticks} ticks exceeds the budget of \
-                             {MAX_SEQUENCE_TICKS}"
-                        ),
-                        None,
-                    ));
-                }
-                plan.push(SequenceStep::Wait(ticks));
-                continue;
-            }
-            let device = object
-                .keys()
-                .find(|key| matches!(key.as_str(), "keyboard" | "gamepad" | "mouse"))
-                .ok_or_else(|| {
-                    ErrorData::invalid_params(
-                        format!(
-                            "step {idx}: expected one of keyboard|gamepad|mouse|ticks, got {:?}",
-                            object.keys().collect::<Vec<_>>()
-                        ),
-                        None,
-                    )
-                })?;
-            let params = object.get(device).cloned().unwrap_or(json!({}));
-            if !params.is_object() {
-                return Err(ErrorData::invalid_params(
-                    format!("step {idx}: {device} must be an object of mock params"),
-                    None,
-                ));
-            }
-            plan.push(SequenceStep::Device(device.clone(), params));
-        }
+        let (tick, plan) = plan_sequence(&steps, tick_ms)?;
 
         let mut executed = Vec::new();
         let started = std::time::Instant::now();
@@ -1101,33 +1293,11 @@ impl GameTools {
         &self,
         Parameters(AssertParams { expectations }): Parameters<AssertParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        if expectations.is_empty() {
-            return Err(ErrorData::invalid_params(
-                "provide at least one expectation".to_owned(),
-                None,
-            ));
-        }
 
         // Validate every source before fetching anything: the fetch maps a source onto a BRP
         // method, so an unchecked source would call arbitrary `{prefix}/*` methods (a capture,
         // an input mock) from what should be a read.
-        let mut sources = std::collections::BTreeSet::new();
-        for (idx, expectation) in expectations.iter().enumerate() {
-            match expectation.get("source").and_then(Value::as_str) {
-                Some(source @ ("game_state" | "game_ui")) => {
-                    sources.insert(source);
-                }
-                other => {
-                    return Err(ErrorData::invalid_params(
-                        format!(
-                            "expectation {idx}: unknown source {} (expected game_state|game_ui)",
-                            other.map_or("(missing)".to_owned(), |source| format!("{source:?}"))
-                        ),
-                        None,
-                    ));
-                }
-            }
-        }
+        let sources = assert_sources(&expectations)?;
         let mut payloads = serde_json::Map::new();
         for source in &sources {
             let fetch_params = if *source == "game_ui" {
@@ -1142,78 +1312,7 @@ impl GameTools {
             );
         }
 
-        let mut passed_count = 0u32;
-        let mut failures = Vec::new();
-        for expectation in &expectations {
-            let source = expectation.get("source").and_then(Value::as_str).unwrap_or("");
-            let path = expectation.get("path").and_then(Value::as_str).unwrap_or("");
-            let op = expectation
-                .get("op")
-                .and_then(Value::as_str)
-                .unwrap_or(if expectation.get("text_contains").is_some() { "text_contains" } else { "eq" });
-            let payload = payloads.get(source).ok_or_else(|| {
-                ErrorData::invalid_params(
-                    format!("unknown source {source:?} (expected game_state|game_ui)"),
-                    None,
-                )
-            })?;
-            let actual = json_path(payload, path).cloned().unwrap_or(Value::Null);
-
-            let passed = match op {
-                "exists" => !actual.is_null(),
-                "text_contains" => {
-                    let needle = expectation
-                        .get("text_contains")
-                        .or_else(|| expectation.get("value"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_lowercase();
-                    node_texts(payload).any(|text| text.to_lowercase().contains(&needle))
-                }
-                op => {
-                    let Some(expected) = expectation.get("value") else {
-                        failures.push(json!({
-                            "expectation": expectation,
-                            "error": format!("op {op:?} requires a value"),
-                        }));
-                        continue;
-                    };
-                    match op {
-                        "eq" => values_equal(&actual, expected),
-                        "ne" => !values_equal(&actual, expected),
-                        "gt" | "gte" | "lt" | "lte" => {
-                            let (Some(x), Some(y)) = (actual.as_f64(), expected.as_f64()) else {
-                                failures.push(json!({
-                                    "expectation": expectation,
-                                    "actual": actual,
-                                    "error": format!("op {op:?} requires numeric values"),
-                                }));
-                                continue;
-                            };
-                            match op {
-                                "gt" => x > y,
-                                "gte" => x >= y,
-                                "lt" => x < y,
-                                _ => x <= y,
-                            }
-                        }
-                        _ => {
-                            failures.push(json!({
-                                "expectation": expectation,
-                                "error": format!("unknown op {op:?} (expected eq|ne|gt|gte|lt|lte|exists|text_contains)"),
-                            }));
-                            continue;
-                        }
-                    }
-                }
-            };
-            if passed {
-                passed_count += 1;
-            } else {
-                failures.push(json!({ "expectation": expectation, "actual": actual }));
-            }
-        }
-
+        let (passed_count, failures) = evaluate_expectations(&expectations, &payloads);
         let response = json!({
             "passed": failures.is_empty(),
             "passed_count": passed_count,
@@ -1402,6 +1501,7 @@ mod tests {
         let meta: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(meta["state"], json!({"hp": 3}));
         assert!(meta.get("png_base64").is_none() && meta.get("ready").is_none());
+        assert!(meta.get("note").is_none(), "a served image needs no note");
 
         let unchanged = json!({"ready": true, "unchanged": true, "path": "/p.png", "state": {}});
         let blocks = screenshot_blocks(Some("depth"), unchanged);
@@ -1410,5 +1510,6 @@ mod tests {
             serde_json::from_str(&blocks[0].as_text().unwrap().text).unwrap();
         assert_eq!(meta["unchanged"], json!(true));
         assert_eq!(meta["debug_view"], json!("depth"));
+        assert!(meta["note"].as_str().is_some_and(|n| n.contains("omitted")), "{meta}");
     }
 }

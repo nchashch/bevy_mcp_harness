@@ -1,0 +1,9 @@
+# cargo-mutants configuration (scripts/mutants.sh, .github/workflows/mutants.yml).
+# The test glue is not product code: mutating it only tests the tests.
+exclude_globs = ["src/fuzz.rs"]
+# The robustness, model and network suites drive the handlers through `bevy_mcp_harness::fuzz`.
+features = ["fuzzing"]
+# A frame-driven app makes test time noisy; a timed-out mutant still counts as caught.
+timeout_multiplier = 2.0
+# Results under target/ (already gitignored): target/mutants.out/.
+output = "target"

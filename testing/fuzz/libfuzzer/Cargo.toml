@@ -1,0 +1,37 @@
+[package]
+name = "bevy_mcp_harness_fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.bevy_mcp_harness]
+path = "../../.."
+features = ["fuzzing"]
+
+# Not a member of any parent workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "brp"
+path = "fuzz_targets/brp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pure"
+path = "fuzz_targets/pure.rs"
+test = false
+doc = false
+bench = false
+
+# Bevy is slow unoptimized; libFuzzer builds need speed more than debuginfo.
+[profile.release]
+debug = 1

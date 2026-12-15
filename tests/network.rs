@@ -1,0 +1,554 @@
+//! The two network surfaces, attacked over real loopback HTTP: a served app
+//! (`bevy_mcp_harness::fuzz::spawn_server` — the full plugin, both listeners, a frame loop) gets
+//! malformed BRP bodies, hostile params, hostile MCP tool arguments and broken MCP sessions, and
+//! must answer every request and keep running. The in-process suites (`brp_robustness`,
+//! `mcp_properties`) cover the handlers; this covers what sits in front of them — the HTTP
+//! servers, JSON-RPC framing, rmcp's argument deserialization and the MCP→BRP proxy.
+//!
+//! One server per test binary (ports picked free at start); every test talks to it.
+
+use std::sync::OnceLock;
+use std::time::Duration;
+
+use arbitrary::Unstructured;
+use bevy_mcp_harness::fuzz;
+use serde_json::{Value, json};
+
+struct Server {
+    brp: String,
+    mcp: String,
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .map(|addr| addr.port())
+        .expect("a free loopback port")
+}
+
+fn server() -> &'static Server {
+    static SERVER: OnceLock<Server> = OnceLock::new();
+    SERVER.get_or_init(start_server)
+}
+
+/// A served app of its own, up and answering.
+fn start_server() -> Server {
+    {
+        let (brp_port, mcp_port) = (free_port(), free_port());
+        fuzz::spawn_server(brp_port, mcp_port);
+        let server = Server {
+            brp: format!("http://127.0.0.1:{brp_port}"),
+            mcp: format!("http://127.0.0.1:{mcp_port}/mcp"),
+        };
+        // On its own thread: the first caller may already be inside a runtime (`Mcp::connect`),
+        // and a runtime can't block inside another.
+        let (brp, mcp) = (server.brp.clone(), server.mcp.clone());
+        std::thread::spawn(move || runtime().block_on(async {
+            let server = Server { brp, mcp };
+            let client = reqwest::Client::new();
+            for _ in 0..600 {
+                let brp_up = brp_call(&client, &server.brp, "game/client_info", json!({}))
+                    .await
+                    .is_ok_and(|v| v.get("result").is_some());
+                let mcp_up = client.get(&server.mcp).send().await.is_ok();
+                if brp_up && mcp_up {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            panic!("the served app did not come up within 60 s");
+        }))
+        .join()
+        .expect("the served app came up");
+        server
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime")
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .expect("http client")
+}
+
+async fn brp_call(
+    client: &reqwest::Client,
+    url: &str,
+    method: &str,
+    params: Value,
+) -> reqwest::Result<Value> {
+    client
+        .post(url)
+        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
+        .send()
+        .await?
+        .json()
+        .await
+}
+
+/// Deterministic pseudo-random bytes (xorshift), so a failure reproduces.
+fn bytes(seed: u64, len: usize) -> Vec<u8> {
+    let mut state = seed | 1;
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state as u8
+        })
+        .collect()
+}
+
+async fn assert_app_alive(client: &reqwest::Client) {
+    let info = brp_call(client, &server().brp, "game/client_info", json!({}))
+        .await
+        .expect("BRP still answers");
+    assert!(info["result"].is_object(), "{info}");
+}
+
+// ---------------------------------------------------------------------------
+// BRP over HTTP
+// ---------------------------------------------------------------------------
+
+#[test]
+fn brp_answers_malformed_bodies_and_keeps_running() {
+    let server = server();
+    runtime().block_on(async {
+        let client = client();
+        let deep = "[".repeat(100_000);
+        let bodies: Vec<Vec<u8>> = vec![
+            b"".to_vec(),
+            b"{".to_vec(),
+            b"null".to_vec(),
+            b"[]".to_vec(),
+            b"[1, 2, 3]".to_vec(),
+            br#"{"jsonrpc":"2.0"}"#.to_vec(),
+            br#"{"jsonrpc":"2.0","id":1,"method":5}"#.to_vec(),
+            br#"{"jsonrpc":"2.0","id":1,"method":"game/keyboard","params":"KeyW"}"#.to_vec(),
+            br#"{"jsonrpc":"2.0","id":{"x":[1]},"method":"game/state"}"#.to_vec(),
+            deep.into_bytes(),
+            bytes(7, 4096),
+            vec![0xff; 1024],
+        ];
+        for body in bodies {
+            let preview = String::from_utf8_lossy(&body[..body.len().min(40)]).into_owned();
+            let response = client
+                .post(&server.brp)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .unwrap_or_else(|err| panic!("no answer to {preview:?}: {err}"));
+            let _ = response.bytes().await;
+            assert_app_alive(&client).await;
+        }
+    });
+}
+
+#[test]
+fn brp_methods_survive_hostile_params_over_http() {
+    let server = server();
+    runtime().block_on(async {
+        let client = client();
+        let methods = [
+            "game/state", "game/client_info", "game/cameras", "game/entities_on_screen",
+            "game/screenshot", "game/screenshot/get", "game/ui", "game/gamepad",
+            "game/keyboard", "game/mouse", "game/plan_check", "game/nope",
+        ];
+        for seed in 0..240u64 {
+            let data = bytes(seed + 1, 512);
+            let mut u = Unstructured::new(&data);
+            let method = methods[seed as usize % methods.len()];
+            let params = fuzz::arbitrary_params(&mut u).unwrap_or(None).unwrap_or(Value::Null);
+            let answer = brp_call(&client, &server.brp, method, params.clone())
+                .await
+                .unwrap_or_else(|err| panic!("{method} {params}: no answer ({err})"));
+            assert!(
+                answer.get("result").is_some() ^ answer.get("error").is_some(),
+                "{method} {params}: {answer}"
+            );
+        }
+        for device in [
+            ("game/keyboard", json!({"reset": true})),
+            ("game/mouse", json!({"input": "reset"})),
+            ("game/gamepad", json!({"input": "reset"})),
+        ] {
+            brp_call(&client, &server.brp, device.0, device.1).await.unwrap();
+        }
+        assert_app_alive(&client).await;
+    });
+}
+
+/// The known upstream hole (README, "Security"): `bevy_remote` checks no `Content-Type` and no
+/// `Host`, so a page in the developer's browser can POST to it blind. If this starts failing,
+/// bevy_remote closed the hole — update the README and AGENTS.md.
+#[test]
+fn brp_still_accepts_cross_origin_text_plain() {
+    let server = server();
+    runtime().block_on(async {
+        let answer: Value = client()
+            .post(&server.brp)
+            .header("Content-Type", "text/plain")
+            .header("Host", "evil.example")
+            .header("Origin", "http://evil.example")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"game/client_info"}"#)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(answer["result"].is_object(), "{answer}");
+    });
+}
+
+// ---------------------------------------------------------------------------
+// MCP over HTTP
+// ---------------------------------------------------------------------------
+
+struct Mcp {
+    client: reqwest::Client,
+    url: String,
+    session: String,
+    next_id: u64,
+    /// The server's `initialize` instructions.
+    instructions: String,
+}
+
+/// The JSON-RPC message in a Streamable HTTP response: plain JSON, or the `data:` line of an
+/// SSE stream that carries a JSON object.
+fn message_of(content_type: &str, body: &str) -> Option<Value> {
+    if content_type.starts_with("text/event-stream") {
+        body.lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+            .find(Value::is_object)
+    } else {
+        serde_json::from_str(body).ok()
+    }
+}
+
+impl Mcp {
+    async fn connect() -> Self {
+        Self::connect_to(&server().mcp).await
+    }
+
+    async fn connect_to(url: &str) -> Self {
+        let client = client();
+        let url = url.to_owned();
+        let response = client
+            .post(&url)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "network-test", "version": "0"},
+            }}))
+            .send()
+            .await
+            .expect("initialize");
+        let session = response
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("a session id")
+            .to_owned();
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let body = response.text().await.unwrap_or_default();
+        let instructions = message_of(&content_type, &body)
+            .and_then(|m| m["result"]["instructions"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let mcp = Self { client, url, session, next_id: 1, instructions };
+        mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+        mcp
+    }
+
+    async fn post(&self, body: Value) -> reqwest::Response {
+        self.client
+            .post(&self.url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("Mcp-Session-Id", &self.session)
+            .json(&body)
+            .send()
+            .await
+            .expect("the MCP server answers")
+    }
+
+    /// One request; returns the JSON-RPC response message.
+    async fn request(&mut self, method: &str, params: Value) -> Value {
+        let id = self.next_id;
+        self.next_id += 1;
+        let response =
+            self.post(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await;
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
+        let status = response.status();
+        let body = response.text().await.expect("a body");
+        let message = message_of(&content_type, &body)
+            .unwrap_or_else(|| panic!("{method} {params}: {status}, no JSON-RPC message in {body:?}"));
+        assert_eq!(message["id"], json!(id), "{method}: {message}");
+        message
+    }
+
+    async fn tools(&mut self) -> Vec<Value> {
+        let listed = self.request("tools/list", json!({})).await;
+        listed["result"]["tools"].as_array().expect("tools").clone()
+    }
+}
+
+/// A call's answer is a result (with content; possibly `isError`) or a JSON-RPC error.
+fn assert_tool_answer(tool: &str, arguments: &Value, message: &Value) {
+    match (message.get("result"), message.get("error")) {
+        (Some(result), None) => assert!(
+            result["content"].is_array(),
+            "{tool} {arguments}: result without content: {message}"
+        ),
+        (None, Some(error)) => assert!(
+            error["code"].is_i64() && error["message"].is_string(),
+            "{tool} {arguments}: malformed error: {message}"
+        ),
+        _ => panic!("{tool} {arguments}: neither result nor error: {message}"),
+    }
+}
+
+#[test]
+fn mcp_tools_answer_wrong_typed_arguments() {
+    runtime().block_on(async {
+        let mut mcp = Mcp::connect().await;
+        let tools = mcp.tools().await;
+        assert_eq!(tools.len(), 15, "the built-in tool set");
+        let hostile = [json!(null), json!("x"), json!(-1), json!(1e308), json!({}), json!([1])];
+        for tool in &tools {
+            let name = tool["name"].as_str().unwrap();
+            let properties: Vec<String> = tool["inputSchema"]["properties"]
+                .as_object()
+                .map(|props| props.keys().cloned().collect())
+                .unwrap_or_default();
+            let mut cases = vec![json!(null), json!({}), json!([]), json!("args")];
+            for property in &properties {
+                for value in &hostile {
+                    cases.push(json!({ property.clone(): value }));
+                }
+            }
+            for arguments in cases {
+                let message = mcp
+                    .request("tools/call", json!({"name": name, "arguments": arguments}))
+                    .await;
+                assert_tool_answer(name, &arguments, &message);
+            }
+        }
+        assert_eq!(mcp.tools().await.len(), 15, "still serving");
+        assert_app_alive(&mcp.client).await;
+    });
+}
+
+#[test]
+fn mcp_tools_answer_arbitrary_arguments() {
+    runtime().block_on(async {
+        let mut mcp = Mcp::connect().await;
+        let names: Vec<String> = mcp
+            .tools()
+            .await
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            .collect();
+        for seed in 0..160u64 {
+            let data = bytes(seed + 1000, 512);
+            let mut u = Unstructured::new(&data);
+            let name = &names[seed as usize % names.len()];
+            let arguments = fuzz::arbitrary_object(&mut u, 2).map(Value::Object).unwrap_or_default();
+            let message = mcp
+                .request("tools/call", json!({"name": name, "arguments": arguments}))
+                .await;
+            assert_tool_answer(name, &arguments, &message);
+        }
+        let unknown = mcp.request("tools/call", json!({"name": "nope", "arguments": {}})).await;
+        assert!(unknown.get("error").is_some(), "{unknown}");
+        assert_app_alive(&mcp.client).await;
+    });
+}
+
+#[test]
+fn mcp_rejects_broken_sessions_and_foreign_hosts() {
+    let server = server();
+    runtime().block_on(async {
+        let client = client();
+        let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
+        let status = |response: reqwest::Response| response.status().as_u16();
+
+        // DNS rebinding: a request naming another host is refused (rmcp `allowed_hosts`).
+        let foreign = client
+            .post(&server.mcp)
+            .header("Host", "evil.example")
+            .header("Accept", "application/json, text/event-stream")
+            .json(&call)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(status(foreign), 403);
+
+        // No session, a made-up session, garbage framing, a huge body: 4xx, never a crash.
+        let accept = "application/json, text/event-stream";
+        let no_session =
+            client.post(&server.mcp).header("Accept", accept).json(&call).send().await.unwrap();
+        assert!((400..500).contains(&status(no_session)));
+        let bogus = client
+            .post(&server.mcp)
+            .header("Accept", accept)
+            .header("Mcp-Session-Id", "not-a-session")
+            .json(&call)
+            .send()
+            .await
+            .unwrap();
+        assert!((400..500).contains(&status(bogus)));
+        for body in [b"{".to_vec(), bytes(3, 2048), vec![b'['; 50_000], vec![b' '; 4 << 20]] {
+            let response = client
+                .post(&server.mcp)
+                .header("Accept", accept)
+                .header("Content-Type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .expect("an answer");
+            assert!((400..500).contains(&status(response)));
+        }
+
+        // A real session still works afterwards.
+        let mut mcp = Mcp::connect().await;
+        assert_eq!(mcp.tools().await.len(), 15);
+    });
+}
+
+/// The text block of a successful tool call, parsed as JSON when it is JSON.
+async fn tool(mcp: &mut Mcp, name: &str, arguments: Value) -> Value {
+    let message = mcp.request("tools/call", json!({"name": name, "arguments": arguments})).await;
+    let result = &message["result"];
+    assert_eq!(result["isError"], json!(false), "{name} {arguments}: {message}");
+    let text = result["content"][0]["text"].as_str().expect("a text block");
+    serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
+}
+
+/// Each tool does what its description says, checked against the served app's own state
+/// (BRP). The other network tests only check that tools answer well-formed; this one checks
+/// they answer *correctly*. The first mutation run of `mcp.rs` found every tool handler could
+/// be replaced by `Ok(Default::default())` without a test failing. A private server: the
+/// other tests send random input to the shared one concurrently.
+#[test]
+fn mcp_tools_do_what_they_say() {
+    let server = start_server();
+    runtime().block_on(async {
+        let mut mcp = Mcp::connect_to(&server.mcp).await;
+        let http = client();
+        let brp = |method: &'static str, params: Value| {
+            let (http, url) = (http.clone(), server.brp.clone());
+            async move { brp_call(&http, &url, method, params).await.unwrap()["result"].clone() }
+        };
+
+        let info = tool(&mut mcp, "client_info", json!({})).await;
+        assert_eq!(info["no_render"], json!(true), "{info}");
+        assert_eq!(server.mcp, format!("http://127.0.0.1:{}/mcp", info["mcp_port"]));
+        assert_eq!(tool(&mut mcp, "game_state", json!({})).await, json!({}));
+
+        let cameras = tool(&mut mcp, "cameras", json!({})).await;
+        let scene_camera = cameras["cameras"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == json!("fuzz_camera"))
+            .unwrap_or_else(|| panic!("the scene camera is listed: {cameras}"))["entity"]
+            .clone();
+        let on_screen = tool(&mut mcp, "entities_on_screen", json!({})).await;
+        assert_eq!(on_screen["camera_entity"], scene_camera, "the default is the scene camera");
+
+        assert!(
+            mcp.instructions.contains("read_guide") && mcp.instructions.contains("click_node"),
+            "the server's instructions name the tools: {}",
+            mcp.instructions
+        );
+        let filtered = tool(&mut mcp, "ui_tree", json!({"text_contains": "quit", "refresh": true})).await;
+        assert_eq!(filtered["nodes"], json!([]), "the text filter reaches game/ui: {filtered}");
+        for bad_crop in [json!([0, 0, -1, 1]), json!([0, 0, 1])] {
+            let shot = mcp
+                .request("tools/call", json!({"name": "screenshot", "arguments": {"crop": bad_crop}}))
+                .await;
+            assert_eq!(shot["error"]["code"], json!(-32602), "crop {bad_crop}: {shot}");
+        }
+        let ui = tool(&mut mcp, "ui_tree", json!({"clickable_only": true, "refresh": true})).await;
+        assert_eq!(ui["nodes"][0]["text"], json!("Play"), "{ui}");
+        let again = tool(&mut mcp, "ui_tree", json!({"clickable_only": true})).await;
+        assert_eq!(again["unchanged"], json!(true), "{again}");
+
+        let guide = tool(&mut mcp, "read_guide", json!({"guide": "playtest", "section": "6"})).await;
+        assert!(guide.as_str().unwrap().starts_with("## 6. Screenshots"));
+        let plan = tool(&mut mcp, "plan_check", json!({"calls": [{"method": "game/screenshot"}]})).await;
+        assert_eq!(plan["all_ok"], json!(false), "no_render can't capture: {plan}");
+        let shot = mcp.request("tools/call", json!({"name": "screenshot", "arguments": {}})).await;
+        assert!(shot["error"]["message"].as_str().unwrap().contains("no_render"), "{shot}");
+
+        // Input tools reach the app: a reset over BRP reports what they left held.
+        tool(&mut mcp, "keyboard_input", json!({"key": "KeyW", "pressed": true})).await;
+        tool(&mut mcp, "gamepad_input", json!({"input": "button", "button": "South", "pressed": true})).await;
+        let sequence = tool(
+            &mut mcp,
+            "input_sequence",
+            json!({"steps": [{"keyboard": {"key": "KeyA", "pressed": true}}, {"ticks": 3}]}),
+        )
+        .await;
+        assert_eq!(sequence["steps_executed"], json!(2), "{sequence}");
+        assert_eq!(brp("game/keyboard", json!({"reset": true})).await["released"], json!(2));
+        assert_eq!(brp("game/gamepad", json!({"input": "reset"})).await["released"], json!(1));
+
+        let moved = tool(&mut mcp, "mouse_input", json!({"input": "move_to", "x": 10, "y": 20})).await;
+        assert_eq!((moved["x"].as_f64(), moved["y"].as_f64()), (Some(10.0), Some(20.0)));
+
+        // click_node hovers and clicks the button; the post-click dump shows the hover.
+        let click = tool(&mut mcp, "click_node", json!({"rect": [560, 360, 160, 80]})).await;
+        let button = click["node"]["entity"].clone();
+        assert_eq!(click["node"]["text"], json!("Play"), "{click}");
+        assert!(
+            click["post_ui"]["hovered_entities"].as_array().unwrap().contains(&button),
+            "{click}"
+        );
+
+        let met = tool(&mut mcp, "wait_until", json!({"source": "game_ui", "text_contains": "PLAY"})).await;
+        assert_eq!(met["met"], json!(true), "{met}");
+        let unmet = tool(
+            &mut mcp,
+            "wait_until",
+            json!({"source": "game_state", "path": "hp", "equals": 3, "timeout_ms": 300, "interval_ms": 50}),
+        )
+        .await;
+        assert_eq!(unmet["met"], json!(false), "{unmet}");
+        assert!(unmet["attempts"].as_u64().unwrap() >= 2, "it polled: {unmet}");
+        assert!(unmet["elapsed_ms"].as_u64().unwrap() >= 300, "it waited: {unmet}");
+
+        let assert_ui = |needle: &str| json!({"expectations": [
+            {"source": "game_ui", "text_contains": needle},
+            {"source": "game_state", "op": "exists"},
+        ]});
+        let pass = tool(&mut mcp, "game_assert", assert_ui("play")).await;
+        assert_eq!((pass["passed"].clone(), pass["passed_count"].clone()), (json!(true), json!(2)));
+        // Again, unchanged UI: game_assert reads the full dump, not an `unchanged` stub.
+        let pass = tool(&mut mcp, "game_assert", assert_ui("play")).await;
+        assert_eq!(pass["passed"], json!(true), "{pass}");
+        assert!(pass["payloads"]["game_ui"]["nodes"].is_array() && pass["payloads"]["game_state"].is_object());
+        let fail = tool(&mut mcp, "game_assert", assert_ui("quit")).await;
+        assert_eq!((fail["passed"].clone(), fail["failed_count"].clone()), (json!(false), json!(1)));
+    });
+}

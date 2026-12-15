@@ -11,9 +11,27 @@ The design history behind these changes lives in
 
 ## [Unreleased]
 
-Fixes from [review_0001](docs/agents/reviews/review_0001.md) (finding ids in brackets).
+Fixes from [review_0001](docs/agents/reviews/review_0001.md) (finding ids in brackets), and
+robustness testing ([ADR 0012](docs/agents/adr/0012-robustness-testing-property-fuzz-mutation.md))
+with the bugs it found.
+
+### Security
+
+- **A single BRP request crashed the host app**: `game/entities_on_screen` passed the
+  caller's `camera` id to `Entity::from_bits`, which panics on bits that aren't a valid
+  entity (`{"camera": 18446744069414584320}`), and BRP is reachable from any web page in the
+  developer's browser. Entity ids from the network now go through `try_from_bits` and invalid
+  ones are `invalid params`; `game/screenshot`'s `camera` shares the parser.
 
 ### Added
+
+- Robustness testing (ADR 0012): a `fuzzing` feature exposing `bevy_mcp_harness::fuzz`
+  (`#[doc(hidden)]`, not covered by semver — the in-process BRP harness, a served-app
+  launcher, fuzz entry points); integration suites under `tests/` (hostile params to every
+  method, a model-based input-mock state machine, MCP validator properties, arbitrary bytes,
+  fuzz-seed replay, and the real listeners over loopback HTTP); cargo-fuzz targets `brp` and
+  `pure` with committed seeds (`testing/fuzz/libfuzzer/`, `scripts/fuzz.sh`); nightly fuzzing
+  and weekly mutation testing workflows (`scripts/mutants.sh`).
 
 - MCP tools `cameras` and `entities_on_screen` (proxies to `game/cameras` and
   `game/entities_on_screen`, which a pure-MCP agent couldn't reach before) [A16].
@@ -59,8 +77,30 @@ Fixes from [review_0001](docs/agents/reviews/review_0001.md) (finding ids in bra
   place; polls without a crop or downscale serve the file without re-encoding [A14, A15].
 - BRP input errors (unknown key, bad crop, …) are JSON-RPC `invalid params` (-32602), not
   internal errors.
+- `input_sequence` summed `ticks` with a wrapping add in release builds:
+  `[3000, u64::MAX - 2999]` passed the 3600-tick budget and its sleep then overflowed a
+  `Duration` on the MCP server thread (a debug build panicked at once). A step naming two
+  devices (or a device and `ticks`) ran one and dropped the other; it is now rejected.
+- `click_node`'s `rect` selector never matched: it compared the dump's integer rect to the
+  caller's float rect by JSON equality (`560 != 560.0`).
+- `game_assert` `text_contains` without a string needle passed vacuously (an empty needle is
+  in every text); it is now a failure with an error.
+- `game/entities_on_screen` with an unparseable `camera` silently used the default camera;
+  it is now `invalid params`.
+- `debug_view` and wireframe captures `expect`ed an offscreen target (a panic in windowed
+  hosts) and a camera despawned before the capture frame panicked; they capture the primary
+  window, and the despawned case drops the capture and restores the camera state.
+- `game/ui` on a host without `UiPlugin` panicked; it now returns an error.
+- A device reset in the same frame as a press (BRP answers every pending request in one
+  frame) missed that press — it was still a message, not yet in `ButtonInput` — and left the
+  key, button or gamepad input held. Resets now apply the frame's pending input messages
+  first (found by the `brp` fuzz target; its crash inputs are committed seeds). The mouse
+  reset now reports `released` like the keyboard and gamepad resets.
 
 ### Changed
+
+- A zero-size `crop` (width or height 0 after rounding) is `invalid params`; it used to be
+  served as a 1×1 image with a meaningless `coordinate_scale`.
 
 - `examples/headless.rs --render` composes with a primary `Window` entity (no OS window:
   winit stays off). bevy_picking 0.20 casts no ray without a primary window, even for image

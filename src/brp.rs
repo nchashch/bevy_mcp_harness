@@ -42,13 +42,13 @@ pub(crate) struct LastUiDump {
 
 /// `game/ui` read filters.
 #[derive(Default)]
-struct UiFilter {
-    clickable_only: bool,
-    text_contains: Option<String>,
+pub(crate) struct UiFilter {
+    pub(crate) clickable_only: bool,
+    pub(crate) text_contains: Option<String>,
 }
 
 impl UiFilter {
-    fn from_params(params: Option<&serde_json::Value>) -> Self {
+    pub(crate) fn from_params(params: Option<&serde_json::Value>) -> Self {
         let get = |key: &str| {
             params
                 .and_then(|p| p.get(key))
@@ -84,6 +84,23 @@ pub(crate) fn invalid_params(message: impl ToString) -> BrpError {
         message: message.to_string(),
         data: None,
     }
+}
+
+/// An entity id from the network: a u64 (or its decimal string) as `to_bits` produced it.
+/// Uses `Entity::try_from_bits` — `Entity::from_bits` **panics** on bits that aren't a valid
+/// entity (e.g. an index of `u32::MAX`), and a panic in a BRP handler takes the whole app down:
+/// one request with `{"camera": 18446744069414584320}` crashed the game (found while scoping
+/// the fuzz harness). Never call `from_bits` on caller input.
+pub(crate) fn parse_entity_param(name: &str, value: &serde_json::Value) -> Result<Entity, BrpError> {
+    value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
+        .and_then(Entity::try_from_bits)
+        .ok_or_else(|| {
+            invalid_params(format!(
+                "{name} must be an entity id as game/cameras / game/ui report it (a u64)"
+            ))
+        })
 }
 
 fn hash_value(value: &serde_json::Value) -> u64 {
@@ -331,7 +348,7 @@ fn next_screenshot_path(dir: &Path, label: Option<&str>) -> PathBuf {
 }
 
 /// `[A-Za-z0-9_-]` only, at most 64 chars, never empty — see [`next_screenshot_path`].
-fn sanitize_label(label: &str) -> String {
+pub(crate) fn sanitize_label(label: &str) -> String {
     let clean: String = label
         .chars()
         .take(64)
@@ -381,12 +398,7 @@ pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, wor
              game/ui for on-screen content and game/state for ground truth",
         ));
     }
-    let crop = match params.0.as_ref().and_then(|p| p.get("crop")) {
-        Some(value) => Some(parse_crop(value).ok_or_else(|| {
-            invalid_params("crop must be [x, y, w, h] — four pixel numbers")
-        })?),
-        None => None,
-    };
+    let (crop, max_dimension) = parse_view_params(params.0.as_ref())?;
     // Optional render-debug view (depth / normals / motion vectors / deferred buffers — the
     // bevy_dev_tools F1 overlay) for this capture only.
     #[cfg(feature = "render_debug")]
@@ -412,18 +424,6 @@ pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, wor
              views)",
         ));
     }
-    // Optional overview downscale: the encoded PNG fits within this many pixels on its long
-    // edge (aspect preserved). The capture itself stays full-resolution; the crop (if any) is
-    // applied first, then the resize — a cropped region keeps full effective resolution.
-    let max_dimension = match params.0.as_ref().and_then(|p| p.get("max_dimension")) {
-        Some(value) => {
-            let requested = value.as_u64().ok_or_else(|| {
-                invalid_params("max_dimension must be a positive pixel count")
-            })?;
-            Some(requested.clamp(64, 4096) as u32)
-        }
-        None => None,
-    };
     // Optional camera entity (as the u64 id `game/cameras` reports): temporarily retarget that
     // camera into a dedicated capture texture, render, and restore its original target. Only
     // meaningful when a render app exists.
@@ -434,16 +434,11 @@ pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, wor
                     "camera captures are unavailable with no_render (nothing renders)",
                 ));
             }
-            let bits = value
-                .as_u64()
-                .or_else(|| value.as_str().and_then(|s| s.parse().ok()))
-                .ok_or_else(|| {
-                    invalid_params("camera must be the u64 entity id game/cameras reports")
-                })?;
-            let entity = bevy::ecs::entity::Entity::from_bits(bits);
+            let entity = parse_entity_param("camera", value)?;
             if world.get_entity(entity).is_err() {
                 return Err(invalid_params(format!(
-                    "camera entity {bits} does not exist (use game/cameras to list cameras)"
+                    "camera entity {} does not exist (use game/cameras to list cameras)",
+                    entity.to_bits()
                 )));
             }
             Some(entity)
@@ -547,10 +542,7 @@ pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, wor
     }
     // Headless (offscreen target configured): the cameras render into the offscreen texture —
     // capture THAT. Windowed: capture the primary window.
-    let capture_target = world
-        .get_resource::<CaptureTarget>()
-        .map(|target| Screenshot(bevy::camera::RenderTarget::Image(target.0.clone().into())))
-        .unwrap_or_else(Screenshot::primary_window);
+    let capture_target = capture_screenshot(world);
 
     // `debug_view: "wireframe"` is a separate mechanism (global `WireframeConfig` toggle in
     // bevy_pbr, not the bevy_dev_tools F1 overlay) — handled before the overlay modes.
@@ -654,6 +646,17 @@ pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, wor
     }))
 }
 
+/// The `Screenshot` for this session's capture surface: the offscreen target when one exists
+/// (headless — every camera renders into it), else the primary window. Shared by plain,
+/// `debug_view` and wireframe captures (the deferred runners once `expect`ed an offscreen
+/// target and panicked in windowed hosts).
+fn capture_screenshot(world: &World) -> Screenshot {
+    world
+        .get_resource::<CaptureTarget>()
+        .map(|target| Screenshot(bevy::camera::RenderTarget::Image(target.0.clone().into())))
+        .unwrap_or_else(Screenshot::primary_window)
+}
+
 /// The camera whose draw order was raised for a camera-targeted capture, and what to put back.
 /// Written by `screenshot_start_method`, consumed by [`restore_camera_order`].
 #[derive(Resource)]
@@ -694,10 +697,10 @@ pub(crate) fn same_render_target(a: &RenderTarget, b: &RenderTarget) -> bool {
 /// `game/ui` rects) is measured in. Matched against the polled file's path, so a stale entry
 /// from a newer capture is ignored rather than misapplied.
 #[derive(Resource)]
-struct LastCaptureParams {
-    path: PathBuf,
-    crop: Option<[u32; 4]>,
-    max_dimension: Option<u32>,
+pub(crate) struct LastCaptureParams {
+    pub(crate) path: PathBuf,
+    pub(crate) crop: Option<[u32; 4]>,
+    pub(crate) max_dimension: Option<u32>,
 }
 
 /// Runs on the capture entity when it completes: puts the borrowed camera's original draw
@@ -728,9 +731,59 @@ fn restore_camera_order(
     }
 }
 
+/// [`restore_camera_order`]'s work from `&mut World`, for a capture that will never complete.
+#[cfg(feature = "render_debug")]
+fn undo_camera_capture(world: &mut World) {
+    let Some(restore) = world.remove_resource::<CameraCaptureRestore>() else {
+        return;
+    };
+    if let Some(mut camera) = world.get_mut::<Camera>(restore.entity) {
+        camera.order = restore.original_order;
+        camera.clear_color = restore.original_clear;
+    }
+    for entity in restore.deactivated {
+        if let Some(mut camera) = world.get_mut::<Camera>(entity) {
+            camera.is_active = true;
+        }
+    }
+    if let Some((entity, order)) = restore.ui_camera
+        && let Some(mut camera) = world.get_mut::<Camera>(entity)
+    {
+        camera.order = order;
+    }
+}
+
+/// `game/screenshot`'s served-view params: `crop` (see [`parse_crop`]) and `max_dimension`, an
+/// overview downscale — the encoded PNG fits within this many pixels on its long edge (aspect
+/// preserved; clamped 64..=4096). The capture itself stays full-resolution; the crop is
+/// applied first, then the resize, so a cropped region keeps full effective resolution.
+pub(crate) fn parse_view_params(
+    params: Option<&serde_json::Value>,
+) -> Result<(Option<[u32; 4]>, Option<u32>), BrpError> {
+    let crop = match params.and_then(|p| p.get("crop")) {
+        Some(value) => Some(parse_crop(value).ok_or_else(|| {
+            invalid_params("crop must be [x, y, w, h] — four pixel numbers")
+        })?),
+        None => None,
+    };
+    let max_dimension = match params.and_then(|p| p.get("max_dimension")) {
+        Some(value) => {
+            let requested = value
+                .as_u64()
+                .ok_or_else(|| invalid_params("max_dimension must be a positive pixel count"))?;
+            Some(requested.clamp(64, 4096) as u32)
+        }
+        None => None,
+    };
+    Ok((crop, max_dimension))
+}
+
 /// Parses `game/screenshot`'s `crop` param: `[x, y, w, h]`, four finite pixel numbers
-/// (floats rounded), all non-negative. `None` on anything else.
-fn parse_crop(value: &serde_json::Value) -> Option<[u32; 4]> {
+/// (floats rounded), all non-negative, with a width and height of at least one pixel after
+/// rounding. `None` on anything else — a zero-size crop used to be served as a 1×1 image with a
+/// meaningless `coordinate_scale`. (A rect hanging off the frame is not an error: it is served
+/// as its intersection with the frame, see [`encode_served_view`].)
+pub(crate) fn parse_crop(value: &serde_json::Value) -> Option<[u32; 4]> {
     let array = value.as_array()?;
     if array.len() != 4 {
         return None;
@@ -746,6 +799,7 @@ fn parse_crop(value: &serde_json::Value) -> Option<[u32; 4]> {
         })
         .collect::<Option<Vec<_>>>()
         .map(|parts| [parts[0], parts[1], parts[2], parts[3]])
+        .filter(|[_, _, w, h]| *w > 0 && *h > 0)
 }
 
 /// Encodes the captured frame to `<path>` as PNG, unmodified — the persistent,
@@ -800,7 +854,7 @@ fn save_encoded_to_disk(path: impl AsRef<Path>) -> impl FnMut(On<ScreenshotCaptu
 /// fit the long edge (aspect preserved, Lanczos3). The crop is applied before the resize so a
 /// cropped region keeps full effective resolution. Returns `(png_bytes, [w, h])`; `None` when
 /// the file isn't decodable PNG (served as-is by the caller in that case).
-fn encode_served_view(
+pub(crate) fn encode_served_view(
     bytes: &[u8],
     crop: Option<[u32; 4]>,
     max_dimension: Option<u32>,
@@ -977,11 +1031,8 @@ pub(crate) fn entities_on_screen_method(params: In<Option<serde_json::Value>>, w
         .0
         .as_ref()
         .and_then(|p| p.get("camera"))
-        .and_then(|v| {
-            v.as_u64()
-                .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
-        })
-        .map(bevy::ecs::entity::Entity::from_bits);
+        .map(|value| parse_entity_param("camera", value))
+        .transpose()?;
 
     let camera_entity = match camera_entity {
         Some(entity) => entity,
@@ -1181,7 +1232,7 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
 
 /// A PNG's `[width, height]` from its IHDR header (8-byte signature + 4-byte length + "IHDR";
 /// width/height are big-endian u32 at offsets 16 and 20). `None` for anything that isn't a PNG.
-fn png_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
+pub(crate) fn png_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
     (bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")).then(|| {
         let be = |chunk: &[u8]| u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         [be(&bytes[16..20]), be(&bytes[20..24])]
@@ -1377,7 +1428,14 @@ pub(crate) mod render_debug {
             let missing = pending.missing_prepasses.clone();
             drop(pending);
             {
-                let mut entity = world.entity_mut(camera);
+                // The camera can be despawned between the request and this frame: drop the
+                // capture (the poll times out with ready:false) instead of panicking the app.
+                let Ok(mut entity) = world.get_entity_mut(camera) else {
+                    warn!("debug_view capture dropped: camera {camera} was despawned");
+                    world.remove_resource::<PendingDebugView>();
+                    undo_camera_capture(world);
+                    return;
+                };
                 entity.insert(RenderDebugOverlay {
                     enabled: true,
                     mode,
@@ -1428,14 +1486,7 @@ pub(crate) mod render_debug {
             deferred: missing.contains(&"DeferredPrepass"),
         });
         world
-            .spawn(Screenshot(bevy::camera::RenderTarget::Image(
-                world
-                    .get_resource::<CaptureTarget>()
-                    .expect("debug_view only runs when a CaptureTarget exists")
-                    .0
-                    .clone()
-                    .into(),
-            )))
+            .spawn(capture_screenshot(world))
             .observe(save_encoded_to_disk(capture.path))
             .observe(restore_render_debug)
             .observe(restore_camera_order);
@@ -1509,14 +1560,7 @@ pub(crate) mod render_debug {
 
         world.insert_resource(WireframeRestore { previous_config });
         world
-            .spawn(Screenshot(bevy::camera::RenderTarget::Image(
-                world
-                    .get_resource::<CaptureTarget>()
-                    .expect("wireframe only runs when a CaptureTarget exists")
-                    .0
-                    .clone()
-                    .into(),
-            )))
+            .spawn(capture_screenshot(world))
             .observe(save_encoded_to_disk(path))
             .observe(wireframe_restore)
             .observe(restore_camera_order);
@@ -1585,6 +1629,11 @@ pub(crate) mod render_debug {
 /// already holds that dump). The filter is part of the hash — a different filter is a
 /// different read.
 pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+    if !world.contains_resource::<UiStack>() {
+        return Err(BrpError::internal(
+            "no UI on this host (bevy_ui's UiPlugin is not added): game/ui has nothing to dump",
+        ));
+    }
     let filter = UiFilter::from_params(params.0.as_ref());
     let refresh = params
         .0
@@ -1822,7 +1871,10 @@ fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
 
     // UiStack order IS render order (back-to-front) — the dump inherits it, so the model can
     // reason about occlusion ("a later row draws on top of an earlier one").
-    let stack = world.resource::<UiStack>().uinodes.clone();
+    let stack = world
+        .get_resource::<UiStack>()
+        .map(|stack| stack.uinodes.clone())
+        .unwrap_or_default();
 
     // The host's clickable convention (e.g. an HTML-markup UI whose buttons declare
     // `data-on-click`-style hooks instead of `bevy_ui::Interaction`), evaluated up front over
@@ -2221,28 +2273,42 @@ pub(crate) fn gamepad_method(params: In<Option<serde_json::Value>>, world: &mut 
             Ok(json!({"gamepad_entity": gamepad_entity, "axis": axis_name, "value": value}))
         }
         "reset" => {
-            let held: Vec<RawGamepadEvent> = world
+            // The pad's values once this frame's pending events land (see `effective_held`):
+            // a press sent earlier in the same frame is still only a message.
+            let mut values: Vec<(GamepadInput, f32)> = world
                 .get::<Gamepad>(gamepad_entity)
                 .map(|gamepad| {
-                    let buttons = gamepad
+                    gamepad
                         .get_analog_axes()
-                        .filter_map(|input| match input {
-                            GamepadInput::Button(button) => Some(*button),
-                            _ => None,
-                        })
-                        .filter(|button| gamepad.get(*button).is_some_and(|value| value != 0.0))
-                        .map(|button| button_event(button, 0.0));
-                    let axes = gamepad
-                        .get_analog_axes()
-                        .filter_map(|input| match input {
-                            GamepadInput::Axis(axis) => Some(*axis),
-                            _ => None,
-                        })
-                        .filter(|axis| gamepad.get(*axis).is_some_and(|value| value != 0.0))
-                        .map(|axis| axis_event(axis, 0.0));
-                    buttons.chain(axes).collect()
+                        .filter_map(|input| Some((*input, gamepad.get(*input)?)))
+                        .collect()
                 })
                 .unwrap_or_default();
+            if let Some(pending) = world.get_resource::<Messages<RawGamepadEvent>>() {
+                for event in pending.iter_current_update_messages() {
+                    let (input, value) = match event {
+                        RawGamepadEvent::Button(e) if e.gamepad == gamepad_entity => {
+                            (GamepadInput::Button(e.button), e.value)
+                        }
+                        RawGamepadEvent::Axis(e) if e.gamepad == gamepad_entity => {
+                            (GamepadInput::Axis(e.axis), e.value)
+                        }
+                        _ => continue,
+                    };
+                    match values.iter_mut().find(|(have, _)| *have == input) {
+                        Some(slot) => slot.1 = value,
+                        None => values.push((input, value)),
+                    }
+                }
+            }
+            let held: Vec<RawGamepadEvent> = values
+                .into_iter()
+                .filter(|(_, value)| *value != 0.0)
+                .map(|(input, _)| match input {
+                    GamepadInput::Button(button) => button_event(button, 0.0),
+                    GamepadInput::Axis(axis) => axis_event(axis, 0.0),
+                })
+                .collect();
             let released = held.len();
             for event in held {
                 world.write_message(event);
@@ -2295,6 +2361,31 @@ fn parse_gamepad_axis(name: &str) -> Option<GamepadAxis> {
 /// The window entity injected input messages claim to come from: the primary window when one
 /// exists, else `Entity::PLACEHOLDER` (headless — bevy's input systems never read the field;
 /// it only exists for consumers that care which window received the input).
+/// What a reset must release: the buttons held once this frame's still-unprocessed input
+/// messages land — `ButtonInput`'s state, overridden per button by the last pending message for
+/// it. BRP answers every pending request in one frame and the input systems only read the
+/// messages next frame, so `ButtonInput` alone misses a press sent just before the reset in the
+/// same frame (found by the `brp` fuzz target: press + reset left the key held).
+fn effective_held<T, M>(world: &World, pending: impl Fn(&M) -> Option<(T, bool)>) -> Vec<T>
+where
+    T: Copy + Eq + std::hash::Hash + Send + Sync + 'static,
+    M: bevy::ecs::message::Message,
+{
+    let mut state: Vec<(T, bool)> = world
+        .get_resource::<ButtonInput<T>>()
+        .map(|input| input.get_pressed().map(|button| (*button, true)).collect())
+        .unwrap_or_default();
+    if let Some(messages) = world.get_resource::<Messages<M>>() {
+        for (button, pressed) in messages.iter_current_update_messages().filter_map(&pending) {
+            match state.iter_mut().find(|(have, _)| *have == button) {
+                Some(slot) => slot.1 = pressed,
+                None => state.push((button, pressed)),
+            }
+        }
+    }
+    state.into_iter().filter(|(_, pressed)| *pressed).map(|(button, _)| button).collect()
+}
+
 fn input_window(world: &mut World) -> Entity {
     let mut windows = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>();
     windows.single(world).unwrap_or(Entity::PLACEHOLDER)
@@ -2322,7 +2413,7 @@ fn require_messages<M: bevy::ecs::message::Message>(
 /// (and text, so text-input widgets receive them); named keys (`Escape`, `Enter`, `ArrowUp`,
 /// `F1`, …) map to the `Key` variant of the same name, with the `Left`/`Right` suffix stripped
 /// from modifiers (`ShiftLeft` → `Shift`); anything else is `Key::Unidentified`.
-fn logical_key_for(
+pub(crate) fn logical_key_for(
     key: KeyCode,
     name: &str,
 ) -> (bevy::input::keyboard::Key, Option<String>) {
@@ -2402,7 +2493,8 @@ fn keyboard_message(
 ///   `Digit0`..`Digit9`, `Escape`, `Space`, `Enter`, `Tab`, `ArrowUp`/`Down`/`Left`/`Right`,
 ///   `ShiftLeft`/`Right`, `ControlLeft`/`Right`, `AltLeft`/`Right`). The logical key and text
 ///   follow a US layout without modifiers (see [`logical_key_for`]).
-/// - `{"reset": true}` — release every currently-pressed key (one release message each).
+/// - `{"reset": true}` — release every held key (one release message each), including a press
+///   sent earlier in the same frame (see `effective_held`); returns `released`.
 pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     use bevy::input::keyboard::KeyboardInput;
     let Some(params) = params.0 else {
@@ -2411,10 +2503,9 @@ pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut
     require_messages::<KeyboardInput>(world, "InputPlugin")?;
     let window = input_window(world);
     if params.get("reset").and_then(serde_json::Value::as_bool) == Some(true) {
-        let held: Vec<KeyCode> = world
-            .get_resource::<ButtonInput<KeyCode>>()
-            .map(|keys| keys.get_pressed().copied().collect())
-            .unwrap_or_default();
+        let held: Vec<KeyCode> = effective_held::<KeyCode, KeyboardInput>(world, |message| {
+            Some((message.key_code, message.state == bevy::input::ButtonState::Pressed))
+        });
         for key in &held {
             let name = serde_json::to_value(key)
                 .ok()
@@ -2542,8 +2633,9 @@ fn current_pointer_location(
 ///   `AccumulatedMouseMotion` — this is a convenience teleport, not a simulated drag.
 /// - `{"input":"wheel","x":0,"y":1,"unit":"Line"}` — `unit` is `Line` (default) or `Pixel`,
 ///   matching `MouseScrollUnit`.
-/// - `{"input":"reset"}` — releases every mouse button (both mechanisms) and zeros the motion/
-///   wheel accumulators. Doesn't move the cursor back to center.
+/// - `{"input":"reset"}` — releases every mouse button (both mechanisms; including a press sent
+///   earlier in the same frame, see `effective_held`) and zeros the motion/wheel accumulators;
+///   returns `released`. Doesn't move the cursor back to center.
 ///
 /// Buttons are injected as real `MouseButtonInput` messages (bevy's `mouse_button_input_system`
 /// applies them on the next frame's `PreUpdate`), so `just_pressed`/`just_released` work — see
@@ -2694,10 +2786,11 @@ pub(crate) fn mouse_method(params: In<Option<serde_json::Value>>, world: &mut Wo
         "reset" => {
             require_messages::<MouseButtonInput>(world, "InputPlugin")?;
             let window = input_window(world);
-            let held: Vec<MouseButton> = world
-                .get_resource::<ButtonInput<MouseButton>>()
-                .map(|buttons| buttons.get_pressed().copied().collect())
-                .unwrap_or_default();
+            let held: Vec<MouseButton> =
+                effective_held::<MouseButton, MouseButtonInput>(world, |message| {
+                    Some((message.button, message.state == ButtonState::Pressed))
+                });
+            let released = held.len();
             for button in held {
                 world.write_message(MouseButtonInput {
                     button,
@@ -2724,7 +2817,7 @@ pub(crate) fn mouse_method(params: In<Option<serde_json::Value>>, world: &mut Wo
                 unit: MouseScrollUnit::Line,
                 delta: Vec2::ZERO,
             });
-            Ok(json!({"reset": true}))
+            Ok(json!({"reset": true, "released": released}))
         }
         other => Err(invalid_params(format!(
             "unknown input {other:?} (expected button|motion|move_to|wheel|reset)"

@@ -131,6 +131,13 @@ All off by default — hosts opt into what they need:
 | Feature | Pulls | Enables |
 |---|---|---|
 | `render_debug` | `bevy_dev_tools`, `bevy_core_pipeline`, `bevy_pbr` | the `debug_view` / `debug_views` overlay modes and `wireframe` ([ADR 0009](docs/agents/adr/0009-render-debug-views-on-screenshots.md)) |
+| `fuzzing` | `arbitrary` | `bevy_mcp_harness::fuzz` — the crate's own test and fuzz glue (`#[doc(hidden)]`, not covered by semver; hosts don't need it) |
+
+The repository tests the network surface as hostile input — every BRP method and MCP tool
+with malformed and arbitrary arguments, a model of the input mocks, property tests of the
+validators, cargo-fuzz targets run nightly, and weekly mutation testing
+([ADR 0012](docs/agents/adr/0012-robustness-testing-property-fuzz-mutation.md);
+`cargo test --all-targets --features fuzzing`).
 
 The `physics_debug` feature (the `physics` Avian3D collider-gizmo view) is **absent on this
 bevy line**: the newest avian3d release requires bevy 0.19, so no avian3d version can compile

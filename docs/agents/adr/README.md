@@ -35,5 +35,6 @@ everything learned from the first real host adoption (prototype_19 itself).
 | [0009](./0009-render-debug-views-on-screenshots.md) | Render-debug views on screenshots (`debug_view` parameter) | Accepted |
 | [0010](./0010-batched-debug-views.md) | Batched debug views in one tool call (`debug_views` parameter) | Accepted |
 | [0011](./0011-always-full-res-captures-and-annotation-workflow.md) | Always-persist full-resolution captures, and the annotation workflow | Accepted |
+| [0012](./0012-robustness-testing-property-fuzz-mutation.md) | Robustness testing: hostile-input suites, property and model tests, fuzzing, mutation testing | Accepted |
 
 New records should be added to this index in the same commit that adds the file.
