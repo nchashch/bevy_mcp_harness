@@ -101,6 +101,11 @@ with the bugs it found.
 
 - A zero-size `crop` (width or height 0 after rounding) is `invalid params`; it used to be
   served as a 1×1 image with a meaningless `coordinate_scale`.
+- The published crate carries only the library, the example, the four documents
+  `read_guide` serves, the changelog and the licenses (an `include` allowlist). Earlier
+  packages also shipped the repository's agent workspace (`.aiwg/` with its activity log,
+  `.claude/` hooks and skills, `CLAUDE.md`, `WORKSPACE.md`), the design docs and the
+  `tests/` suites.
 
 - `examples/headless.rs --render` composes with a primary `Window` entity (no OS window:
   winit stays off). bevy_picking 0.20 casts no ray without a primary window, even for image

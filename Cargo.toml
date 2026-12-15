@@ -9,9 +9,21 @@ repository = "https://github.com/nchashch/bevy_mcp_harness"
 documentation = "https://docs.rs/bevy_mcp_harness"
 keywords = ["bevy", "mcp", "testing", "playtesting", "gamedev"]
 categories = ["game-development", "development-tools::testing"]
-# The fuzz crate, its seeds and the CI/mutation scripts are repository tooling, not part of the
-# published library.
-exclude = ["testing/", "scripts/", ".github/", ".cargo/"]
+# An allowlist, so repository tooling (fuzz crate, CI, agent/AIWG workspace files, test suites)
+# never ships by accident. `read_guide` compiles in the two skills, AGENTS.md and README.md
+# (`include_str!`); the example is the reference host composition the README points to. The
+# `[[test]]` targets below are dropped from the published manifest (their files aren't packaged).
+include = [
+    "/src/**/*.rs",
+    "/examples/headless.rs",
+    "/docs/agents/skills/playtest.md",
+    "/docs/agents/skills/bugreport.md",
+    "/AGENTS.md",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-APACHE",
+    "/LICENSE-MIT",
+]
 
 # `default-features = false`: the harness must not drag winit/wayland/X11 system deps into
 # hosts whose bevy is minimal (a headless dedicated server with the harness as a dependency
