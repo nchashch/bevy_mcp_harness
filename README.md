@@ -204,10 +204,10 @@ window over MCP at the same time. Two flags run them without a window, the way a
 a game in CI:
 
 ```sh
-cargo run --example quest_3d                    # a window: play it yourself, or let an agent
-cargo run --example quest_3d -- --offscreen     # no window: GPU rendering into an image, screenshots work
-cargo run --example arena_2d -- --no-render     # no window, no GPU, no screenshots
-cargo run --example headless                    # the minimal reference host, heavily commented
+cargo run --example quest_3d --release                    # a window: play it yourself, or let an agent
+cargo run --example quest_3d --release -- --offscreen     # no window: GPU rendering into an image, screenshots work
+cargo run --example arena_2d --release -- --no-render     # no window, no GPU, no screenshots
+cargo run --example headless --release                    # the minimal reference host, heavily commented
 ```
 
 Controls: `menu_ui` is played with the mouse (Esc pauses during play). `arena_2d` and
