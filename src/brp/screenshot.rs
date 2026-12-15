@@ -170,7 +170,9 @@ fn newest_screenshot(dir: &Path) -> Option<PathBuf> {
 /// a cropped region keeps full effective resolution (crop before resize). The file PERSISTS
 /// (it is the human-browsable record of what the agent saw), so this also returns the path
 /// immediately. `{"camera": <entity id>}` (from `game/cameras`) temporarily raises that
-/// camera's draw order so the capture is its view.
+/// camera's draw order so the capture is its view. `{"marks": true}` numbers every on-screen
+/// entity and clickable UI row on the served view and adds a `marks` table to the poll (see
+/// [`super::marks`]).
 pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     if world.get_resource::<NoRenderMode>().is_some() {
         return Err(BrpError::internal(
@@ -192,7 +194,19 @@ pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, wor
 
     let path = next_screenshot_path(&dir, params.label.as_deref());
     // Persist the encode geometry for the poll handler (see [`LastCaptureParams`]).
-    world.insert_resource(LastCaptureParams { path: path.clone(), crop, max_dimension });
+    let (marks, marks_table) = if params.marks == Some(true) {
+        let (marks, table) = collect_marks(world, capture_camera);
+        (marks, Some(json!(table)))
+    } else {
+        (Vec::new(), None)
+    };
+    world.insert_resource(LastCaptureParams {
+        path: path.clone(),
+        crop,
+        max_dimension,
+        marks,
+        marks_table,
+    });
     if let Some(camera) = capture_camera {
         begin_camera_capture(world, camera);
     }
@@ -257,6 +271,7 @@ pub(crate) struct ScreenshotParams {
     crop: Option<[u32; 4]>,
     max_dimension: Option<u64>,
     debug_view: Option<String>,
+    marks: Option<bool>,
 }
 
 impl ScreenshotParams {
@@ -455,11 +470,15 @@ pub(crate) fn same_render_target(a: &RenderTarget, b: &RenderTarget) -> bool {
 /// disk relates to the full-resolution capture space every coordinate table (`entities`,
 /// `game/ui` rects) is measured in. Matched against the polled file's path, so a stale entry
 /// from a newer capture is ignored rather than misapplied.
-#[derive(Resource)]
+#[derive(Resource, Default)]
 pub(crate) struct LastCaptureParams {
     pub(crate) path: PathBuf,
     pub(crate) crop: Option<[u32; 4]>,
     pub(crate) max_dimension: Option<u32>,
+    /// Boxes to draw on the served view (`marks: true`), in capture pixels.
+    pub(crate) marks: Vec<Mark>,
+    /// The poll's `marks` table.
+    pub(crate) marks_table: Option<serde_json::Value>,
 }
 
 /// Runs on the capture entity when it completes: puts the borrowed camera's original draw
@@ -602,6 +621,17 @@ pub(crate) fn encode_served_view(
     crop: Option<[u32; 4]>,
     max_dimension: Option<u32>,
 ) -> Option<(Vec<u8>, [u32; 2])> {
+    encode_marked_view(bytes, crop, max_dimension, &[])
+}
+
+/// [`encode_served_view`] plus set-of-marks boxes ([`draw_marks`]), drawn after the crop and
+/// downscale so they stay crisp.
+pub(crate) fn encode_marked_view(
+    bytes: &[u8],
+    crop: Option<[u32; 4]>,
+    max_dimension: Option<u32>,
+    marks: &[Mark],
+) -> Option<(Vec<u8>, [u32; 2])> {
     let decoded = image::load_from_memory(bytes).ok()?;
     let rgb = decoded.to_rgb8();
     let cropped = match crop {
@@ -614,6 +644,7 @@ pub(crate) fn encode_served_view(
             image::DynamicImage::ImageRgb8(image::imageops::crop_imm(&rgb, x, y, w, h).to_image())
         }
     };
+    let cropped_width = cropped.width();
     let resized = match max_dimension {
         Some(max) => {
             let long = cropped.width().max(cropped.height());
@@ -629,6 +660,22 @@ pub(crate) fn encode_served_view(
     }
     .map(|(w, h)| cropped.resize_exact(w, h, image::imageops::FilterType::Lanczos3))
     .unwrap_or(cropped);
+    let resized = if marks.is_empty() {
+        resized
+    } else {
+        // The crop origin as actually applied (clamped like above).
+        let origin = match crop {
+            Some([x, y, _, _]) => [
+                x.min(decoded.width().saturating_sub(1)) as f32,
+                y.min(decoded.height().saturating_sub(1)) as f32,
+            ],
+            None => [0.0, 0.0],
+        };
+        let scale = resized.width() as f32 / cropped_width.max(1) as f32;
+        let mut rgb = resized.to_rgb8();
+        draw_marks(&mut rgb, marks, origin, scale);
+        image::DynamicImage::ImageRgb8(rgb)
+    };
     let size = [resized.width(), resized.height()];
     let mut out = std::io::Cursor::new(Vec::new());
     resized
@@ -642,13 +689,11 @@ pub(crate) fn encode_served_view(
 /// answers `unchanged: true` without re-sending the image — agents poll while waiting on state
 /// transitions and routinely re-read pixel-identical frames (e.g. a static view while
 /// `game/state` changes underneath). Resource rather than `Local` because the handlers are
-/// registered as plain systems. One per process: the suppression assumes a single agent per
-/// harness instance — a second client's first read may come back `unchanged` for a view only
-/// the other client saw; `{"refresh": true}` on the poll forces the image.
+/// registered as plain systems. Kept per `client` (see `PerClient`): the MCP server sends its
+/// session's key, so one agent's poll never comes back `unchanged` for a view only another
+/// agent saw; `{"refresh": true}` on the poll forces the image.
 #[derive(Resource, Default)]
-pub struct LastServedCapture {
-    hash: Option<u64>,
-}
+pub struct LastServedCapture(pub(crate) PerClient<Option<u64>>);
 
 /// The screenshot `entities` table: [`entities_on_screen_data`] through
 /// [`default_scene_camera`]. An empty array when there is no such camera.
@@ -681,8 +726,10 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
     struct ScreenshotGetParams {
         path: Option<PathBuf>,
         refresh: Option<bool>,
+        client: Option<String>,
     }
     let params: ScreenshotGetParams = parse_params(params.0)?;
+    let client = client_key(params.client.clone())?;
     let Some(dir) = screenshots_dir(world) else {
         return Err(BrpError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
@@ -699,12 +746,13 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
 
     // The request's crop/downscale, from [`LastCaptureParams`] — matched by path, so a stale
     // entry can't shape the wrong capture.
-    let (crop, max_dimension) = world
+    let view: (Option<[u32; 4]>, Option<u32>, Vec<Mark>, Option<serde_json::Value>) = world
         .get_resource::<LastCaptureParams>()
         .filter(|last| last.path == path)
-        .map(|last| (last.crop, last.max_dimension))
-        .unwrap_or((None, None));
-    let (view_bytes, view_size) = served_view(&bytes, crop, max_dimension);
+        .map(|last| (last.crop, last.max_dimension, last.marks.clone(), last.marks_table.clone()))
+        .unwrap_or_default();
+    let (crop, max_dimension, marks, marks_table) = view;
+    let (view_bytes, view_size) = served_view(&bytes, crop, max_dimension, &marks);
     // Coordinate alignment (see [`screenshot_get_alignment`]): the file on disk is always the
     // full-resolution capture (tables map onto it 1:1); the served view may be a
     // cropped/downscaled rendering of it. Without this block a post-hoc annotator silently
@@ -722,7 +770,8 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
     let unchanged = params.refresh != Some(true)
         && world
             .get_resource::<LastServedCapture>()
-            .is_some_and(|last| last.hash == Some(hash));
+            .and_then(|last| last.0.get(&client))
+            .is_some_and(|last| *last == Some(hash));
 
     let mut response = json!({
         "ready": true,
@@ -731,12 +780,15 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
         "entities": entities,
         "alignment": alignment,
     });
+    if let Some(table) = marks_table {
+        response["marks"] = table;
+    }
     if unchanged {
         response["unchanged"] = json!(true);
         return Ok(response);
     }
     if let Some(mut last) = world.get_resource_mut::<LastServedCapture>() {
-        last.hash = Some(hash);
+        *last.0.slot(&client) = Some(hash);
     }
     use base64::Engine as _;
     response["png_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&view_bytes));
@@ -774,11 +826,17 @@ fn served_view(
     bytes: &[u8],
     crop: Option<[u32; 4]>,
     max_dimension: Option<u32>,
+    marks: &[Mark],
 ) -> (Vec<u8>, Option<[u32; 2]>) {
-    if crop.is_none() && max_dimension.is_none() {
+    if crop.is_none() && max_dimension.is_none() && marks.is_empty() {
         return (bytes.to_vec(), png_dimensions(bytes));
     }
-    encode_served_view(bytes, crop, max_dimension)
+    let encoded = if marks.is_empty() {
+        encode_served_view(bytes, crop, max_dimension)
+    } else {
+        encode_marked_view(bytes, crop, max_dimension, marks)
+    };
+    encoded
         .map(|(bytes, size)| (bytes, Some(size)))
         .unwrap_or_else(|| (bytes.to_vec(), None))
 }

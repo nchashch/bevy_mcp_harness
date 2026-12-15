@@ -10,13 +10,25 @@
 //! cargo run --example arena_2d -- --render      # screenshots; render-less works too
 //! ```
 //!
-//! What an agent does with it (MCP tools):
+//! What an agent does with it (MCP tools; `enable_tools {"groups":["world","time","scene"]}`
+//! lists the ones beyond the core set):
+//! - `game_state` — no hook registered, so the harness's default snapshot: the `Phase` state
+//!   and the `Score` resource.
 //! - `time_control {"action":"pause"}` — the enemies freeze; UI and rendering go on.
 //! - `find_entities {"name_contains":"enemy"}`, then `inspect {"entity":<id>}` — `Enemy`'s
 //!   patrol parameters and `Transform`; `inspect {"resource":"Score"}` — the score.
 //! - `step_frames {"frames":30,"hold_keys":["KeyD"],"screenshot":true}` — exactly half a
 //!   second of game time holding D (30 × 1/60 s), then paused again, with the frame to look
 //!   at. Step by step, an agent can thread the player between the enemies like a TAS run.
+//! - `step_frames {"frames":20,"inputs":[{"frame":0,"keyboard":{"key":"KeyD"}},{"frame":10,
+//!   "keyboard":{"key":"KeyD","pressed":false}}],"record":[{"entity":<player>,"component":
+//!   "Transform","path":".translation.x"}]}` — a frame-indexed input script; the recorded x
+//!   climbs 220/60 px a frame for ten frames, then holds.
+//! - `wait_until {"source":"world","entity":<player>,"component":"Transform","path":
+//!   ".translation.x","op":"gt","equals":100,"max_frames":120}` with D held — the exact frame
+//!   the player passes x = 100.
+//! - `logs` — after walking into an enemy: the game's own `game over: the player was hit by
+//!   enemy_0 …` warning.
 //! - `entities_on_screen` — every sprite's screen box, front-most (highest z) first.
 //! - `set_value {"entity":<player>,"component":"Transform","path":".translation.x","value":300}`
 //!   — teleport, to set up a test situation directly.
@@ -25,7 +37,8 @@ mod host;
 
 use bevy::prelude::*;
 
-#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+/// `Reflect` + `register_type_state` put it in the default `game_state` snapshot.
+#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Reflect)]
 enum Phase {
     #[default]
     Playing,
@@ -61,6 +74,7 @@ fn main() {
     app.register_type::<Score>()
         .register_type::<Enemy>()
         .init_state::<Phase>()
+        .register_type_state::<Phase>()
         .init_resource::<Score>()
         .add_systems(Startup, setup)
         .add_systems(OnEnter(Phase::Playing), spawn_level)
@@ -169,13 +183,12 @@ fn collect(
 
 fn hit(
     player: Single<&Transform, With<Player>>,
-    enemies: Query<&Transform, With<Enemy>>,
+    enemies: Query<(&Name, &Transform), With<Enemy>>,
     mut next: ResMut<NextState<Phase>>,
 ) {
-    if enemies
-        .iter()
-        .any(|enemy| player.translation.truncate().distance(enemy.translation.truncate()) < 38.0)
-    {
+    let at = player.translation.truncate();
+    if let Some((name, _)) = enemies.iter().find(|(_, enemy)| at.distance(enemy.translation.truncate()) < 38.0) {
+        warn!("game over: the player was hit by {name} at ({:.0}, {:.0})", at.x, at.y);
         next.set(Phase::GameOver);
     }
 }

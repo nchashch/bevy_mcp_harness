@@ -465,3 +465,125 @@ fn a_missed_text_click_names_the_needle() {
     let err = fuzz::find_click_target(&dump, &selector).unwrap_err();
     assert!(err.contains("\"quit\""), "{err}");
 }
+
+// ---------------------------------------------------------------------------
+// ui_tree diffs, comparisons, aiming, clicking entities, schemas, world waits
+// ---------------------------------------------------------------------------
+
+/// A UI row list: unique entity ids (rows keep their dump order), each with some text.
+fn ui_rows() -> impl Strategy<Value = Vec<Value>> {
+    prop::collection::btree_map(0u64..40, "[a-c]{0,2}", 0..12).prop_flat_map(|rows| {
+        let rows: Vec<Value> = rows.into_iter().map(|(id, text)| json!({"entity": id, "text": text})).collect();
+        Just(rows).prop_shuffle()
+    })
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Applying a diff reproduces the next dump exactly; it answers whenever the rows both
+    /// dumps hold keep their order (the oracle), and never otherwise.
+    #[test]
+    fn ui_diff_reproduces_the_next_dump(previous in ui_rows(), next in ui_rows()) {
+        let ids = |rows: &[Value]| rows.iter().map(|r| r["entity"].as_u64().unwrap()).collect::<Vec<_>>();
+        let (before, after) = (ids(&previous), ids(&next));
+        let common_before: Vec<u64> = before.iter().copied().filter(|id| after.contains(id)).collect();
+        let common_after: Vec<u64> = after.iter().copied().filter(|id| before.contains(id)).collect();
+        match fuzz::ui_diff(&previous, &next) {
+            Some(diff) => {
+                prop_assert_eq!(&common_before, &common_after);
+                prop_assert_eq!(fuzz::apply_ui_diff(&previous, &diff), next.clone());
+                let unchanged = next.iter().filter(|row| previous.contains(row)).count();
+                let listed = diff["added"].as_array().unwrap().len() + diff["changed"].as_array().unwrap().len();
+                prop_assert_eq!(listed + unchanged, next.len(), "only what changed is listed");
+            }
+            None => prop_assert_ne!(common_before, common_after),
+        }
+    }
+
+    /// `compare_op` against plain Rust comparisons.
+    #[test]
+    fn compare_ops_match_their_definitions(a in -50i64..50, b in -50i64..50, frac in any::<bool>()) {
+        let x = if frac { json!(a as f64 + 0.5) } else { json!(a) };
+        let xf = x.as_f64().unwrap();
+        let (yf, y) = (b as f64, json!(b));
+        for (op, expected) in [("eq", xf == yf), ("ne", xf != yf), ("gt", xf > yf), ("gte", xf >= yf), ("lt", xf < yf), ("lte", xf <= yf)] {
+            prop_assert_eq!(fuzz::compare_op(op, &x, &y), Ok(expected), "{} {} {}", x, op, y);
+        }
+        prop_assert!(fuzz::compare_op("gt", &json!("1"), &y).is_err(), "ordering needs numbers");
+        prop_assert!(fuzz::compare_op("zz", &x, &y).is_err());
+    }
+
+    /// On a linear camera (pixels = counts / gain), one secant step recovers the gain, so the
+    /// next correction lands on the center.
+    #[test]
+    fn secant_gain_recovers_a_linear_response(gain in prop_oneof![-3.0f64..-0.05, 0.05f64..3.0], error in -600.0f64..600.0, probe in -40.0f64..40.0) {
+        let after = error - probe / gain;
+        match fuzz::secant_gain(probe, error, after) {
+            Some(estimate) => {
+                prop_assert!((estimate - gain).abs() < 1e-6 * gain.abs().max(1.0), "{} vs {}", estimate, gain);
+                prop_assert!((after - estimate * after / gain).abs() < 1e-6 * after.abs().max(1.0));
+            }
+            None => prop_assert!((probe / gain).abs() < 0.5, "only a sub-pixel response is unusable"),
+        }
+    }
+
+    /// click_entity tries the center first, every point lies inside both the viewport and the
+    /// entity's box, and an entity entirely outside the view gives none.
+    #[test]
+    fn click_points_lie_inside_the_view_and_the_box(
+        bx in -800i32..1600, by in -800i32..1600, bw in 0i32..600, bh in 0i32..600,
+    ) {
+        let (cx, cy) = (bx + bw / 2, by + bh / 2);
+        let target = json!({"center": [cx, cy], "bounding_box": [bx, by, bw, bh]});
+        let points = fuzz::click_points(&target, &json!([0, 0, 1280, 800]));
+        for [x, y] in &points {
+            prop_assert!((0.0..1280.0).contains(x) && (0.0..800.0).contains(y));
+            prop_assert!(*x >= bx as f64 && *x <= (bx + bw) as f64 && *y >= by as f64 && *y <= (by + bh) as f64);
+        }
+        let center_inside = (0..1280).contains(&cx) && (0..800).contains(&cy);
+        prop_assert_eq!(points.first() == Some(&[cx as f64, cy as f64]), center_inside);
+        if bx >= 1280 || by >= 800 || bx + bw < 0 || by + bh < 0 {
+            prop_assert!(points.is_empty());
+        }
+    }
+}
+
+#[test]
+fn compacted_schemas_keep_what_an_agent_needs() {
+    let schema = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "frames": {"type": ["integer", "null"], "format": "uint32", "minimum": 0, "description": "Frames\n    to advance."},
+            "speed": {"type": "number", "minimum": 0.5},
+        },
+        "required": ["frames"],
+    });
+    let compact = fuzz::compact_schema(schema.as_object().unwrap());
+    assert_eq!(
+        Value::Object(compact),
+        json!({
+            "type": "object",
+            "properties": {
+                "frames": {"type": ["integer", "null"], "description": "Frames to advance."},
+                "speed": {"type": "number", "minimum": 0.5},
+            },
+            "required": ["frames"],
+        })
+    );
+}
+
+#[test]
+fn world_waits_name_one_value_and_a_comparable_operand() {
+    let ok = |entity, component: Option<&str>, resource: Option<&str>, op: Option<&str>, equals: Option<Value>| {
+        fuzz::plan_world_wait(entity, component.map(Into::into), resource.map(Into::into), Some(".x".into()), op.map(Into::into), equals)
+    };
+    assert_eq!(ok(Some(7), Some("Transform"), None, None, Some(json!(1))), Ok(json!({"entity": 7, "component": "Transform", "path": ".x"})));
+    assert_eq!(ok(None, None, Some("Score"), Some("gte"), Some(json!(5))), Ok(json!({"resource": "Score", "path": ".x"})));
+    assert!(ok(Some(7), None, None, None, Some(json!(1))).is_err(), "an entity needs a component");
+    assert!(ok(Some(7), Some("T"), Some("R"), None, Some(json!(1))).is_err(), "one value");
+    assert!(ok(None, None, Some("Score"), None, None).is_err(), "needs equals");
+    assert!(ok(None, None, Some("Score"), Some("gt"), Some(json!("high"))).is_err(), "gt needs a number");
+    assert!(ok(None, None, Some("Score"), Some("zz"), Some(json!(1))).is_err());
+}

@@ -6,7 +6,8 @@ of the code only — history and rationale live in the git log and in the load-b
 decisions — the extraction from prototype_19, the generalization boundary, headless-rendering
 ownership, the bundled guides, the extension ergonomics, the pre-flight precondition design,
 the token-efficiency tool set, robustness testing, and playing real games — time control,
-world access, widget state). When a change alters behavior described here, update this
+world access, widget state — and the agent-ergonomics set: tool groups, per-session state,
+logs, step scripts, no built-in save states). When a change alters behavior described here, update this
 file in the same change; do not append changelog entries. Release-facing changes go in
 [`CHANGELOG.md`](CHANGELOG.md) in the same change.
 
@@ -64,22 +65,36 @@ Three layers, in one data flow:
    `game/cameras`, `game/entities_on_screen`, `game/screenshot` + `game/screenshot/get`,
    `game/ui`, `game/gamepad`, `game/keyboard`, `game/type`, `game/mouse`, `game/find` +
    `game/inspect` + `game/set` (reflected world data), `game/time` (pause, speed, exact frame
-   steps), `game/plan_check` (pre-flight for an intended call sequence against declared
-   preconditions). One module per surface (`info`, `screenshot` + `render_debug`, `ui`,
-   `cursor`, `input`, `world`, `time`), all re-exported at
+   steps with scripted inputs, recorded values and a stop condition), `game/logs` (the
+   captured log), `game/plan_check` (pre-flight for an intended call sequence against
+   declared preconditions). One module per surface (`info`, `screenshot` + `marks` +
+   `render_debug`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all re-exported at
    `crate::brp`; `brp/mod.rs` keeps the shared helpers. Handlers are plain systems
    registered into `RemoteMethods` in `BevyMcpHarnessPlugin::build`.
 3. **MCP server** (`src/mcp/`): rmcp Streamable HTTP (session-based: rmcp's default
-   `LocalSessionManager`), on `127.0.0.1:15710/mcp`. Tools (`client_info`, `game_state`,
-   `ui_tree`, `screenshot`, `cameras`, `entities_on_screen`, `keyboard_input`, `type_text`,
-   `gamepad_input`, `mouse_input`, `input_sequence`, `click_node`, `wait_until`,
-   `game_assert`, `find_entities`, `inspect`, `set_value`, `time_control`, `step_frames`,
-   `plan_check`, `read_guide` — 21 — plus host `extra_tools`) proxy to BRP over loopback HTTP
-   via [`BrpClient`] (one shared connection pool, 30 s per-call timeout). Results are compact
-   JSON text; a failed BRP call (the game said no) is a tool result with `isError: true`, a
-   malformed call a JSON-RPC error.
+   `LocalSessionManager`), on `127.0.0.1:15710/mcp`. 25 built-in tools plus host
+   `extra_tools`, proxying to BRP over loopback HTTP via [`BrpClient`] (one shared connection
+   pool, 30 s per-call timeout). Results are compact JSON text; a failed BRP call (the game
+   said no) is a tool result with `isError: true`, a malformed call a JSON-RPC error.
+   **A session lists the core tools first** (`mcp/play.rs` `CORE_TOOLS`: `client_info`,
+   `game_state`, `ui_tree`, `screenshot`, `click_node`, `keyboard_input`, `type_text`,
+   `mouse_input`, `wait_until`, `logs`, `read_guide`, `enable_tools` — 12) plus the host's
+   `extra_tools`; `enable_tools` adds `TOOL_GROUPS` to that session's list (`scene`:
+   `cameras`, `entities_on_screen`, `click_entity`, `aim_at`; `world`: `find_entities`,
+   `inspect`, `set_value`; `time`: `time_control`, `step_frames`; `input`: `gamepad_input`,
+   `input_sequence`; `checks`: `game_assert`, `plan_check`) and sends
+   `notifications/tools/list_changed`. Every tool stays *callable* whether listed or not
+   (`call_tool` routes through the full router; only `list_tools` uses the session's
+   filtered one) — a client that never refreshes its list loses nothing but the schema.
+   `McpHarnessConfig::tool_profile` (`ToolProfile::Core` default, `With(groups/tools)`,
+   `All`) sets the starting list. Schemas are compacted (`compact_schema`: no `$schema`,
+   `format`, `minimum: 0`; whitespace-collapsed descriptions) — the default `tools/list` is
+   ≈ 3k tokens, all 25 ≈ 6k. Each `GameTools` (one per MCP session) carries a `session` key
+   (`mcp-<n>`) that it passes as `client` to `game/ui`, `game/screenshot/get` and
+   `game/logs`, so their read-state is per session.
    Each tool's description (what the agent reads in `tools/list`) is a const in
-   `mcp/descriptions.rs`; change it with the tool.
+   `mcp/descriptions.rs`; change it with the tool. The play tools (`enable_tools`, `logs`,
+   `click_entity`, `aim_at`, world `wait_until`) live in `mcp/play.rs`.
    `read_guide` serves the agent guides bundled into the binary at compile time
    (`include_str!` of `docs/agents/skills/playtest.md`, `docs/agents/skills/bugreport.md`,
    `AGENTS.md`, `README.md`) — whole document, one `## ` section by number/title prefix, or an
@@ -171,7 +186,8 @@ PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unc
 still serves an image), `game/entities_on_screen` (the example's five meshes, `red_cube` left of
 center and `metal_sphere` right — render-less too), `debug_view` `depth` then `normals` with
 `--features render_debug -- --render` (both show the scene, neither is black). MCP:
-`tools/list` shows 22 tools (21 built-ins + the example's `demo_button`), `tools/call
+`tools/list` shows 13 tools (12 core + the example's `demo_button`; 26 after `enable_tools
+{"groups":["all"]}`), `tools/call
 demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"6"}` returns
 the Screenshots section. For UI, input, time or world changes, also run `tests/demos.rs` and
 play the touched demo `--render` (a screenshot of `fps_3d` right after start shows the scene,
@@ -205,6 +221,15 @@ passes against the *old* process. Kill it before concluding anything.
   `bevy_ui::Interaction` and the accessibility roles (e.g. an HTML-markup UI's click hooks).
   `Interaction` holders and nodes with an interactive `AccessibilityNode` role (every
   `bevy_ui_widgets` widget) are always clickable.
+- `tool_profile: ToolProfile`: which built-ins a session lists at first (above).
+- Log capture is not a config field: the host passes `bevy_mcp_harness::log_capture_layer`
+  as `LogPlugin::custom_layer` (bevy installs the global subscriber once, inside
+  `LogPlugin::build`, so a plugin added later can't). It inserts the `LogBuffer` resource:
+  a 2000-entry ring of `{seq, frame, level, target, message}` (fields appended as
+  `key=value`, messages cut at 2000 chars); the harness's own transport targets (`rmcp`,
+  `hyper`, `h2`, `reqwest`, `axum`, `tower`, `bevy_mcp_harness::mcp`) are not captured,
+  or reading the log would fill it. Without the layer `game/logs` errors with the line
+  to add.
 - `method_prefix` (default `"game"`) renames the BRP methods (`server/state` on a dedicated
   server); `disabled_tools` hides meaningless built-ins from `tools/list` and rejects calls.
 - `extra_tools` + `register_game_method(app, "game/x", system)` for game-specific MCP tools
@@ -297,6 +322,45 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - **Tool-internal `game/ui` reads use `peek`** (no unchanged-suppression bookkeeping):
   `click_node`'s target lookup once recorded the dump as seen, and the agent's next
   `ui_tree` answered `unchanged` with no nodes it had ever received.
+- **Per-client read state** (`brp::PerClient`, LRU of 64 clients, keys ≤ 64 bytes): the
+  unchanged suppression of `game/ui` (keyed by client *and* filter — a filtered read and
+  an unfiltered one are different views; one slot per client once let a `click_node`
+  post-dump turn the agent's next `ui_tree` into a full dump), of `game/screenshot/get`,
+  and the `game/logs` cursor. BRP callers without `client` share the `""` slot.
+- **`game/ui` diffs** (`ui::ui_diff`) are keyed by entity id: `None` (→ full dump) on a
+  row without an id, a duplicate id, or rows common to both dumps in a different order —
+  render order is information, and a diff that can't express it must not be sent. An
+  added row carries `after` (the previous row's id in the new list) so the full list is
+  reconstructible (`fuzz::apply_ui_diff` is the property's oracle). A diff is sent only
+  when its JSON is smaller than the node list.
+- **Set-of-marks** (`brp/marks.rs`): marks are collected when the capture is *requested*
+  (the frame being captured), stored in `LastCaptureParams`, and drawn on the served view
+  after crop/downscale (scaled by the view's `coordinate_scale`, offset by the crop) —
+  never on the file on disk. Every pixel write is bounds-checked; a mark off the view is
+  skipped. The tag sits above the box (inside it at the top edge), so it doesn't cover the
+  object.
+- **Step scripts** (`game/time` `step` `inputs`/`record`/`until`): everything is validated
+  before anything is mutated (`input::validate_device_call` runs the device methods' own
+  param parsing; `world::ValueRef::resolve` checks names and takes a first reading). A
+  frame-k entry is injected at request time for k = 0, otherwise in `Last` of frame k−1 —
+  the messages are read in frame k's `PreUpdate`. Records and `until` are read in `Last`
+  of each frame, after the game's systems. The report (`{"action":"report"}`) says
+  `frames_run` and `stopped_by` (`frames` / `until` / `cancelled`); a pause or resume
+  during a step cancels it. A failing scripted call (e.g. a `move_to` with no pointer
+  target) is collected in `errors`, not fatal.
+- **The default `game/state`** (`world::default_state_snapshot`, used when the host
+  registered no hook): reflected `State<S>` values by `S`'s short name and the reflected
+  resources of non-engine crates (`ENGINE_CRATES` — an explicit list, not a `bevy` prefix,
+  so a `bevy_*` game crate is still reported), 24 resources at most, values over 1 KiB
+  replaced by a size note.
+- **`aim_at`'s gain is learned, not assumed**: the camera's mouse sensitivity is the game's.
+  It probes 5–20 counts per axis when no `counts_per_px` is given, then corrects by secant
+  (`secant_gain`: `None` for a response under half a pixel). It waits 3 frames after each
+  motion (the `game/time` status frame counter), so it is exact when paused.
+- **`click_entity` presses only where picking hovers the entity** (the `game/ui` dump's
+  `hovered_entities`, read with `peek`): the center first, then four points at 25 %/75 %
+  of the box inside the viewport. The error names what is in front, or the missing
+  picking backend when nothing is hovered anywhere.
 - **Frame stepping is exact by construction** (`game/time` `step`): it pauses
   `Time<Virtual>`, swaps `TimeUpdateStrategy` to `ManualDuration(frame_ms)` (the previous
   strategy is kept in `FrameStep` and restored — it isn't `Clone`, so it is moved out and
@@ -359,8 +423,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 
 - In render-less hosts, `game/screenshot` cannot work by definition — it returns a descriptive
   error; don't "fix" it to return an empty image.
-- `game/state` returns `{}` unless the host registers a snapshot hook — the harness cannot know
-  game-specific state.
+- Without a snapshot hook, `game/state` is the default snapshot — states and reflected
+  resources only; game state held in components (a player's health) needs the hook or
+  `inspect`.
 - The canonical example's UI is a single button (over a static scene of five named
   primitives, two lights and `main_camera`); the demo games cover menus, widgets, scrolling,
   2D and first-person 3D. Text is exercised through the default font only. CJK /
@@ -368,9 +433,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   here.
 - Screenshots are verified on one real GPU (NVIDIA, Vulkan) and the render-less path; no
   lavapipe/software-Vulkan run has been done in this repo.
-- The unchanged suppression (`game/ui`, `game/screenshot/get`) is one state per process: it
-  assumes one agent per harness instance. A second client's first read can come back
-  `unchanged` for a view only the other client saw; `refresh: true` forces it.
+- Log capture needs the host's one-line `LogPlugin` change; events logged before `LogPlugin`
+  builds, and logs from other processes, are not captured.
+- `aim_at` assumes mouse-look: relative motion turns the camera. A game that aims with a
+  gamepad stick or keys needs `step_frames` with a held input instead.
 - `game/keyboard` / `game/type` follow a US layout; Shift is the only modifier applied
   (no AltGr, no Caps Lock, no dead keys).
 - `game/find` / `game/inspect` / `game/set` see only reflected types: a component or resource

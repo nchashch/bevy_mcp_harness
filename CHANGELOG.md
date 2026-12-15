@@ -25,6 +25,35 @@ with the bugs it found.
 
 ### Added
 
+- **Fewer tools listed, more available**: an MCP session lists 12 core tools plus the host's
+  own; `enable_tools` adds groups (`scene`, `world`, `time`, `input`, `checks`, `all`) and
+  notifies the client (`tools.listChanged`). Unlisted tools stay callable.
+  `McpHarnessConfig::tool_profile` (`ToolProfile::Core` / `With` / `All`) picks the starting
+  list. Tool schemas are compacted and the descriptions rewritten shorter: the default
+  `tools/list` went from ≈ 7k tokens (22 tools) to ≈ 3k (13).
+- **The game's log** — `game/logs` (MCP `logs`): warnings and errors (or any level) since
+  the agent last read, with the frame each was logged on, filterable by text and target.
+  The host passes `bevy_mcp_harness::log_capture_layer` as `LogPlugin::custom_layer`.
+- **`click_entity`** (group `scene`): click a 2D/3D object by name or id; presses only where
+  bevy_picking hovers that entity, trying points around the center when something covers
+  it, and names the occluder or the missing picking backend otherwise.
+- **`aim_at`** (group `scene`): mouse-look aiming in a closed loop that learns the game's
+  mouse gain (motion counts per pixel) and returns it for the next call.
+- **Step scripts**: `step_frames` / `game/time` `step` take `inputs` (keyboard, mouse and
+  gamepad calls for exact frames), `record` (values read after every frame) and `until`
+  (stop on the frame a condition holds); the answer says `stopped_by`. `{"action":"report"}`
+  reads the last step's report.
+- **Waiting on the world**: `wait_until` `source: "world"` on one reflected value with
+  `op`, polled in real time or, with `max_frames`, stepped frame by frame. `inspect` takes
+  `component` + `path` to read one value.
+- **A default `game/state`** when the host registers no hook: every reflected `State<T>` and
+  the game's reflected resources.
+- **Set-of-marks screenshots**: `screenshot {"marks": true}` numbers the on-screen entities
+  and clickable UI nodes on the served image and returns the table of marks.
+- **`game/ui` diffs**: a re-read that changed answers `{diff: {added, removed, changed}}`
+  when that is smaller than the node list.
+- `game/entities_on_screen` answers the camera's `viewport`.
+- The README describes how a game can expose its own save/load to an agent.
 - **Frame stepping and time control** — `game/time` (MCP `time_control`, `step_frames`):
   pause / resume / speed for `Time<Virtual>`, and `step`: exactly N frames of a fixed length
   with keys held, then paused again. `step_frames` returns the new `game_state` and
@@ -159,6 +188,11 @@ with the bugs it found.
 
 ### Changed
 
+- The unchanged suppression of `game/ui` and `game/screenshot/get`, and the new log cursor,
+  are kept per MCP session (BRP callers: a `client` param) and, for `game/ui`, per filter.
+  A second agent's first read is a full one; it used to come back `unchanged` for a view
+  only the other agent had seen.
+- `tests/demos.rs` plays the new tools in the three demo games.
 - MCP tool results are compact JSON (they were pretty-printed: about a third more tokens).
 - A BRP execution error in an MCP tool is a tool result with `isError: true` (the agent sees
   the game's message) instead of a JSON-RPC error; malformed calls stay JSON-RPC errors.

@@ -4,14 +4,21 @@
 
 use super::*;
 
-/// The nodes payload of the last `game/ui` dump served in full. If the next read's filtered
-/// node list hashes identically, the response omits `nodes` (`unchanged: true`) — agents
-/// re-read the UI after every input mostly to check "did anything change", and the full dump
-/// is the most expensive repeated read. Hashing the *filtered* node list means a changed
-/// filter is a changed hash (full dump).
+/// What each client was last shown by `game/ui` under each filter (see [`PerClient`]; the slot
+/// key is client + filter): the hash of the filtered node list and the rows themselves. Keyed
+/// by filter too, so `click_node`'s full post-click dump doesn't make the agent's next
+/// `clickable_only` read a full one. An identical next read
+/// omits `nodes` (`unchanged: true`) — agents re-read the UI after every input mostly to check
+/// "did anything change", and the full dump is the most expensive repeated read. A changed
+/// read under the same filter is answered as a diff against these rows when that is smaller.
 #[derive(Resource, Default)]
-pub(crate) struct LastUiDump {
+pub(crate) struct LastUiDump(pub(crate) PerClient<SeenUi>);
+
+/// One client's last `game/ui` read.
+#[derive(Default)]
+pub(crate) struct SeenUi {
     hash: Option<u64>,
+    rows: Vec<serde_json::Value>,
 }
 
 /// `game/ui` read filters.
@@ -28,6 +35,7 @@ pub(crate) struct UiParams {
     text_contains: Option<String>,
     refresh: Option<bool>,
     peek: Option<bool>,
+    client: Option<String>,
 }
 
 impl UiFilter {
@@ -100,10 +108,16 @@ impl UiFilter {
 ///   next `ui_tree` after a failed `click_node` came back `unchanged` with no nodes: the dump
 ///   the agent "already held" was one only the tool had read.
 ///
-/// Unchanged suppression: the filtered node list is hashed; identical to the previous read →
-/// `{unchanged: true, node_count, pointer, hovered_entities}` **without** `nodes` (the agent
-/// already holds that dump). The filter is part of the hash — a different filter is a
-/// different read.
+/// Unchanged suppression and diffs, per `client` (an opaque key — the MCP server sends its
+/// session's, so two agents never answer for each other; callers without one share a slot):
+/// the filtered node list is compared with the one this client was last shown under the same
+/// filter.
+/// - Identical → `{unchanged: true, node_count, pointer, hovered_entities}` **without**
+///   `nodes` (the agent already holds that dump).
+/// - Changed, rows in the same order → `{diff: {added, removed, changed},
+///   node_count, …}` when that is smaller than the full list (see [`ui_diff`]): an agent that
+///   toggled one checkbox reads one row, not the menu.
+/// - Otherwise, or with `refresh` → the full dump.
 pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     if !world.contains_resource::<UiStack>() {
         return Err(BrpError::internal(
@@ -111,6 +125,7 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
         ));
     }
     let params: UiParams = parse_params(params.0)?;
+    let client = client_key(params.client.clone())?;
     let filter = UiFilter::from_params(&params);
     let peek = params.peek.unwrap_or(false);
     let refresh = peek || params.refresh.unwrap_or(false);
@@ -119,23 +134,34 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
 
     let node_count = dump["nodes"].as_array().map(|nodes| nodes.len()).unwrap_or(0);
     let hash = hash_value(&dump["nodes"]);
-    let unchanged = !refresh
-        && world
-            .get_resource::<LastUiDump>()
-            .is_some_and(|last| last.hash == Some(hash));
-
-    if !peek && let Some(mut last) = world.get_resource_mut::<LastUiDump>() {
-        last.hash = Some(hash);
+    let slot = format!(
+        "{client}\u{0}{}\u{0}{}",
+        filter.clickable_only,
+        filter.text_contains.as_deref().unwrap_or_default()
+    );
+    let rows: Vec<serde_json::Value> = dump["nodes"].as_array().cloned().unwrap_or_default();
+    let mut answer = None;
+    if !refresh && let Some(seen) = world.get_resource::<LastUiDump>().and_then(|last| last.0.get(&slot)) {
+        if seen.hash == Some(hash) {
+            answer = Some(json!({"unchanged": true}));
+        } else if seen.hash.is_some()
+            && let Some(diff) = ui_diff(&seen.rows, &rows)
+            && serde_json::to_string(&diff).map_or(usize::MAX, |text| text.len())
+                < serde_json::to_string(&dump["nodes"]).map_or(0, |text| text.len())
+        {
+            answer = Some(json!({"diff": diff}));
+        }
     }
-    if unchanged {
-        // The agent already holds this exact dump; keep only the cheap, changing fields.
-        let mut payload = serde_json::Map::new();
+    if !peek && let Some(mut last) = world.get_resource_mut::<LastUiDump>() {
+        *last.0.slot(&slot) = SeenUi { hash: Some(hash), rows };
+    }
+    if let Some(serde_json::Value::Object(mut payload)) = answer {
+        // The agent already holds (most of) this dump; add the cheap, changing fields.
         for key in ["pointer", "hovered_entities", "target_size"] {
             if let Some(value) = dump.get(key) {
                 payload.insert(key.to_owned(), value.clone());
             }
         }
-        payload.insert("unchanged".into(), json!(true));
         payload.insert("node_count".into(), json!(node_count));
         return Ok(serde_json::Value::Object(payload));
     }
@@ -143,9 +169,59 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
     Ok(dump)
 }
 
+/// The change from one `game/ui` row list to the next, keyed by each row's `entity`:
+/// `{added: [rows + after], removed: [entity ids], changed: [rows (whole)]}`. Each added row
+/// carries `after`: the entity of the row it follows in the new list (`null` = first). `None`
+/// when it can't be expressed that way — a row without an entity id, a repeated id, or rows
+/// that both lists hold appearing in another order. Applying it reproduces the new list
+/// exactly: drop `removed`, replace `changed` by entity, then insert each `added` row (in
+/// order) after its `after`.
+pub(crate) fn ui_diff(previous: &[serde_json::Value], next: &[serde_json::Value]) -> Option<serde_json::Value> {
+    fn keyed(rows: &[serde_json::Value]) -> Option<HashMap<u64, &serde_json::Value>> {
+        let mut map = HashMap::with_capacity(rows.len());
+        for row in rows {
+            if map.insert(row.get("entity")?.as_u64()?, row).is_some() {
+                return None;
+            }
+        }
+        Some(map)
+    }
+    let before = keyed(previous)?;
+    let after = keyed(next)?;
+    let common_before = previous.iter().filter_map(|row| row["entity"].as_u64()).filter(|id| after.contains_key(id));
+    let common_after = next.iter().filter_map(|row| row["entity"].as_u64()).filter(|id| before.contains_key(id));
+    if !common_before.eq(common_after) {
+        return None;
+    }
+    let mut added = Vec::new();
+    let mut changed = Vec::new();
+    let mut previous_id = serde_json::Value::Null;
+    for row in next {
+        let id = row["entity"].as_u64()?;
+        let after = std::mem::replace(&mut previous_id, json!(id));
+        match before.get(&id) {
+            None => {
+                let mut row = row.clone();
+                if let Some(object) = row.as_object_mut() {
+                    object.insert("after".into(), after);
+                }
+                added.push(row);
+            }
+            Some(old) if *old != row => changed.push(row.clone()),
+            Some(_) => {}
+        }
+    }
+    let removed: Vec<u64> = previous
+        .iter()
+        .filter_map(|row| row["entity"].as_u64())
+        .filter(|id| !after.contains_key(id))
+        .collect();
+    Some(json!({"added": added, "removed": removed, "changed": changed}))
+}
+
 /// The [`ui_dump_method`] payload. See that function's doc comment for the semantics and the
 /// read filters.
-fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
+pub(crate) fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
     let scope = DumpScope::read(world);
     let mut rows = collect_rows(world, &scope);
     // Read filters (`clickable_only` / `text_contains`) — applied before the ancestor fold so

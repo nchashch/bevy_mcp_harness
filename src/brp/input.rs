@@ -815,3 +815,67 @@ pub(crate) fn mouse_button_to_pointer_button(
         MouseButton::Back | MouseButton::Forward | MouseButton::Other(_) => None,
     }
 }
+
+/// Checks one device call (`keyboard` / `mouse` / `gamepad` + its params) the way the method
+/// would, without acting on it: the param struct, key / button / axis names, and the fields
+/// each kind needs. `game/time` step scripts validate every entry up front with it, so a typo
+/// fails the request instead of silently skipping frame 40's input.
+pub(crate) fn validate_device_call(device: &str, params: &serde_json::Value) -> Result<(), BrpError> {
+    let params = Some(params.clone());
+    match device {
+        "keyboard" => {
+            let params: KeyboardParams = parse_params(params)?;
+            if params.reset == Some(true) {
+                return Ok(());
+            }
+            let name = params.key.ok_or_else(|| invalid_params("missing key (or reset: true)"))?;
+            serde_json::from_value::<KeyCode>(json!(name))
+                .map(|_| ())
+                .map_err(|_| invalid_params(format!("unknown key {name:?}")))
+        }
+        "mouse" => {
+            let params: MouseParams = parse_params(params)?;
+            match params.input {
+                MouseInputKind::Button => {
+                    let button = params.button.ok_or_else(|| invalid_params("missing button"))?;
+                    parse_mouse_button(&button)
+                        .map(|_| ())
+                        .ok_or_else(|| invalid_params(format!("unknown mouse button {button:?}")))
+                }
+                MouseInputKind::MoveTo if params.x.is_none() || params.y.is_none() => {
+                    Err(invalid_params("move_to needs x and y"))
+                }
+                _ => Ok(()),
+            }
+        }
+        "gamepad" => {
+            let params: GamepadParams = parse_params(params)?;
+            match params.input {
+                GamepadInputKind::Button => {
+                    let button = params.button.ok_or_else(|| invalid_params("missing button"))?;
+                    parse_gamepad_button(&button)
+                        .map(|_| ())
+                        .ok_or_else(|| invalid_params(format!("unknown gamepad button {button:?}")))
+                }
+                GamepadInputKind::Axis => {
+                    let axis = params.axis.ok_or_else(|| invalid_params("missing axis"))?;
+                    parse_gamepad_axis(&axis)
+                        .ok_or_else(|| invalid_params(format!("unknown gamepad axis {axis:?}")))?;
+                    params.value.map(|_| ()).ok_or_else(|| invalid_params("axis needs a value"))
+                }
+                GamepadInputKind::Reset => Ok(()),
+            }
+        }
+        other => Err(invalid_params(format!("unknown device {other:?} (keyboard | mouse | gamepad)"))),
+    }
+}
+
+/// Runs one validated device call through its real method — the same path as a BRP request.
+pub(crate) fn run_device_call(world: &mut World, device: &str, params: serde_json::Value) -> BrpResult {
+    match device {
+        "keyboard" => keyboard_method(In(Some(params)), world),
+        "mouse" => mouse_method(In(Some(params)), world),
+        "gamepad" => gamepad_method(In(Some(params)), world),
+        other => Err(invalid_params(format!("unknown device {other:?}"))),
+    }
+}

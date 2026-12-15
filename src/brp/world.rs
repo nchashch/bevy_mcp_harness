@@ -157,16 +157,41 @@ pub(crate) fn find_method(params: In<Option<serde_json::Value>>, world: &mut Wor
 pub(crate) struct InspectParams {
     entity: Option<EntityParam>,
     components: Option<Vec<String>>,
+    component: Option<String>,
     resource: Option<String>,
+    path: Option<String>,
 }
 
 /// `game/inspect` — reflected values by short name. `{"entity": id}` answers every reflected
 /// component of the entity (`{entity, name?, components: {Short: value}, unreflected: n}` —
 /// `unreflected` counts components BRP can't show); `"components": ["Transform", …]` narrows
 /// it. `{"resource": "Time<Virtual>"}` answers one resource's value; `{}` lists the reflected
-/// resources present (`{resources: [short names]}`).
+/// resources present (`{resources: [short names]}`). With `path` (a bevy reflect path,
+/// `.translation.x`) it answers just that value: `{entity, component, path, value}` (the
+/// component named by `component`, or the one entry of `components`) or `{resource, path,
+/// value}` — a small read for polling one number.
 pub(crate) fn inspect_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     let params: InspectParams = parse_params(params.0)?;
+    if let Some(path) = params.path {
+        let component = match (params.component, params.components) {
+            (Some(one), None) => Some(one),
+            (None, Some(list)) if list.len() == 1 => list.into_iter().next(),
+            (None, None) => None,
+            _ => return Err(invalid_params("with path, name exactly one component")),
+        };
+        let resolved = ValueRef { entity: params.entity, component, resource: params.resource, path }
+            .resolve(world)?;
+        let value = resolved.read(world).map_err(invalid_params)?;
+        let mut answer = resolved.label;
+        answer["value"] = value;
+        return Ok(answer);
+    }
+    let components = match (params.component, params.components) {
+        (Some(one), None) => Some(vec![one]),
+        (None, list) => list,
+        (Some(_), Some(_)) => return Err(invalid_params("pass component or components, not both")),
+    };
+    let params = InspectParams { components, component: None, ..params };
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
     match (params.entity, params.resource) {
@@ -314,4 +339,189 @@ pub(crate) fn set_method(params: In<Option<serde_json::Value>>, world: &mut Worl
         }
     }
     Ok(json!({"set": true}))
+}
+
+/// One watched value, as callers name it: a component field (`entity` + `component`) or a
+/// resource field (`resource`), at a bevy reflect `path` (`.translation.x`; empty = the whole
+/// value). Read by `game/inspect`'s `path`, and per frame by `game/time` `step`'s `record`
+/// and `until`.
+#[derive(serde::Deserialize, Clone, Default)]
+pub(crate) struct ValueRef {
+    pub(crate) entity: Option<EntityParam>,
+    pub(crate) component: Option<String>,
+    pub(crate) resource: Option<String>,
+    #[serde(default)]
+    pub(crate) path: String,
+}
+
+/// A [`ValueRef`] resolved against the type registry once, so a per-frame read is a lookup,
+/// not a name search.
+#[derive(Clone)]
+pub(crate) struct ResolvedValue {
+    /// The component holder (`None`: a resource — its entity is looked up at read time).
+    entity: Option<Entity>,
+    type_id: std::any::TypeId,
+    path: String,
+    /// How the answer names it: `{entity, component, path}` or `{resource, path}`.
+    pub(crate) label: serde_json::Value,
+}
+
+impl ValueRef {
+    /// Checks the names and the path now (a typo fails the request, not frame 40 of a step).
+    pub(crate) fn resolve(&self, world: &World) -> Result<ResolvedValue, BrpError> {
+        let registry = world
+            .get_resource::<AppTypeRegistry>()
+            .ok_or_else(|| BrpError::internal("no AppTypeRegistry in this world"))?
+            .clone();
+        let registry = registry.read();
+        let (entity, registration, label) = match (self.entity, &self.component, &self.resource) {
+            (Some(EntityParam(entity)), Some(component), None) => {
+                let registration = resolve_type(&registry, component, TypeKind::Component)?;
+                let label = json!({"entity": entity, "component": short_name(registration), "path": self.path});
+                (Some(entity), registration, label)
+            }
+            (None, None, Some(resource)) => {
+                let registration = resolve_type(&registry, resource, TypeKind::Resource)?;
+                (None, registration, json!({"resource": short_name(registration), "path": self.path}))
+            }
+            _ => {
+                return Err(invalid_params(
+                    "name a value as entity + component, or resource (each with an optional path)",
+                ));
+            }
+        };
+        let resolved = ResolvedValue {
+            entity,
+            type_id: registration.type_id(),
+            path: self.path.clone(),
+            label,
+        };
+        drop(registry);
+        resolved.read(world).map_err(invalid_params)?;
+        Ok(resolved)
+    }
+}
+
+impl ResolvedValue {
+    /// The value now, as JSON. `Err` when the entity, the component or the path is gone.
+    pub(crate) fn read(&self, world: &World) -> Result<serde_json::Value, String> {
+        let registry = world.get_resource::<AppTypeRegistry>().ok_or("no type registry")?.read();
+        self.read_with(world, &registry)
+    }
+
+    /// [`Self::read`] with the registry already locked.
+    fn read_with(&self, world: &World, registry: &TypeRegistry) -> Result<serde_json::Value, String> {
+        let registration = registry.get(self.type_id).ok_or("type no longer registered")?;
+        let name = short_name(registration);
+        let holder = match self.entity {
+            Some(entity) => entity,
+            None => world
+                .components()
+                .get_id(self.type_id)
+                .and_then(|id| world.resource_entities().get(id))
+                .ok_or_else(|| format!("resource {name} is not present"))?,
+        };
+        let entity_ref = world
+            .get_entity(holder)
+            .map_err(|_| format!("no entity {holder} (despawned?)"))?;
+        let reflected = registration
+            .data::<ReflectComponent>()
+            .and_then(|reflect| reflect.reflect(entity_ref))
+            .ok_or_else(|| format!("entity {holder} has no {name}"))?;
+        let value: &dyn bevy::reflect::PartialReflect = if self.path.is_empty() {
+            reflected.as_partial_reflect()
+        } else {
+            use bevy::reflect::GetPath;
+            reflected
+                .reflect_path(self.path.as_str())
+                .map_err(|err| format!("{name} has no path {:?}: {err}", self.path))?
+        };
+        let serializer = bevy::reflect::serde::TypedReflectSerializer::new(value, registry);
+        serde_json::to_value(&serializer).map_err(|err| format!("{name}{} is not serializable: {err}", self.path))
+    }
+}
+
+/// Crates whose resources are the engine's, not the game's: left out of the default
+/// `game/state` snapshot (a `bevy_*` game crate is not on this list, so it is not a prefix
+/// test). A crate bevy adds later shows up in the snapshot until it is listed here —
+/// harmless, the snapshot is capped.
+const ENGINE_CRATES: &[&str] = &[
+    "bevy", "bevy_a11y", "bevy_animation", "bevy_anti_alias", "bevy_app", "bevy_asset",
+    "bevy_audio", "bevy_camera", "bevy_clipboard", "bevy_color", "bevy_core_pipeline",
+    "bevy_dev_tools", "bevy_diagnostic", "bevy_ecs", "bevy_feathers", "bevy_gilrs",
+    "bevy_gizmos", "bevy_gizmos_render", "bevy_gltf", "bevy_image", "bevy_input",
+    "bevy_input_focus", "bevy_light", "bevy_log", "bevy_material", "bevy_math", "bevy_mesh",
+    "bevy_pbr", "bevy_picking", "bevy_post_process", "bevy_reflect", "bevy_remote",
+    "bevy_render", "bevy_scene", "bevy_shader", "bevy_sprite", "bevy_sprite_render",
+    "bevy_state", "bevy_text", "bevy_time", "bevy_transform", "bevy_ui", "bevy_ui_render",
+    "bevy_ui_widgets", "bevy_window", "bevy_winit", "core", "alloc", "std",
+];
+
+/// The most resources the default `game/state` snapshot reports.
+pub(crate) const DEFAULT_STATE_RESOURCES: usize = 24;
+/// A resource whose JSON is longer than this is listed by name only in the default snapshot.
+pub(crate) const DEFAULT_STATE_VALUE_BYTES: usize = 1024;
+
+/// The `game/state` payload when the host registered no snapshot hook: what the harness can
+/// read without knowing the game — every `State<T>` (the screen / mode a game is in) and the
+/// game's own reflected resources (score, wave, settings), skipping bevy's and the harness's.
+/// `{states: {Screen: "Menu"}, resources: {Score: {...}}, large: [names], note}`: a value
+/// over [`DEFAULT_STATE_VALUE_BYTES`] goes under `large` (read it with `inspect`), and at most
+/// [`DEFAULT_STATE_RESOURCES`] resources are included. An empty `{}` used to tell an agent
+/// nothing; this is the state it would have looked for first.
+pub(crate) fn default_state_snapshot(world: &World) -> serde_json::Value {
+    let Some(registry) = world.get_resource::<AppTypeRegistry>() else {
+        return json!({});
+    };
+    let registry = registry.read();
+    let mut states = serde_json::Map::new();
+    let mut resources = serde_json::Map::new();
+    let mut large = Vec::new();
+    let mut skipped = 0usize;
+    let mut found: Vec<&TypeRegistration> = registry
+        .iter()
+        .filter(|registration| TypeKind::Resource.matches(registration))
+        .filter(|registration| {
+            let path = registration.type_info().type_path();
+            let is_state = path.starts_with("bevy_state::state::resources::State<");
+            let krate = path.split("::").next().unwrap_or_default();
+            is_state || !ENGINE_CRATES.contains(&krate)
+        })
+        .collect();
+    found.sort_by_key(|registration| short_name(registration));
+    for registration in found {
+        let resolved = ResolvedValue {
+            entity: None,
+            type_id: registration.type_id(),
+            path: String::new(),
+            label: serde_json::Value::Null,
+        };
+        // Absent (not inserted) or unserializable: nothing to report.
+        let Ok(value) = resolved.read_with(world, &registry) else { continue };
+        let name = short_name(registration);
+        if let Some(inner) = name.strip_prefix("State<").and_then(|rest| rest.strip_suffix('>')) {
+            states.insert(inner.to_owned(), value);
+            continue;
+        }
+        if resources.len() + large.len() >= DEFAULT_STATE_RESOURCES {
+            skipped += 1;
+        } else if serde_json::to_string(&value).map_or(usize::MAX, |text| text.len()) > DEFAULT_STATE_VALUE_BYTES {
+            large.push(name);
+        } else {
+            resources.insert(name.to_owned(), value);
+        }
+    }
+    let mut snapshot = json!({
+        "states": states,
+        "resources": resources,
+        "note": "default snapshot (the host registered no game/state hook): State<T> values and \
+                 the game's reflected resources",
+    });
+    if !large.is_empty() {
+        snapshot["large"] = json!(large);
+    }
+    if skipped > 0 {
+        snapshot["more_resources"] = json!(skipped);
+    }
+    snapshot
 }

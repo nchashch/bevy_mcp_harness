@@ -21,6 +21,9 @@
 //!   (it matches names too) and `type_text {"text":"\b\b\b\b\b\bBob 7!"}` — six Backspaces clear "Player".
 //! - `mouse_input {"input":"move_to",...}` over the list + `{"input":"wheel","y":-1}` scrolls
 //!   down; `click_node {"text_contains":"Level 7"}` once it is visible.
+//! - `click_node {"text_contains":"Fullscreen"}`, then `ui_tree {"clickable_only":true}` — a
+//!   re-read after a change is a `diff`: the checkbox row, not the whole menu.
+//! - `screenshot {"marks":true}` (`--render`) — every clickable element numbered on the image.
 //! - `game_assert [{"source":"game_state","path":"player_name","op":"eq","value":"Bob 7!"}]`.
 #[path = "shared/host.rs"]
 mod host;

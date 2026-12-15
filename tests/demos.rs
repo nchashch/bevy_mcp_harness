@@ -179,6 +179,16 @@ fn menu_ui_walkthrough() {
         demo.expect_state("fullscreen", json!(true)).await;
         let rows = demo.ui().await;
         assert_eq!(row(&rows, "name", "fullscreen_checkbox").unwrap()["checked"], json!(true));
+        // A re-read after a change is a diff: the toggled checkbox, not the whole menu.
+        demo.call("ui_tree", json!({"clickable_only": true, "refresh": true})).await;
+        demo.call("click_node", json!({"text_contains": "Fullscreen"})).await;
+        demo.expect_state("fullscreen", json!(false)).await;
+        let reread = demo.call("ui_tree", json!({"clickable_only": true})).await;
+        let changed = reread["diff"]["changed"].as_array().unwrap_or_else(|| panic!("a diff: {reread}"));
+        let checkbox = row(changed, "name", "fullscreen_checkbox").unwrap_or_else(|| panic!("{reread}"));
+        assert_eq!(checkbox["checked"], json!(false), "{reread}");
+        demo.call("click_node", json!({"text_contains": "Fullscreen"})).await;
+        demo.expect_state("fullscreen", json!(true)).await;
 
         // Scroll the list (negative y = down), then the revealed row takes the click.
         let list = row(&rows, "name", "level_list").expect("the list")["rect"].clone();
@@ -195,8 +205,13 @@ fn menu_ui_walkthrough() {
 fn arena_2d_walkthrough() {
     runtime().block_on(async {
         let mut demo = launch("arena_2d").await;
+        let enabled = demo.call("enable_tools", json!({"groups": ["world", "time", "scene"]})).await;
+        assert_eq!(enabled["added"].as_array().map(Vec::len), Some(9), "{enabled}");
         let paused = demo.call("time_control", json!({"action": "pause"})).await;
         assert_eq!(paused["paused"], json!(true));
+        // No snapshot hook: the default one shows the Phase state and the Score resource.
+        let state = demo.call("game_state", json!({})).await;
+        assert_eq!((&state["states"]["Phase"], &state["resources"]["Score"]), (&json!("Playing"), &json!(0)), "{state}");
 
         // No state hook: the world itself, through reflection.
         let enemies = demo.call("find_entities", json!({"name_contains": "enemy"})).await;
@@ -218,7 +233,40 @@ fn arena_2d_walkthrough() {
         assert_eq!((&stepped["stepped"], &stepped["time"]["paused"]), (&json!(30), &json!(true)));
         let moved = x_of(&demo.call("inspect", transform.clone()).await) - start;
         assert!((moved - 110.0).abs() < 0.01, "moved {moved}, expected 110");
-        assert_ne!(demo.call("inspect", enemy).await, before, "stepping advanced the patrols");
+        assert_ne!(demo.call("inspect", enemy.clone()).await, before, "stepping advanced the patrols");
+
+        // A frame-indexed script: D down on frame 0, up on frame 10 — the recorded x climbs
+        // 220/60 px a frame for exactly ten frames, then holds.
+        let x = json!({"entity": player, "component": "Transform", "path": ".translation.x"});
+        let scripted = demo.call("step_frames", json!({
+            "frames": 14,
+            "inputs": [{"frame": 0, "keyboard": {"key": "KeyD"}}, {"frame": 10, "keyboard": {"key": "KeyD", "pressed": false}}],
+            "record": [x],
+        })).await;
+        let xs: Vec<f64> = scripted["recorded"][0]["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(xs.len(), 15, "{scripted}");
+        for (frame, pair) in xs.windows(2).enumerate() {
+            let step = pair[1] - pair[0];
+            let expected = if frame < 10 { 220.0 / 60.0 } else { 0.0 };
+            assert!((step - expected).abs() < 1e-3, "frame {frame}: moved {step}: {xs:?}");
+        }
+        // Frame-counted waiting: with D held, the exact frame the player passes x + 50.
+        let goal = xs[14] + 50.0;
+        let waited = demo.call("wait_until", json!({
+            "source": "world", "entity": player, "component": "Transform", "path": ".translation.x",
+            "op": "gt", "equals": goal, "max_frames": 1,
+        })).await;
+        assert_eq!(waited["met"], json!(false), "one frame is not enough: {waited}");
+        let passed = demo.call("step_frames", json!({
+            "frames": 120, "hold_keys": ["KeyD"],
+            "until": {"entity": player, "component": "Transform", "path": ".translation.x", "op": "gt", "value": goal},
+        })).await;
+        assert_eq!((&passed["stopped_by"], &passed["stepped"]), (&json!("until"), &json!(14)), "{passed}");
+        // A real-time wait on a world value: the value is already there.
+        let met = demo.call("wait_until", json!({
+            "source": "world", "entity": player, "component": "Transform", "path": ".translation.x", "op": "gt", "equals": goal,
+        })).await;
+        assert_eq!(met["met"], json!(true), "{met}");
 
         // Teleport onto a coin: the next frame collects it.
         let coin = demo.call("find_entities", json!({"name_contains": "coin_4"})).await["entities"][0]["entity"].clone();
@@ -229,6 +277,18 @@ fn arena_2d_walkthrough() {
         }
         demo.call("step_frames", json!({"frames": 1})).await;
         assert_eq!(demo.call("inspect", json!({"resource": "Score"})).await["value"], json!(1));
+
+        // Onto an enemy: the step stops on the frame the game ends, and the game's own warning
+        // is in the log.
+        demo.call("logs", json!({})).await;
+        let enemy_at = demo.call("inspect", json!({"entity": enemy["entity"], "components": ["Transform"], "path": ".translation"})).await;
+        demo.call("set_value", json!({"entity": player, "component": "Transform", "path": ".translation", "value": [enemy_at["value"][0], enemy_at["value"][1], 1.0]})).await;
+        let over = demo.call("step_frames", json!({"frames": 10, "until": {"resource": "State<Phase>", "value": "GameOver"}})).await;
+        assert_eq!((&over["stopped_by"], &over["stepped"]), (&json!("until"), &json!(1)), "{over}");
+        let logs = demo.call("logs", json!({})).await;
+        let messages: Vec<&str> = logs["entries"].as_array().unwrap().iter().filter_map(|e| e["message"].as_str()).collect();
+        assert!(messages.iter().any(|m| m.starts_with("game over: the player was hit by enemy_")), "{logs}");
+        assert_eq!(demo.call("logs", json!({})).await["entries"], json!([]), "read once");
     });
 }
 
@@ -245,37 +305,38 @@ fn fps_3d_walkthrough() {
         assert_eq!(eye["position"], json!([0.0, 1.7000000476837158, 6.0]), "world position: {eye}");
         assert!(eye["parent"].is_u64(), "a child of the player body: {eye}");
 
+        // The blue orb (visible from the start) reacts to cursor picking. Aimed at, its center
+        // is under the crosshair — a UI node that takes the hover — so click_entity clicks
+        // another point of it, as a player would.
+        demo.call("aim_at", json!({"name": "blue_orb"})).await;
+        let clicked = demo.call("click_entity", json!({"name": "blue_orb"})).await;
+        assert_ne!(clicked["at"], json!([640.0, 400.0]), "the covered center was skipped: {clicked}");
+        demo.expect_state("targets_hit", json!(1)).await;
+        let error = demo.call_err("click_entity", json!({"name": "no_such_thing"})).await;
+        assert!(error.contains("not on screen"), "{error}");
+
         demo.call("time_control", json!({"action": "pause"})).await;
         let walked = demo.call("step_frames", json!({"frames": 30, "hold_keys": ["KeyW"]})).await;
-        let z = walked["state"]["player_position"][2].as_f64().unwrap();
-        assert!((z - 4.0).abs() < 1e-4, "2 m forward from z = 6: {z}");
+        // Forward is the view's (turned toward the orb): 2 m along the ground from (0, 6).
+        let at = |i: usize| walked["state"]["player_position"][i].as_f64().unwrap();
+        let walked_m = (at(0).powi(2) + (at(2) - 6.0).powi(2)).sqrt();
+        assert!((walked_m - 2.0).abs() < 1e-3, "2 m forward: {walked}");
 
-        // Aim: turn by the target's angular offset from the screen center (this game turns
-        // 0.003 rad per motion count; 1280×800 at a 45° vertical FOV is ≈ 965.7 px/rad).
-        let mut centered = false;
-        for _ in 0..4 {
-            let seen = demo.call("entities_on_screen", json!({})).await;
-            let target = seen["entities"]
-                .as_array()
-                .and_then(|all| all.iter().find(|e| e["name"] == json!("target_1")))
-                .expect("target_1 on screen")
-                .clone();
-            let [x, y] = [0, 1].map(|i| target["center"][i].as_f64().unwrap());
-            if (x - 640.0).abs() <= 2.0 && (y - 400.0).abs() <= 2.0 {
-                centered = true;
-                break;
-            }
-            let turn = |offset: f64| (offset / 965.7).atan() / 0.003;
-            demo.call("mouse_input", json!({"input": "motion", "dx": turn(x - 640.0), "dy": turn(y - 400.0)})).await;
-            demo.call("step_frames", json!({"frames": 1})).await;
-        }
-        assert!(centered, "aiming never centered target_1");
+        // Aim: aim_at closes the loop — turn, re-project, correct — and learns the mouse gain
+        // (this game: 0.003 rad per count at ≈ 965.7 px/rad → 0.345 counts per px).
+        let aimed = demo.call("aim_at", json!({"name": "target_1"})).await;
+        assert_eq!(aimed["centered"], json!(true), "{aimed}");
+        let gain = aimed["counts_per_px"][0].as_f64().unwrap();
+        assert!((gain - 1.0 / (965.7 * 0.003)).abs() < 0.03, "{aimed}");
+        let center = &aimed["target"]["center"];
+        assert!((center[0].as_f64().unwrap() - 640.0).abs() <= 4.0 && (center[1].as_f64().unwrap() - 400.0).abs() <= 4.0);
         let click = json!([
             {"mouse": {"input": "button", "button": "Left", "pressed": true}},
             {"mouse": {"input": "button", "button": "Left", "pressed": false}},
         ]);
         demo.call("input_sequence", json!({"steps": click})).await;
-        demo.expect_state("targets_hit", json!(1)).await;
+        demo.expect_state("targets_hit", json!(2)).await;
+
     });
 }
 

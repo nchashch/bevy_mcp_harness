@@ -122,6 +122,8 @@
 //! ```
 
 pub mod brp;
+mod compare;
+mod logs;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzz;
@@ -129,6 +131,7 @@ pub mod headless;
 pub mod mcp;
 
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
+pub use logs::{LOG_CAPACITY, LogBuffer, log_capture_layer};
 pub use mcp::{BrpClient, HarnessTool};
 
 // Re-exported for hosts: useful for `HarnessTool`-adjacent code without adding a version-matched
@@ -228,6 +231,28 @@ pub struct McpHarnessConfig {
     /// built-ins are meaningless (a headless dedicated server hides `screenshot`, `ui_tree`,
     /// and the input mocks).
     pub disabled_tools: Vec<String>,
+    /// Which built-in tools `tools/list` shows a new MCP session (default
+    /// [`ToolProfile::Core`]). Unlisted tools still answer calls; an agent lists more with the
+    /// `enable_tools` tool.
+    pub tool_profile: ToolProfile,
+}
+
+/// Which built-in MCP tools a session's `tools/list` starts with. Every tool definition an
+/// agent is shown costs context on every turn — all of them were ~7k tokens — so a session
+/// starts with the core set and lists a group when it needs one (`enable_tools`, which sends
+/// `notifications/tools/list_changed`). Host `extra_tools` are always listed.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum ToolProfile {
+    /// The core tools: client_info, game_state, ui_tree, screenshot, click_node,
+    /// keyboard_input, type_text, mouse_input, wait_until, logs, read_guide, enable_tools.
+    #[default]
+    Core,
+    /// Core plus these groups: `scene` (cameras, entities_on_screen, click_entity, aim_at),
+    /// `world` (find_entities, inspect, set_value), `time` (time_control, step_frames),
+    /// `input` (gamepad_input, input_sequence), `checks` (game_assert, plan_check).
+    With(Vec<String>),
+    /// Every built-in — for clients that don't re-read `tools/list` when told it changed.
+    All,
 }
 
 /// The headless rendering mode — see [`McpHarnessConfig::offscreen`].
@@ -265,6 +290,7 @@ impl Default for McpHarnessConfig {
             extra_tools: Vec::new(),
             method_prefix: "game".to_owned(),
             disabled_tools: Vec::new(),
+            tool_profile: ToolProfile::Core,
         }
     }
 }
@@ -420,6 +446,7 @@ impl Plugin for BevyMcpHarnessPlugin {
             config.method_prefix.clone(),
             config.disabled_tools.clone(),
             config.extra_tools.clone(),
+            config.tool_profile.clone(),
         );
     }
 }
@@ -560,6 +587,9 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     app.init_resource::<brp::LastUiDump>();
     app.init_resource::<brp::GamePreconditions>();
     app.init_resource::<brp::FrameStep>();
+    // Tags captured log entries with their frame (the buffer exists when the host's
+    // LogPlugin took `log_capture_layer`).
+    app.add_systems(First, logs::update_log_frame);
     // Classic `Interaction` buttons on the offscreen target (see the system's doc comment).
     app.init_resource::<headless::OffscreenInteraction>();
     app.add_systems(
@@ -584,6 +614,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     let inspect_method = app.register_system(brp::inspect_method);
     let set_method = app.register_system(brp::set_method);
     let time_method = app.register_system(brp::time_method);
+    let logs_method = app.register_system(brp::logs_method);
     let mut methods = app
         .world_mut()
         .resource_mut::<bevy::remote::RemoteMethods>();
@@ -608,6 +639,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     methods.insert(format!("{prefix}/inspect"), instant(inspect_method));
     methods.insert(format!("{prefix}/set"), instant(set_method));
     methods.insert(format!("{prefix}/time"), instant(time_method));
+    methods.insert(format!("{prefix}/logs"), instant(logs_method));
     // The one built-in with a meaningful declared precondition — a screenshot host that
     // can't render (or has no capture target) fails before the agent burns a poll cycle.
     app.world_mut()

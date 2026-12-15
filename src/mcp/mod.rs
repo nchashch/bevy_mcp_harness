@@ -14,6 +14,10 @@ use std::sync::Arc;
 // with `cargo add bevy_mcp_harness` and are readable from the MCP server with zero setup — no
 // repo checkout, no CWD assumptions). Paths are relative to this source file.
 mod descriptions;
+mod play;
+#[cfg(feature = "fuzzing")]
+pub(crate) use play::{click_points, plan_world_wait, secant_gain};
+pub use play::{AimAtParams, ClickEntityParams, EnableToolsParams, LogsParams};
 
 const PLAYTEST_GUIDE: &str = include_str!("../../docs/agents/skills/playtest.md");
 const BUGREPORT_GUIDE: &str = include_str!("../../docs/agents/skills/bugreport.md");
@@ -147,8 +151,8 @@ pub struct UiTreeParams {
     pub clickable_only: Option<bool>,
     /// Only rows whose text contains this substring (case-insensitive).
     pub text_contains: Option<String>,
-    /// Force a full dump even when the filtered node list is identical to the previous read
-    /// (the default re-read answers `{unchanged: true}` with the nodes omitted).
+    /// Force a full dump. By default a re-read answers `{unchanged: true}` (nodes omitted) or
+    /// `{diff: {added, removed, changed}}` against the last dump you were shown.
     pub refresh: Option<bool>,
 }
 
@@ -158,21 +162,29 @@ pub struct UiTreeParams {
 /// required.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct WaitUntilParams {
-    /// What to poll: `game_state` (the app's state snapshot) or `game_ui` (the UI dump).
+    /// `game_state`, `game_ui`, or `world`.
     pub source: String,
-    /// Dot-separated key path into the polled payload (e.g. `game_state`, `position.x`,
-    /// `host.mcp`), compared with `equals`. Omitted = the whole payload.
+    /// world: the entity, with `component`.
+    pub entity: Option<u64>,
+    /// world: component name.
+    pub component: Option<String>,
+    /// world: resource name, instead of entity + component.
+    pub resource: Option<String>,
+    /// world: eq (default) | ne | gt | gte | lt | lte.
+    pub op: Option<String>,
+    /// world: step up to this many frames instead of waiting in real time (1..=3600; ends
+    /// paused).
+    pub max_frames: Option<u32>,
+    /// game_state/game_ui: dot path into the payload (`player.hp`); world: reflect path
+    /// (`.translation.y`). Omitted = the whole value.
     pub path: Option<String>,
-    /// Wait until the value at `path` equals this (JSON equality; numbers compare
-    /// numerically).
+    /// The value to compare with (numbers compare numerically).
     pub equals: Option<serde_json::Value>,
-    /// `game_ui` only: wait until any node's text contains this (case-insensitive). The UI
-    /// dump is filtered server-side, so the returned `last` payload is already small.
+    /// game_ui: any node's text contains this (case-insensitive).
     pub text_contains: Option<String>,
-    /// Poll interval. Default 200, clamped 50..=2000 (ms).
+    /// Poll interval, ms (200; 50..=2000).
     pub interval_ms: Option<u64>,
-    /// Give up after this long, returning `met: false` plus the last payload. Default 10000,
-    /// clamped 100..=60000 (ms).
+    /// Give up after this many ms (10000; 100..=60000) with `met: false`.
     pub timeout_ms: Option<u64>,
 }
 
@@ -240,39 +252,7 @@ pub(crate) fn wait_met(condition: &WaitCondition, payload: &Value) -> bool {
     }
 }
 
-/// Extracts a dot-separated key path (numeric segments index arrays) from a JSON payload. An
-/// empty path is the whole payload.
-pub(crate) fn json_path<'a>(payload: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
-    if path.is_empty() {
-        return Some(payload);
-    }
-    let mut current = payload;
-    for segment in path.split('.') {
-        match current {
-            serde_json::Value::Object(map) => current = map.get(segment)?,
-            serde_json::Value::Array(items) => {
-                current = items.get(segment.parse::<usize>().ok()?)?;
-            }
-            _ => return None,
-        }
-    }
-    Some(current)
-}
-
-/// JSON equality with numeric leniency: `100 == 100.0`. Integers compare exactly first —
-/// through `f64`, two different u64 entity ids above 2^53 would compare equal.
-pub(crate) fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
-    if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
-        return x == y;
-    }
-    if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
-        return x == y;
-    }
-    if let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) {
-        return x == y;
-    }
-    a == b
-}
+pub(crate) use crate::compare::{json_path, values_equal};
 
 /// The `click_node` tool's parameters — exactly one selector.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -441,6 +421,9 @@ pub struct InspectParams {
     pub components: Option<Vec<String>>,
     /// A resource by short name (e.g. `Time<Virtual>`), instead of an entity.
     pub resource: Option<String>,
+    /// Just this field: a reflect path (`.translation.x`) into the one component named in
+    /// `components` (or the resource). Answers `{…, value}` — a small read.
+    pub path: Option<String>,
 }
 
 /// The `set_value` tool's parameters: entity + component, or resource.
@@ -481,6 +464,20 @@ pub struct StepFramesParams {
     pub screenshot: Option<bool>,
     /// With `screenshot`: downscale the served image's long edge to this many pixels.
     pub max_dimension: Option<u32>,
+    /// Input applied at exact frames of the step: `[{"frame": 0, "keyboard": {"key": "KeyW"}},
+    /// {"frame": 12, "keyboard": {"key": "Space"}}, {"frame": 20, "mouse": {"input":
+    /// "motion", "dx": 40}}]` — each entry is one keyboard_input / mouse_input / gamepad_input
+    /// call's arguments, frame 0-based. Keys stay held until a later entry releases them
+    /// (`"pressed": false`).
+    pub inputs: Option<Vec<Value>>,
+    /// Values to read before the first frame and after every frame (at most 16):
+    /// `[{"entity": 42, "component": "Transform", "path": ".translation.y"}, {"resource":
+    /// "Score"}]` → `recorded: [{…, values: [v0, v1, …]}]`.
+    pub record: Option<Vec<Value>>,
+    /// Stop early after the first frame on which this holds: `{"entity": 42, "component":
+    /// "Transform", "path": ".translation.y", "op": "lt", "value": 0}` (op: eq | ne | gt |
+    /// gte | lt | lte).
+    pub until: Option<Value>,
 }
 
 /// The `input_sequence` tool's parameters.
@@ -891,6 +888,7 @@ pub fn start_mcp_server(
     method_prefix: String,
     disabled_tools: Vec<String>,
     extra_tools: Vec<HarnessTool>,
+    profile: crate::ToolProfile,
 ) {
     std::thread::Builder::new()
         .name("mcp-server".into())
@@ -901,7 +899,7 @@ pub fn start_mcp_server(
                 .build()
                 .expect("mcp server: tokio runtime should build");
             if let Err(err) =
-                runtime.block_on(serve_mcp(brp_port, method_prefix, disabled_tools, extra_tools, mcp_port))
+                runtime.block_on(serve_mcp(brp_port, method_prefix, disabled_tools, extra_tools, profile, mcp_port))
             {
                 error!("mcp server stopped: {err:?}");
             }
@@ -914,6 +912,7 @@ async fn serve_mcp(
     method_prefix: String,
     disabled_tools: Vec<String>,
     extra_tools: Vec<HarnessTool>,
+    profile: crate::ToolProfile,
     mcp_port: u16,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use rmcp::transport::streamable_http_server::StreamableHttpService;
@@ -921,7 +920,7 @@ async fn serve_mcp(
 
     let session_manager: std::sync::Arc<LocalSessionManager> = Default::default();
     let service = StreamableHttpService::new(
-        move || Ok(GameTools::new(brp_port, &method_prefix, disabled_tools.clone(), extra_tools.clone())),
+        move || Ok(GameTools::new(brp_port, &method_prefix, disabled_tools.clone(), extra_tools.clone(), &profile)),
         session_manager,
         Default::default(),
     );
@@ -999,7 +998,16 @@ pub struct MouseInputParams {
 #[derive(Clone)]
 struct GameTools {
     client: BrpClient,
+    /// Every tool: built-ins, then the host's `extra_tools`. Calls route through this one, so
+    /// a tool works whether or not it is listed.
     router: ToolRouter<GameTools>,
+    /// This session's key, sent as `client` on reads with per-client state (unchanged
+    /// suppression, UI diffs, log cursors): one MCP session = one `GameTools` (the service
+    /// factory runs per session), so two agents never answer for each other.
+    session: String,
+    /// The built-in tools `tools/list` shows this session (see `play::CORE_TOOLS`); grows
+    /// with `enable_tools`.
+    listed: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
     /// The BRP method name prefix (from [`crate::McpHarnessConfig::method_prefix`]) — the
     /// built-in tools proxy to `{prefix}/…`.
     method_prefix: String,
@@ -1011,11 +1019,18 @@ impl GameTools {
         method_prefix: &str,
         disabled_tools: Vec<String>,
         extra_tools: Vec<HarnessTool>,
+        profile: &crate::ToolProfile,
     ) -> Self {
+        static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let session = format!("mcp-{}", SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let client = BrpClient::new(brp_port);
-        let mut router = Self::tool_router();
-        for tool in extra_tools {
-            router.add_route(tool.into_route(client.clone()));
+        let mut router = ToolRouter::new();
+        let all = (Self::tool_router() + Self::play_router())
+            .into_iter()
+            .chain(extra_tools.into_iter().map(|tool| tool.into_route(client.clone())));
+        for mut route in all {
+            route.attr.input_schema = Arc::new(compact_schema(&route.attr.input_schema));
+            router.add_route(route);
         }
         // Hidden tools disappear from tools/list AND fail on call — for hosts where a
         // built-in is meaningless (a headless dedicated server hides screenshots/UI/input).
@@ -1025,8 +1040,23 @@ impl GameTools {
         Self {
             client,
             router,
+            session,
+            listed: Arc::new(std::sync::RwLock::new(play::profile_tools(profile))),
             method_prefix: method_prefix.to_owned(),
         }
+    }
+
+    /// The router as `tools/list` shows it this session: built-ins not listed yet are hidden
+    /// (they still answer calls — see `router`).
+    fn listed_router(&self) -> ToolRouter<GameTools> {
+        let listed = self.listed.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut router = self.router.clone();
+        for tool in play::builtin_tools() {
+            if !listed.contains(tool) {
+                router.disable_route(tool);
+            }
+        }
+        router
     }
 
     /// The BRP method name for a built-in tool, honoring the configured prefix.
@@ -1035,33 +1065,59 @@ impl GameTools {
     }
 }
 
+/// An input schema as `tools/list` serves it: without what an agent doesn't act on — the
+/// `$schema` URI, integer `format`s, `minimum: 0` on unsigned fields — and with the doc
+/// comments' line breaks folded. Every listed schema is read on every agent turn; this cut
+/// about a fifth of them.
+pub(crate) fn compact_schema(schema: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+    fn compact(value: &Value) -> Value {
+        match value {
+            Value::Object(map) => Value::Object(
+                map.iter()
+                    .filter(|(key, value)| {
+                        !(key.as_str() == "$schema"
+                            || key.as_str() == "format"
+                            || (key.as_str() == "minimum" && **value == json!(0)))
+                    })
+                    .map(|(key, value)| {
+                        let value = match (key.as_str(), value) {
+                            ("description", Value::String(text)) => {
+                                Value::String(text.split_whitespace().collect::<Vec<_>>().join(" "))
+                            }
+                            _ => compact(value),
+                        };
+                        (key.clone(), value)
+                    })
+                    .collect(),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(compact).collect()),
+            other => other.clone(),
+        }
+    }
+    match compact(&Value::Object(schema.clone())) {
+        Value::Object(map) => map,
+        _ => unreachable!("an object compacts to an object"),
+    }
+}
+
 /// The `screenshot` tool's parameters — both optional; omit them for a full-frame capture.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct ScreenshotParams {
-    /// Optional filename label; the PNG lands as `<millistamp>-<label>.png` under the
-    /// configured screenshots directory.
+    /// Filename label: the PNG is saved as `<millis>-<label>.png`.
     pub label: Option<String>,
-    /// Optional `[x, y, w, h]` sub-rect to capture, in the same screenshot pixel space game/ui
-    /// dumps (e.g. a button's rect). Shapes the served image only — the file on disk is always
-    /// the full-resolution frame. A crop costs fewer vision tokens and keeps full effective
-    /// resolution on the region of interest. Clamped to frame bounds.
+    /// Serve only this `[x, y, w, h]` region (screenshot pixels, e.g. a ui_tree rect). The
+    /// file on disk is always the full frame.
     pub crop: Option<Vec<f64>>,
-    /// Optional overview downscale: the served image (what you see) fits within this many
-    /// pixels on its long edge (aspect preserved, clamped 64..=4096). Use ~640 for overview
-    /// checks; omit for full-resolution detail reads. The file saved on disk is ALWAYS the
-    /// full-resolution frame either way — `alignment.png_size` reports it, and reports
-    /// should embed that file, not the downscaled view.
+    /// Downscale the served image to fit this many pixels on its long edge (64..=4096).
     pub max_dimension: Option<u32>,
-    /// Optional render-debug views (requires the host to enable the harness's `render_debug`
-    /// feature): a list of mode names to capture. Each mode renders into a separate PNG.
-    /// Valid names: `depth`, `normals`, `motion_vectors`, `wireframe`, `deferred`,
+    /// render_debug builds: `depth`, `normals`, `motion_vectors`, `wireframe`, `deferred`,
     /// `deferred_base_color`, `deferred_emissive`, `deferred_metallic_roughness`,
-    /// `depth_pyramid` — the same views F1 cycles in normal play. All captures show the
-    /// same scene state (taken within a few frames of each other).
+    /// `depth_pyramid` — one image each.
     pub debug_views: Option<Vec<String>>,
-    /// Always return the image, even when it is identical to the last one served (the default
-    /// answers `unchanged: true` without the image — you already have it).
+    /// Return the image even if identical to the last one you were served.
     pub refresh: Option<bool>,
+    /// Number on-screen entities and clickable UI on the image; adds a `marks` table.
+    pub marks: Option<bool>,
 }
 
 /// How many times [`GameTools::capture`] polls, and how long it waits between polls.
@@ -1130,7 +1186,7 @@ impl GameTools {
             .and_then(Value::as_str)
             .ok_or_else(|| ErrorData::internal_error("screenshot start returned no path", None))?
             .to_owned();
-        let mut poll = json!({"path": path});
+        let mut poll = json!({"path": path, "client": self.session});
         if params.get("refresh") == Some(&json!(true)) {
             poll["refresh"] = json!(true);
         }
@@ -1163,9 +1219,12 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::SCREENSHOT)]
     async fn screenshot(
         &self,
-        Parameters(ScreenshotParams { label, crop, max_dimension, debug_views, refresh }): Parameters<ScreenshotParams>,
+        Parameters(ScreenshotParams { label, crop, max_dimension, debug_views, refresh, marks }): Parameters<ScreenshotParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let mut base_params = json!({});
+        if marks == Some(true) {
+            base_params["marks"] = json!(true);
+        }
         if let Some(label) = label {
             base_params["label"] = json!(label);
         }
@@ -1270,8 +1329,19 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::WAIT_UNTIL)]
     async fn wait_until(
         &self,
-        Parameters(WaitUntilParams { source, path, equals, text_contains, interval_ms, timeout_ms }): Parameters<WaitUntilParams>,
+        Parameters(WaitUntilParams {
+            source, entity, component, resource, op, max_frames, path, equals, text_contains,
+            interval_ms, timeout_ms,
+        }): Parameters<WaitUntilParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        if source == "world" {
+            return self
+                .wait_until_world(entity, component, resource, path, op, equals, max_frames, interval_ms, timeout_ms)
+                .await;
+        }
+        if max_frames.is_some() || op.is_some() {
+            return Err(ErrorData::invalid_params("max_frames and op apply to source world", None));
+        }
         let (source_method, condition) =
             plan_wait(&source, path, equals, text_contains.as_deref())?;
         let interval = std::time::Duration::from_millis(interval_ms.unwrap_or(200).clamp(50, 2000));
@@ -1358,7 +1428,7 @@ impl GameTools {
         tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(50))).await;
 
         // 4. The post-click UI dump is the effect read — no extra call needed.
-        let post = self.brp(&self.method("ui"), json!({"refresh": true})).await?;
+        let post = self.brp(&self.method("ui"), json!({"refresh": true, "client": self.session})).await?;
         let response = json!({
             "clicked": true,
             "node": node,
@@ -1465,6 +1535,7 @@ impl GameTools {
         if refresh == Some(true) {
             params["refresh"] = json!(true);
         }
+        params["client"] = json!(self.session);
         let result = self.brp(&self.method("ui"), params).await?;
         Self::text_result(result)
     }
@@ -1598,9 +1669,9 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::INSPECT)]
     async fn inspect(
         &self,
-        Parameters(InspectParams { entity, components, resource }): Parameters<InspectParams>,
+        Parameters(InspectParams { entity, components, resource, path }): Parameters<InspectParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let params = json!({"entity": entity, "components": components, "resource": resource});
+        let params = json!({"entity": entity, "components": components, "resource": resource, "path": path});
         let result = self.brp(&self.method("inspect"), params).await?;
         Self::text_result(result)
     }
@@ -1639,30 +1710,24 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::STEP_FRAMES)]
     async fn step_frames(
         &self,
-        Parameters(StepFramesParams { frames, hold_keys, frame_ms, screenshot, max_dimension }): Parameters<StepFramesParams>,
+        Parameters(StepFramesParams { frames, hold_keys, frame_ms, screenshot, max_dimension, inputs, record, until }): Parameters<StepFramesParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let frames = frames.unwrap_or(1);
-        let params = json!({"action": "step", "frames": frames, "hold_keys": hold_keys, "frame_ms": frame_ms});
+        let params = json!({
+            "action": "step", "frames": frames, "hold_keys": hold_keys, "frame_ms": frame_ms,
+            "inputs": inputs, "record": record, "until": until,
+        });
         self.brp(&self.method("time"), params).await?;
         // Frames run at the app's real frame rate (~60 fps), whatever `frame_ms` the game
-        // clock advances by: budget 50 ms a frame, plus slack for a slow first frame.
-        let budget = std::time::Duration::from_millis(5_000 + 50 * u64::from(frames));
-        let started = std::time::Instant::now();
-        let time = loop {
-            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-            let status = self.brp(&self.method("time"), json!({"action": "status"})).await?;
-            if status.get("stepping").and_then(Value::as_u64) == Some(0) {
-                break status;
-            }
-            if started.elapsed() > budget {
-                return Err(ErrorData::internal_error(
-                    format!("step of {frames} frames still running after {budget:?}: {status}"),
-                    None,
-                ));
-            }
-        };
+        // clock advances by — `finish_step` budgets for that.
+        let (report, time) = self.finish_step(frames).await?;
         let state = self.brp(&self.method("state"), json!({})).await?;
-        let answer = json!({"stepped": frames, "time": time, "state": state});
+        let mut answer = json!({"stepped": report.get("frames_run"), "time": time, "state": state});
+        for key in ["stopped_by", "recorded", "errors"] {
+            if let Some(value) = report.get(key) {
+                answer[key] = value.clone();
+            }
+        }
         if screenshot != Some(true) {
             return Self::text_result(answer);
         }
@@ -1680,7 +1745,10 @@ impl GameTools {
 // `router = self.router`: the per-instance router includes the host's `extra_tools` (dynamic
 // routes added in `GameTools::new`), so `tools/list` and `tools/call` serve them alongside the
 // compile-time built-ins.
-#[rmcp::tool_handler(router = self.router)]
+//
+// `tools/list` and `get_tool` read `listed_router()` (this session's listed groups); calls go
+// through the full `self.router`, so an unlisted tool still answers when called by name.
+#[rmcp::tool_handler(router = self.listed_router())]
 impl rmcp::ServerHandler for GameTools {
     /// Routes the call, then turns a tool's *execution* failure (`internal error`, -32603 —
     /// the app answered with an error, a capture timed out, no node matched) into an
@@ -1703,6 +1771,10 @@ impl rmcp::ServerHandler for GameTools {
 
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
+        info.capabilities = rmcp::model::ServerCapabilities::builder()
+            .enable_tools()
+            .enable_tool_list_changed()
+            .build();
         info.instructions = Some(descriptions::INSTRUCTIONS.into());
         info
     }

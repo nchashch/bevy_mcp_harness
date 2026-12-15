@@ -11,18 +11,19 @@
 //! cargo run --example fps_3d -- --render        # render-less works too (no screenshots)
 //! ```
 //!
-//! What an agent does with it (MCP tools):
+//! What an agent does with it (MCP tools; `enable_tools {"groups":["scene","time"]}` lists
+//! the ones beyond the core set):
 //! - `cameras` — `eye_camera` with its world position and yaw/pitch, and `parent` (the
 //!   player body: move that, not the camera).
-//! - `entities_on_screen` — where each target is on screen. To aim at one, turn by its
-//!   offset from the center: `mouse_input {"input":"motion","dx":..,"dy":..}` (this game:
-//!   0.003 rad per count; 1280×800 at a 45° vertical FOV is ≈ 966 px per radian), then
-//!   `step_frames {"frames":1}` and check the target is at [640, 400].
-//! - `input_sequence` with a Left press + release — shoots; `game_state` counts the hit.
+//! - `aim_at {"name":"blue_orb"}` — turns the view until the orb is centered, learning the
+//!   mouse gain (this game: 0.003 rad per count at ≈ 966 px/rad → 0.345 counts per px).
+//! - `click_entity {"name":"blue_orb"}` — the orb reacts to cursor picking. Its center is
+//!   under the crosshair (a UI node, which takes the hover), so the tool clicks another point
+//!   of it — the check that the entity is really under the pointer is bevy_picking's.
 //! - `time_control {"action":"pause"}` + `step_frames {"frames":30,"hold_keys":["KeyW"]}` —
 //!   exactly 2 m forward (4 m/s × 0.5 s), deterministic.
-//! - `click_node` does not apply (3D objects aren't UI): for the blue orb, `mouse_input
-//!   move_to` its `entities_on_screen` center and click there.
+//! - `aim_at {"name":"target_1"}`, then `input_sequence` with a Left press + release —
+//!   shoots; `game_state` counts the hit.
 #[path = "shared/host.rs"]
 mod host;
 

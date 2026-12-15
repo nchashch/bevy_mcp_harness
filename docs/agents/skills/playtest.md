@@ -122,6 +122,17 @@ Hard rules learned the hard way:
 
 ## 3. The tool API surface
 
+**MCP sessions start with 12 core tools** (`client_info`, `game_state`, `ui_tree`,
+`screenshot`, `click_node`, `keyboard_input`, `type_text`, `mouse_input`, `wait_until`,
+`logs`, `read_guide`, `enable_tools`) plus the host's own. The rest come in groups:
+`enable_tools {"groups":["scene"]}` lists them (the server notifies the client that the
+tool list changed) — `scene` (`cameras`, `entities_on_screen`, `click_entity`, `aim_at`),
+`world` (`find_entities`, `inspect`, `set_value`), `time` (`time_control`,
+`step_frames`), `input` (`gamepad_input`, `input_sequence`), `checks` (`game_assert`,
+`plan_check`), or `all`. `enable_tools {}` describes the groups without adding any. An
+unlisted tool can still be called by name — a client that never refreshes its list loses
+nothing but the schema.
+
 JSON-RPC 2.0 over HTTP POST to the app's BRP port (default `http://127.0.0.1:15702`):
 
 ```sh
@@ -133,20 +144,24 @@ Custom `game/*` methods provided by the harness (the host may register more — 
 
 | Method | Params | Effect |
 |---|---|---|
-| `game/state` | — | The **host-registered** state snapshot (app state, player position/health, whatever the game exposes). Empty object if the host registered no hook — that is a host-app gap, not a harness bug |
+| `game/state` | — | The **host-registered** state snapshot (app state, player position/health, whatever the game exposes). Without a hook, a default one: `{states: {Phase: "Playing"}, resources: {Score: 0}}` — every registered `State<T>` and the game's reflected resources (engine types left out, 24 at most, large values elided). Empty when the game reflects nothing — a host-app gap, not a harness bug |
+| `game/logs` (MCP `logs`) | `{"level":"warn"\|"error"\|"info"\|"debug"\|"trace", "contains":"…", "target":"my_game", "since":<seq>, "limit":50}` all optional | The game's log since this client last asked (warn and up by default): `{entries:[{seq, frame, level, target, message}], next, omitted, missed}`. `frame` is the `FrameCount` when it was logged; `missed` counts entries that fell out of the 2000-entry ring before being read; `since` re-reads from a sequence number. Needs the host to pass `bevy_mcp_harness::log_capture_layer` as `LogPlugin::custom_layer` — the error says so otherwise. Read it whenever something looks wrong: a game that `warn!`s explains itself |
 | `game/client_info` | — | This host's effective launch configuration: `no_render`, ports, `screenshots_dir`, `screenshots_available`, offscreen `target_size`. Call first on a fresh session |
 | `game/cameras` | — | Lists camera entities with their **world** poses, order, and `parent` (a camera attached to a player body: move the parent) — the ids `game/screenshot {"camera": <id>}` accepts |
-| `game/screenshot` | `{"label":"..."}`, `{"crop":[x,y,w,h]}`, `{"camera":<id>}`, `{"max_dimension":640}`, `{"debug_view":"depth"\|"normals"\|"motion_vectors"\|"wireframe"\|...}` optional | Async capture; the file written into the configured screenshots dir is **always the full-resolution, uncropped frame** (persistent, never consumed — the human-browsable record, and the thing to annotate/embed in reports: coordinate tables map onto it 1:1). `crop` and `max_dimension` shape only the **served view** (`png_base64` — what you look at): `crop` saves only that sub-rect — same pixel space as `game/ui` rects — and `max_dimension` downscales the view's long edge (aspect preserved) — ~640 for overview checks costs ~4× fewer vision tokens; `crop` is applied before the resize so a cropped region keeps full effective resolution. `debug_view` renders debug overlays into the capture: `depth` / `normals` / `motion_vectors` / `wireframe` / `deferred*` / `depth_pyramid` — the overlay + its prepass pipelines are applied deferred (a few warm-up frames) so the debug view appears on the FIRST capture; the camera restores after. Requires the `render_debug` cargo feature |
+| `game/screenshot` | `{"label":"..."}`, `{"crop":[x,y,w,h]}`, `{"camera":<id>}`, `{"max_dimension":640}`, `{"debug_view":"depth"\|"normals"\|"motion_vectors"\|"wireframe"\|...}`, `{"marks":true}` optional | Async capture; the file written into the configured screenshots dir is **always the full-resolution, uncropped frame** (persistent, never consumed — the human-browsable record, and the thing to annotate/embed in reports: coordinate tables map onto it 1:1). `crop` and `max_dimension` shape only the **served view** (`png_base64` — what you look at): `crop` saves only that sub-rect — same pixel space as `game/ui` rects — and `max_dimension` downscales the view's long edge (aspect preserved) — ~640 for overview checks costs ~4× fewer vision tokens; `crop` is applied before the resize so a cropped region keeps full effective resolution. `debug_view` renders debug overlays into the capture: `depth` / `normals` / `motion_vectors` / `wireframe` / `deferred*` / `depth_pyramid` — the overlay + its prepass pipelines are applied deferred (a few warm-up frames) so the debug view appears on the FIRST capture; the camera restores after. Requires the `render_debug` cargo feature. `marks: true` numbers the on-screen entities (nearest first) and the clickable UI nodes on the served view — a coloured box per element with its number tagged above it — and the poll answers a `marks` table `[{mark, kind: "entity"\|"ui", entity, name/text, center, rect}]` (60 at most): point at "mark 4" instead of estimating coordinates, then `click_entity`/`click_node` it by `entity`. The file on disk stays unmarked |
 | `game/screenshot/get` | `{"path":"<from game/screenshot>"}`, `{"refresh":true}` optional | `{"ready":true,"png_base64":...,"path":...,"state":{...game/state...},"entities":[...],"alignment":{...}}` for the capture named by `path` (default: the most recent request's capture — pass `path` so a poll can never be answered with the previous capture while the new one encodes; `ready:false` until that file exists). The `state` is sampled at poll time, so every capture arrives with its ground truth attached — never OCR the HUD. `entities` is the per-frame entity-projection table (same as `game/entities_on_screen`, but for the captured frame). `alignment` says how the coordinate tables map onto the file (`png_size` — always the full-res capture, 1:1) and onto the served view (`view.coordinate_scale`, `view.crop`, `view.size`). The same payload is written to a `<capture>.json` sidecar next to the PNG, so the record is self-contained for post-hoc annotation. If the served view (after crop/downscale) is byte-identical to the last image served in full, responds `{"ready":true,"unchanged":true,"path","state","entities","alignment"}` WITHOUT `png_base64` — don't re-request; read the state (`refresh:true` forces the image). A crop or downscale of an unchanged frame is a new view and is served. The MCP `screenshot` tool returns all of this as a JSON text block followed by the image (text only when `unchanged`) |
-| `game/ui` | `{"clickable_only":true}`, `{"text_contains":"Play"}`, `{"refresh":true}` optional | Accessibility-tree-style UI dump: every visible UI node's `rect` `[x,y,w,h]` **in the same pixel space `game/mouse move_to` consumes** — the *visible* part: a row inside a scroll area is cut to it (`clipped: true`), and rows scrolled out of view are absent (scroll with `game/mouse` `wheel` to reveal them). Per row: its text (button labels), `clickable: true` on interactive nodes (classic `Interaction` holders and every `bevy_ui_widgets` widget), widget state — `name` (the entity's `Name`), `role` (`Button`, `CheckBox`, `Slider`, `TextInput`, …), `value` (a text field's contents, a slider's number), `checked`, `focused`, `disabled` —, `interaction` (`Pressed`\|`Hovered`\|`Idle`; driven by the harness on the offscreen target too), `pointer_hovered`, the hovered-entity set, and the mocked pointer's position. Back-to-front render order. Read this to decide *what to click and where* — and crop screenshots to these rects — instead of estimating from pixels. **Unchanged suppression**: a re-read whose filtered node list is identical to the previous one answers `{unchanged: true, node_count, pointer, hovered_entities}` WITHOUT `nodes` — re-reads after inputs are cheap; pass `refresh: true` to force a full dump (e.g. after losing the earlier one to context compaction). Filters: `clickable_only` is the find-the-button read; `text_contains` matches text or value, case-insensitively |
+| `game/ui` | `{"clickable_only":true}`, `{"text_contains":"Play"}`, `{"refresh":true}` optional | Accessibility-tree-style UI dump: every visible UI node's `rect` `[x,y,w,h]` **in the same pixel space `game/mouse move_to` consumes** — the *visible* part: a row inside a scroll area is cut to it (`clipped: true`), and rows scrolled out of view are absent (scroll with `game/mouse` `wheel` to reveal them). Per row: its text (button labels), `clickable: true` on interactive nodes (classic `Interaction` holders and every `bevy_ui_widgets` widget), widget state — `name` (the entity's `Name`), `role` (`Button`, `CheckBox`, `Slider`, `TextInput`, …), `value` (a text field's contents, a slider's number), `checked`, `focused`, `disabled` —, `interaction` (`Pressed`\|`Hovered`\|`Idle`; driven by the harness on the offscreen target too), `pointer_hovered`, the hovered-entity set, and the mocked pointer's position. Back-to-front render order. Read this to decide *what to click and where* — and crop screenshots to these rects — instead of estimating from pixels. **Unchanged suppression and diffs**: a re-read whose filtered node list is identical to the previous one answers `{unchanged: true, node_count, pointer, hovered_entities}` WITHOUT `nodes`; one that changed answers `{diff: {added, removed, changed}, node_count, …}` when that is smaller than the list — `changed` and `added` are whole rows, `removed` entity ids, each added row has `after` (the row it follows; `null` = first). Re-reads after inputs are cheap; pass `refresh: true` to force a full dump (e.g. after losing the earlier one to context compaction). The previous dump is remembered per MCP session (BRP callers: pass `client`) and per filter. Filters: `clickable_only` is the find-the-button read; `text_contains` matches text or value, case-insensitively |
 | `game/gamepad` | see §4a | Device-level gamepad mock (buttons/axes); drives UI navigation |
 | `game/keyboard` | see §4b | Device-level keyboard mock: injected `KeyboardInput` messages → `ButtonInput<KeyCode>`/`ButtonInput<Key>`, `just_pressed` included; a held Shift applies (US layout) |
 | `game/type` (MCP `type_text`) | `{"text":"Bob 7!\n"}` | Types a whole string (≤ 2000 characters) as the key presses that produce it — Shift for capitals and `!@#…`, `\n` Enter, `\t` Tab, `\b` Backspace — all in one frame, each key's `just_pressed` once. Focus the field first (`click_node`); clear it with `\b`s |
-| `game/find` / `game/inspect` / `game/set` (MCP `find_entities` / `inspect` / `set_value`) | see §5 | The reflected world by **short** type names: find entities, read components/resources, write one field |
-| `game/time` (MCP `time_control`, `step_frames`) | see §4d | Pause / resume / speed for game time, and exact frame steps with held keys |
+| `game/find` / `game/inspect` / `game/set` (MCP `find_entities` / `inspect` / `set_value`) | see §5; `inspect` takes `component` + `path` for one value | The reflected world by **short** type names: find entities, read components/resources, write one field |
+| `game/time` (MCP `time_control`, `step_frames`) | see §4d | Pause / resume / speed for game time, and exact frame steps with held keys, scripted inputs, recorded values and a stop condition |
+| `game/entities_on_screen` also | — | answers the camera's `viewport` `[x,y,w,h]` (physical pixels) |
 | `game/mouse` | see §4b | Device-level mouse mock: buttons, `move_to`, relative motion, wheel; drives real UI clicks through `bevy_picking` |
 | `click_node` (MCP only) | `{"text_contains":"Connect"}` or `{"entity":…}` or `{"rect":[…]}` — exactly one | **Compound UI click — one call instead of the dump/move/press/release/re-dump sequence.** Server-side: dump `game/ui` → match a CLICKABLE node (`text_contains` is a case-insensitive substring of the node's aggregated text, its `value`, or its `name` — `"name_field"` finds an empty text field) → `move_to` its center → **check the pointer is over that node** (an overlay or modal on top makes the call fail, naming what covers it — nothing is pressed) → press Left → release Left (spaced `step_delay_ms`, default 50) → return the **post-click full `game/ui` dump**. Fails readably when no clickable node matches (a row scrolled out of view doesn't: scroll first). Follow with a `wait_until` for the transition the click should cause (UI state may settle a frame or two after the returned dump) |
-| `wait_until` (MCP only) | `{"source":"game_state"\|"game_ui", "path":"game_state", "equals":"InGame", "timeout_ms":10000, "interval_ms":200}` or `{"source":"game_ui","text_contains":"Paused"}` | **Server-side polling with a timeout — one call instead of a sleep/re-poll loop.** Polls the chosen payload every `interval_ms` until a condition is met or `timeout_ms` elapses; returns `{met, attempts, elapsed_ms, last}` where `last` is the final payload (for `game_ui` already filtered to matching nodes). Conditions: `path` + `equals` (dot-separated key path into the payload; numbers compare numerically), or `text_contains` for `game_ui`. Always prefer this over sleeping between calls — the connect→play→InGame transition is one `wait_until`, not a blind sleep |
+| `wait_until` (MCP only) | `{"source":"game_state"\|"game_ui", "path":"game_state", "equals":"InGame", "timeout_ms":10000, "interval_ms":200}`, `{"source":"game_ui","text_contains":"Paused"}`, or `{"source":"world", "entity":<id>, "component":"Transform", "path":".translation.x", "op":"gt", "equals":100, "max_frames":120}` (or `"resource":"Score"`) | **Server-side polling with a timeout — one call instead of a sleep/re-poll loop.** Polls the chosen payload every `interval_ms` until a condition is met or `timeout_ms` elapses; returns `{met, attempts, elapsed_ms, last}` where `last` is the final payload (for `game_ui` already filtered to matching nodes). Conditions: `path` + `equals` (dot-separated key path into the payload; numbers compare numerically), or `text_contains` for `game_ui`. Always prefer this over sleeping between calls — the connect→play→InGame transition is one `wait_until`, not a blind sleep. `source: "world"` waits on one reflected value (a reflect `path`, `op` = `eq`/`ne`/`gt`/`gte`/`lt`/`lte`); with `max_frames` it steps the paused game frame by frame and stops on the frame the condition holds — `{met, frames, last}`, exact and independent of wall-clock speed |
+| `click_entity` (MCP, group `scene`) | `{"name":"blue_orb"}` or `{"entity":<id>}`, `"button"`, `"skip_hover_check"` | Click a 2D/3D object: finds it in `entities_on_screen`, moves the pointer to its center (then to points around it), and presses only where **bevy_picking hovers that entity** — a UI node in front (a crosshair, a HUD panel) is named in the error, nothing pressed. Needs the game's picking backend (`MeshPickingPlugin`, sprite picking); `skip_hover_check: true` clicks the center regardless. Returns `{clicked, entity, at, state}` |
+| `aim_at` (MCP, group `scene`) | `{"name":"target_1"}` or `{"entity":<id>}`, `"tolerance_px":4`, `"max_moves":10`, `"counts_per_px":[gx,gy]` | Mouse-look aiming, closed loop: relative motion, 3 frames, re-project, correct. Probes the gain (motion counts per pixel) per axis, then corrects by secant; returns `{centered, error_px, moves, counts_per_px, target}` — pass `counts_per_px` back on the next call to skip the probe. Pause first for exact results (it steps frames while paused) |
 | `game/entities_on_screen` (MCP `entities_on_screen`; `game/cameras` is MCP `cameras`) | `{"camera":<id>}` optional | Projects all visible `Aabb` entities through a camera into screenspace (physical pixels, the screenshot's space). Default camera: the topmost active 3D camera on the capture target — never the harness's own UI camera; the screenshot `entities` table uses the same one. Returns `{entity, name, center: [x,y], bounding_box: [x,y,w,h], depth}` per entity, sorted by depth (nearest first). Lets the agent correlate pixels on a screenshot to entity ids without OCR. Also embedded in `game/screenshot/get` responses |
 | `plan_check` | `{"calls":["game/trigger",{"method":"game/input","params":{...}}]}` | Pre-flight check an intended call sequence: per-call `ok`/`reason` against **declared preconditions** (unknown methods reported with the registered list). Methods without a declared precondition report `ok: true, precondition: "none"` — the harness vouches only for what the host declared. See §10 step 6 |
 | `game_assert` (MCP only) | `{"expectations":[{"source":"game_state","path":"hit_points","op":"eq","value":100},{"source":"game_ui","text_contains":"Paused"}]}` | **Declarative verification — write expectations instead of reading full dumps and reasoning over them.** ops: `eq`/`ne`/`gt`/`gte`/`lt`/`lte` (numeric-lenient) over a `path` into the payload, `exists`, and `text_contains` (game_ui, case-insensitive). Returns `{passed, passed_count, failed_count, failures: [{expectation, actual}], payloads}` — only the mismatches come back with actuals, so verification is one compact call. Pairs with `plan_check` (plan says "this should work"; assert says "it did") and `wait_until` (wait for it, then assert it) |
@@ -484,11 +499,26 @@ at, the enemy has moved. Stop the clock instead:
   pauses again and returns the new `game_state` (and the frame). Same steps,
   same result: a jump can be timed to the frame, and a dodge between two enemies
   worked out step by step, tool-assisted-speedrun style.
+- **Scripted input**: `"inputs": [{"frame":0,"keyboard":{"key":"Space"}},
+  {"frame":4,"keyboard":{"key":"Space","pressed":false}},
+  {"frame":6,"mouse":{"input":"button","button":"Left"}}]` — each entry is one
+  `keyboard`/`mouse`/`gamepad` call (the same params as those tools), applied so the
+  game sees it on exactly that frame. A jump held for 4 frames is one call.
+  Everything is validated before the first frame runs.
+- **Recording**: `"record": [{"entity":<id>,"component":"Transform","path":".translation.y"},
+  {"resource":"Score","path":""}]` (≤ 16) answers `recorded: [{…, values: [v0, v1, …]}]`
+  — the value before the step and after each frame. A jump arc, a cooldown or an
+  acceleration curve in one call, without a screenshot.
+- **Stop condition**: `"until": {"resource":"State<Phase>","value":"GameOver"}` or
+  `{"entity":…,"component":…,"path":…,"op":"gt","value":100}` ends the step on the
+  first frame it holds (`stopped_by: "until"`, `stepped` = frames run) — "how many
+  frames until I land", "does the enemy reach me before the door closes".
+  `stopped_by` is `frames`, `until` or `cancelled` (a pause or resume mid-step).
 - Mouse look and clicks while paused apply on the next stepped frame:
   `mouse_input {"input":"motion","dx":…}` then `step_frames {"frames":1}`.
-  Aim with `entities_on_screen`: turn by the target's offset from the screen
-  center (`atan(offset_px / focal_px) / sensitivity`), step one frame, re-read,
-  repeat until it is centered (examples/fps_3d.rs).
+  To aim at something, `aim_at {"name":"target_1"}` closes the loop for you
+  (enable the `scene` group); `click_entity` clicks a 2D/3D object, checking that
+  picking really hovers it first (examples/fps_3d.rs).
 
 Systems that read real (wall-clock) time aren't paused; `FixedUpdate` follows
 game time and is.
@@ -499,7 +529,8 @@ game time and is.
 `find_entities {"name_contains":"enemy"}` (or `{"with":["Player"]}`, `components:
 true` to list each entity's components) → `inspect {"entity":<id>}` (all reflected
 components, or `"components":["Transform"]`) → `inspect {"resource":"Score"}`, or
-`inspect {}` for the list of resources. `set_value {"entity":<id>,
+`inspect {}` for the list of resources; `inspect {"entity":<id>,"component":"Transform",
+"path":".translation.x"}` (or `{"resource":"Score","path":".0"}`) reads one value. `set_value {"entity":<id>,
 "component":"Transform","path":".translation.x","value":2.5}` writes one field — set
 up a test situation directly instead of playing to it (teleport, refill health,
 skip to level 7). Only reflected types are visible (`#[derive(Reflect)]` +
@@ -647,7 +678,9 @@ from the same tables `game/mouse` clicks in:
 | Curls return nothing *and* app alive | **zsh doesn't word-split unquoted vars** — `H='-H …'; curl $H …` passes one giant arg | Always write literal URLs/headers in curls |
 | Fresh instance logs `mcp server stopped: AddrInUse` — **but BRP still answers** | A stale process from a previous run holds both ports; your port-based ready check passed against the *old* process and your curls are hitting *its* surfaces (your change will look like it "did nothing") | Kill the stale process (`pkill -x`), verify `ss` shows nothing, relaunch, confirm the fresh log's `mcp tool server listening` line |
 | `game/screenshot` errors "no rendering enabled" | Host configured `no_render` — correct behavior | Use `game/ui` + BRP queries, or relaunch rendered |
-| `game/state` returns `{}` | The host registered no `state_snapshot` hook | Ask for the hook, or fall back to BRP `world.query` on the game's own components |
+| `game/state` returns `{}` | The host registered no `state_snapshot` hook, and reflects no states or resources | Ask for the hook, or use `find_entities`/`inspect` on the game's own components |
+| `logs` errors "log capture is off" | The host's `LogPlugin` has no `custom_layer: bevy_mcp_harness::log_capture_layer` | Ask for it; meanwhile read the process's stderr |
+| A tool you expected isn't listed | It is in a group not yet enabled | `enable_tools {"groups":[…]}` (or call it by name anyway) |
 | Test results look impossible / old behavior | Stale binary from a failed build | Rebuild, `grep -cE "^error"` must be 0 |
 | Mouse clicks hit UI but never meshes/sprites on a headless host: `Pointer<…>` events never reach world entities, `RayMap` is empty; or a clicked text field never shows `focused` | bevy_picking 0.20's ray casting and bevy's click-to-focus require a primary `Window` entity even for image targets (§4b) | The harness spawns one for `OffscreenMode::Owned` hosts that have none; a `HostManaged`/custom host composes `primary_window: Some(Window::default())` (no winit: no OS window is created) |
 | The first screenshot of a 3D scene shows only the UI over a flat background | Shaders were still compiling — the harness now waits for them (the poll may say `ready:false` for a moment) | Poll again; if it persists, the camera isn't rendering to the capture target (`cameras`) |
@@ -770,9 +803,11 @@ reports go in the agent-facing area only. **[p19]** enforces this as
    queries when you need the raw view. Screenshots only on explicit request or
    for inherently visual checks (§6) — `max_dimension: 640` for overview
    reads; report any data-surface gap you hit (§9).
-8. Capture logs; teardown when done (or leave the process for the user, saying
+8. Something looks wrong — a click did nothing, a state never came? Read
+   `logs` before guessing: the game's own warnings and errors since your last read.
+9. Capture logs; teardown when done (or leave the process for the user, saying
    which processes are yours).
-9. Write the playtest report and its index entry (§9).
+10. Write the playtest report and its index entry (§9).
 
 ## 11. Host-app integration checklist
 
@@ -789,7 +824,13 @@ For a game/app that wants to be drivable by this playbook:
   needs one even offscreen (§4b).
 - Register a `state_snapshot` hook so `game/state` carries your game's real
   state (position, health, app states) — this is what makes the data-first
-  workflow (§6) possible at all.
+  workflow (§6) possible at all. Without one, `register_type_state::<S>()` and
+  reflected resources give a usable default.
+- Pass `bevy_mcp_harness::log_capture_layer` as `LogPlugin::custom_layer` so `logs`
+  works, and `warn!` when something goes wrong in a way a tester should know.
+- Save states are the game's to implement: expose your own save/load as
+  `game/save` + `game/load` methods and `extra_tools`, and an agent can retry from a
+  set-up situation.
 - Add custom BRP methods for game-specific actions/queries (menu flows, spawns,
   combat) — `game/state` + `game/ui` + `world.*` cover inspection; actions need
   your own methods. See `AGENTS.md` "Extension points".

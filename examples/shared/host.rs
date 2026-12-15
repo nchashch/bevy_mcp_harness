@@ -12,6 +12,12 @@ use bevy::time::TimePlugin;
 use bevy::window::ExitCondition;
 use bevy_mcp_harness::{BevyMcpHarnessPlugin, DEFAULT_OFFSCREEN_SIZE, McpHarnessConfig};
 
+/// Bevy's log plugin with the harness's capture layer: the agent's `logs` tool reads what the
+/// game logs.
+fn log_plugin() -> bevy::log::LogPlugin {
+    bevy::log::LogPlugin { custom_layer: bevy_mcp_harness::log_capture_layer, ..default() }
+}
+
 /// The app with the harness added; `customize` sets the game's hooks (`state_snapshot`, …).
 pub fn host_app(customize: impl FnOnce(&mut McpHarnessConfig)) -> App {
     let render = std::env::args().any(|arg| arg == "--render");
@@ -25,6 +31,7 @@ pub fn host_app(customize: impl FnOnce(&mut McpHarnessConfig)) -> App {
                 .build()
                 .disable::<bevy::winit::WinitPlugin>()
                 .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
+                .set(log_plugin())
                 .set(bevy::window::WindowPlugin {
                     primary_window: Some(Window::default()),
                     exit_condition: ExitCondition::DontExit,
@@ -38,7 +45,7 @@ pub fn host_app(customize: impl FnOnce(&mut McpHarnessConfig)) -> App {
             FrameCountPlugin,
             TimePlugin,
             bevy::transform::TransformPlugin,
-            bevy::log::LogPlugin::default(),
+            log_plugin(),
             bevy::window::WindowPlugin {
                 primary_window: None,
                 exit_condition: ExitCondition::DontExit,

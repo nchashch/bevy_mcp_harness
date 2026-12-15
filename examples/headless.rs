@@ -44,6 +44,8 @@ fn main() {
                 // The render app runs one frame behind the main app; with no winit driving
                 // frames, that pipeline deadlocks/segfaults (the prototype hit this too).
                 .disable::<bevy::render::pipelined_rendering::PipelinedRenderingPlugin>()
+                // The harness's log capture: the `logs` tool reads what the app logs.
+                .set(log_plugin())
                 .set(bevy::window::WindowPlugin {
                     // A primary `Window` entity with no OS window behind it (no winit:
                     // it never gets a `RawHandleWrapper`, so the renderer never extracts
@@ -65,7 +67,7 @@ fn main() {
             // `GlobalTransform` propagation: without it every scene entity (camera included)
             // sits at the origin, and `entities_on_screen` projects garbage.
             bevy::transform::TransformPlugin,
-            bevy::log::LogPlugin::default(),
+            log_plugin(),
             bevy::window::WindowPlugin {
                 primary_window: None,
                 exit_condition: ExitCondition::DontExit,
@@ -372,4 +374,10 @@ fn exit_after_warmup(frame: Res<FrameCount>, mut exit: MessageWriter<AppExit>) {
         info!("smoke run complete, exiting");
         exit.write(AppExit::Success);
     }
+}
+
+/// Bevy's log plugin with the harness's capture layer (`LogPlugin` installs the global
+/// subscriber, so the layer has to be handed to it): the `logs` tool reads what the app logs.
+fn log_plugin() -> bevy::log::LogPlugin {
+    bevy::log::LogPlugin { custom_layer: bevy_mcp_harness::log_capture_layer, ..default() }
 }

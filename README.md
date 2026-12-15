@@ -65,6 +65,19 @@ fn main() {
 }
 ```
 
+To let the agent read what your game logs (warnings, errors), hand the harness's log layer to
+Bevy's `LogPlugin`. It installs the global logger, so it can't be added afterwards:
+
+```rust
+App::new().add_plugins((
+    DefaultPlugins.set(bevy::log::LogPlugin {
+        custom_layer: bevy_mcp_harness::log_capture_layer,
+        ..default()
+    }),
+    BevyMcpHarnessPlugin::default(),
+));
+```
+
 Run the game, then connect your agent to the MCP server it starts at
 `http://127.0.0.1:15710/mcp`. With Claude Code:
 
@@ -85,20 +98,31 @@ cargo run --example menu_ui -- --render
 
 | | Tools | What they do |
 |---|---|---|
-| **See** | `ui_tree` | Every UI element on screen: its text, its exact visible rectangle, whether it's clickable, and widget state. Widget state means a text field's contents, a slider's value, whether a checkbox is checked, and what has focus. Rows scrolled out of view are left out. |
-| | `screenshot` | A capture of the frame, optionally cropped or downscaled to save tokens. Every capture comes with the game state and the positions of objects on screen. |
+| **See** | `ui_tree` | Every UI element on screen: its text, its exact visible rectangle, whether it's clickable, and widget state. Widget state means a text field's contents, a slider's value, whether a checkbox is checked, and what has focus. Rows scrolled out of view are left out. Reading again after a change returns only what changed. |
+| | `screenshot` | A capture of the frame, optionally cropped or downscaled to save tokens. Every capture comes with the game state and the positions of objects on screen. With `marks`, every object and clickable element is numbered on the image, with a table of where each number is. |
+| | `game_state` | Your game's own summary of its state, if you register one. Otherwise, every `State<T>` and your game's reflected resources (score, wave, settings). |
+| | `logs` | What the game logged since the agent last asked: warnings and errors by default. |
 | | `entities_on_screen`, `cameras` | Where each named 3D or 2D object is on screen, and where the cameras are. |
-| | `game_state` | Your game's own summary of its state, if you register one. |
 | **Act** | `click_node` | Click a UI element by its text, name or id. Before pressing, it checks that nothing covers the element. |
+| | `click_entity` | Click a 3D or 2D object by name or id, after checking with Bevy's picking that the pointer is really over it. |
+| | `aim_at` | Turn a mouse-look camera onto an object, correcting until it is centered. |
 | | `type_text` | Type a string, including capitals, punctuation, Enter and Backspace. |
 | | `keyboard_input`, `mouse_input`, `gamepad_input` | Real input events: keys, mouse buttons and movement, the scroll wheel, a virtual gamepad. The game can't tell them apart from a person's input. |
 | | `input_sequence` | A timed series of inputs in one call (a combo, a held key). |
-| **Check** | `wait_until`, `game_assert` | Wait for a condition, then check expectations against the game state or the UI, server-side, in one call. |
+| **Check** | `wait_until`, `game_assert` | Wait for a condition, then check expectations against the game state, the UI or any reflected value, server-side, in one call. A wait can count frames instead of milliseconds. |
 | | `plan_check` | Check ahead of time that a planned series of calls would be allowed. |
 | **Control time** | `time_control` | Pause, resume, or slow the game down. Menus, input and rendering keep working while the game is paused. |
-| | `step_frames` | Run exactly N frames with chosen keys held, then pause again, like a tool-assisted speedrun. Returns the new state and, optionally, a screenshot. |
-| **The world** | `find_entities`, `inspect`, `set_value` | Find entities by name or component, read any component or resource, change a field. Covers any type that derives `Reflect`. |
-| **Help** | `client_info`, `read_guide` | What this game instance supports, and the agent guides compiled into the plugin. |
+| | `step_frames` | Run exactly N frames, then pause again, like a tool-assisted speedrun. Inputs can be scripted for exact frames, values recorded on every frame, and the step can stop on the frame a condition comes true. Returns the new state and, optionally, a screenshot. |
+| **The world** | `find_entities`, `inspect`, `set_value` | Find entities by name or component, read any component or resource (or one field of it), change a field. Covers any type that derives `Reflect`. |
+| **Help** | `client_info`, `read_guide`, `enable_tools` | What this game instance supports, the agent guides compiled into the plugin, and more tools. |
+
+Every tool description the agent is shown costs it context on every turn, so a session starts
+with the core tools: `client_info`, `game_state`, `ui_tree`, `screenshot`, `click_node`,
+`keyboard_input`, `type_text`, `mouse_input`, `wait_until`, `logs`, `read_guide` and
+`enable_tools`. The agent lists the rest by group when it needs them: `scene` (cameras,
+entities on screen, clicking and aiming at them), `world`, `time`, `input` and `checks`.
+`McpHarnessConfig::tool_profile` changes what a session starts with, for example
+`ToolProfile::All` for an MCP client that doesn't refresh its tool list when told to.
 
 Your game can add its own tools next to these. See
 [Adding your own tools](#adding-your-own-tools).
@@ -111,9 +135,9 @@ walkthroughs in CI, so they stay true.
 
 | Example | The game | What it shows |
 |---|---|---|
-| `menu_ui` | Main menu → settings (text field, slider, checkbox, a scrolling list of 30 levels) → HUD → pause menu | Reading widget state, clicking classic and widget buttons, scrolling, typing, checking results |
-| `arena_2d` | Top-down 2D: collect coins and dodge patrolling enemies | Pausing, exact frame stepping with held keys, and reading a game that exposes nothing on purpose: it only derives `Reflect` |
-| `fps_3d` | First-person room: shoot targets, open a door, reach the exit | Cameras, aiming with mouse movement, clicking 3D objects, stepping a walk |
+| `menu_ui` | Main menu → settings (text field, slider, checkbox, a scrolling list of 30 levels) → HUD → pause menu | Reading widget state, clicking classic and widget buttons, scrolling, typing, UI diffs, checking results |
+| `arena_2d` | Top-down 2D: collect coins and dodge patrolling enemies | Pausing, frame stepping with scripted input, recording values per frame, stopping on a condition, the game's log, and reading a game that exposes nothing on purpose: it only derives `Reflect` |
+| `fps_3d` | First-person room: shoot targets, open a door, reach the exit | Cameras, `aim_at`, clicking 3D objects with `click_entity`, stepping a walk |
 
 ```sh
 cargo run --example menu_ui -- --render    # renders offscreen, so screenshots work
@@ -155,6 +179,11 @@ The harness works with any Bevy game. A few habits make agents noticeably better
 - **Register a state snapshot.** `McpHarnessConfig::state_snapshot` is a function that
   returns a JSON summary of the game: current screen, score, health, player position. This is
   what `game_state` serves. With it, the agent checks results against facts, not pixels.
+  Without one, `game_state` shows your `States` (derive `Reflect` and call
+  `app.register_type_state::<S>()`) and your reflected resources.
+- **Pass the log layer to `LogPlugin`** (see [Quickstart](#quickstart)), and log what goes
+  wrong. When something looks off, an agent reads `logs`, and a `warn!` that names the
+  problem saves it a lot of guessing.
 - **Derive `Reflect` on the types an agent should see** (`#[derive(Reflect)]`,
   `#[reflect(Component)]` or `#[reflect(Resource)]`, then `app.register_type::<T>()`).
   `inspect` and `set_value` can't reach types that skip this.
@@ -207,7 +236,17 @@ let config = McpHarnessConfig {
 (`register_game_method_with_precondition`), which `plan_check` reports to the agent before it
 tries the call.
 
+### Saving and loading
+
+A save state lets an agent set up a situation once and retry from it. The harness can't save
+your game for you, since only your game knows what its state is. It can expose your own save
+and load, though: register `game/save` and `game/load` methods that call your game's
+serialization, and add `save_state` / `load_state` tools for them as above. The agent can then
+save before a risky step, try it, and load to try again.
+
 Other options on `McpHarnessConfig`:
+- `tool_profile`: which built-in tools a session lists at first (see
+  [What an agent can do](#what-an-agent-can-do)).
 - `client_info_host`: extra mode flags shown by `client_info`.
 - `method_prefix`: replaces `game/` with something else, for example `server/` on a dedicated
   server.

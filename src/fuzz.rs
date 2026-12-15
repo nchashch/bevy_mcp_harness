@@ -279,6 +279,7 @@ impl BrpHarness {
             path: self.screenshots_dir.join(SEED_CAPTURE),
             crop,
             max_dimension,
+            ..Default::default()
         });
         Ok(())
     }
@@ -300,6 +301,10 @@ impl BrpHarness {
     /// can't leak held keys or unchanged-suppression into the next (libFuzzer reproduces a
     /// finding in a fresh process).
     pub fn reset(&mut self) {
+        // A running step first: its script would press keys again after the releases below.
+        if let Err(err) = self.call(&format!("{PREFIX}/time"), Some(json!({"action": "resume"}))) {
+            panic!("time resume failed: {}", err.message);
+        }
         // Each device's own reset form (keyboard: a flag; mouse and gamepad: an input kind).
         for (device, params) in [
             ("keyboard", json!({"reset": true})),
@@ -313,6 +318,7 @@ impl BrpHarness {
         let world = self.app.world_mut();
         world.insert_resource(crate::brp::LastServedCapture::default());
         world.insert_resource(crate::brp::LastUiDump::default());
+        world.insert_resource(crate::brp::LogCursors::default());
         world.remove_resource::<crate::brp::LastCaptureParams>();
         self.app.update();
         self.app.update();
@@ -510,7 +516,10 @@ pub fn pure_target(data: &[u8]) {
         return;
     };
     let mut u = Unstructured::new(rest);
-    let _ = match selector % 10 {
+    let _ = match selector % 13 {
+        12 => check_targets_and_schemas(&mut u),
+        11 => check_marks_and_comparisons(&mut u),
+        10 => check_ui_diff(&mut u),
         9 => check_typing_and_clipping(&mut u),
         0 => check_plan_sequence(&mut u),
         1 => check_plan_wait(&mut u),
@@ -674,6 +683,95 @@ fn check_typing_and_clipping(u: &mut Unstructured) -> ArbResult<()> {
         if let Some(frame) = frame {
             assert!(visible.min.x >= 0.0 && visible.max.x <= frame.x as f32 + 1e-3, "{visible:?} off {frame}");
         }
+    }
+    Ok(())
+}
+
+/// `game/ui`'s diff: when it answers, applying it to the previous rows gives the next rows.
+fn check_ui_diff(u: &mut Unstructured) -> ArbResult<()> {
+    let rows = |u: &mut Unstructured| -> ArbResult<Vec<Value>> {
+        let len = u.int_in_range(0..=8)?;
+        (0..len)
+            .map(|_| {
+                let mut row = arbitrary_object(u, 1)?;
+                if u.ratio(7, 8)? {
+                    row.insert("entity".into(), json!(u.int_in_range(0..=10u64)?));
+                }
+                Ok(Value::Object(row))
+            })
+            .collect()
+    };
+    let previous = rows(u)?;
+    let next = rows(u)?;
+    if let Some(diff) = ui_diff(&previous, &next) {
+        assert_eq!(apply_ui_diff(&previous, &diff), next, "diff {diff} of {previous:?} → {next:?}");
+    }
+    assert!(ui_diff(&next, &next).is_none_or(|diff| apply_ui_diff(&next, &diff) == next));
+    Ok(())
+}
+
+/// Set-of-marks drawing never panics and stays inside the image; the comparison ops agree
+/// with their definitions; the aim gain is finite and non-zero when it answers.
+fn check_marks_and_comparisons(u: &mut Unstructured) -> ArbResult<()> {
+    let (w, h) = (u.int_in_range(0..=64u32)?, u.int_in_range(0..=64u32)?);
+    let mut image = image::RgbImage::new(w, h);
+    let count = u.int_in_range(0..=12)?;
+    let mut marks = Vec::with_capacity(count);
+    for _ in 0..count {
+        marks.push(u.arbitrary::<[f32; 4]>()?);
+    }
+    let (origin, scale): ([f32; 2], f32) = (u.arbitrary()?, u.arbitrary()?);
+    draw_marks(&mut image, &marks, origin, scale);
+    assert_eq!(image.dimensions(), (w, h));
+
+    let (a, b) = (arbitrary_value(u, 1)?, arbitrary_value(u, 1)?);
+    let op = *u.choose(&["eq", "ne", "gt", "gte", "lt", "lte", "nope"])?;
+    match compare_op(op, &a, &b) {
+        Ok(holds) => match op {
+            "eq" => assert_eq!(holds, values_equal(&a, &b)),
+            "ne" => assert_eq!(holds, !values_equal(&a, &b)),
+            _ => {
+                let (x, y) = (a.as_f64().expect("numeric"), b.as_f64().expect("numeric"));
+                let expected = match op { "gt" => x > y, "gte" => x >= y, "lt" => x < y, _ => x <= y };
+                assert_eq!(holds, expected, "{x} {op} {y}");
+            }
+        },
+        Err(_) => assert!(op == "nope" || a.as_f64().is_none() || b.as_f64().is_none()),
+    }
+    let [counts, before, after]: [f64; 3] = u.arbitrary()?;
+    if let Some(gain) = secant_gain(counts, before, after) {
+        assert!(gain.is_finite() && gain != 0.0 && (before - after).abs() >= 0.5);
+    }
+    Ok(())
+}
+
+/// click_entity's points lie in the viewport; a compacted schema is a fixed point; the world
+/// wait planner accepts exactly entity+component or resource.
+fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
+    let number = |u: &mut Unstructured| -> ArbResult<Value> {
+        Ok(if u.ratio(1, 8)? { arbitrary_value(u, 0)? } else { json!(u.int_in_range(-2000..=3000i32)?) })
+    };
+    let target = json!({
+        "center": [number(u)?, number(u)?],
+        "bounding_box": [number(u)?, number(u)?, number(u)?, number(u)?],
+    });
+    let viewport = json!([number(u)?, number(u)?, number(u)?, number(u)?]);
+    for [x, y] in click_points(&target, &viewport) {
+        let view: Vec<f64> = viewport.as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+        assert!(x >= view[0] && x < view[0] + view[2] && y >= view[1] && y < view[1] + view[3]);
+    }
+    let schema = arbitrary_object(u, 3)?;
+    let once = compact_schema(&schema);
+    assert_eq!(compact_schema(&once), once, "compacting is idempotent");
+    assert!(!once.contains_key("$schema") && !once.contains_key("format"));
+    let entity: Option<u64> = u.arbitrary()?;
+    let component: Option<String> = u.arbitrary()?;
+    let resource: Option<String> = u.arbitrary()?;
+    let equals = if u.arbitrary()? { Some(arbitrary_value(u, 1)?) } else { None };
+    let op: Option<String> = if u.arbitrary()? { Some((*u.choose(&["eq", "gt", "zz"])?).to_owned()) } else { None };
+    let shape_ok = matches!((entity, &component, &resource), (Some(_), Some(_), None) | (None, None, Some(_)));
+    if let Ok(target) = plan_world_wait(entity, component, resource, u.arbitrary()?, op, equals) {
+        assert!(shape_ok && target.is_object(), "{target}");
     }
     Ok(())
 }
@@ -867,6 +965,72 @@ pub fn parse_crop(value: &Value) -> Option<[u32; 4]> {
 /// An entity id param as the handlers parse it (`brp::EntityParam`).
 pub fn parse_entity_param(value: &Value) -> Result<Entity, BrpError> {
     crate::brp::parse_params::<crate::brp::EntityParam>(Some(value.clone())).map(|param| param.0)
+}
+
+/// `game/ui`'s row diff (see `brp::ui_diff`).
+pub fn ui_diff(previous: &[Value], next: &[Value]) -> Option<Value> {
+    crate::brp::ui_diff(previous, next)
+}
+
+/// Applies a [`ui_diff`] the way its doc says an agent does: drop `removed`, replace
+/// `changed` by entity, then insert each `added` row after its `after` (`null` = first).
+pub fn apply_ui_diff(previous: &[Value], diff: &Value) -> Vec<Value> {
+    let list = |key: &str| -> Vec<Value> { diff[key].as_array().cloned().unwrap_or_default() };
+    let (removed, changed) = (list("removed"), list("changed"));
+    let mut rows: Vec<Value> = previous
+        .iter()
+        .filter(|row| !removed.contains(&row["entity"]))
+        .map(|row| changed.iter().find(|c| c["entity"] == row["entity"]).cloned().unwrap_or_else(|| row.clone()))
+        .collect();
+    for mut row in list("added") {
+        let after = row.as_object_mut().and_then(|object| object.remove("after")).unwrap_or_default();
+        let at = match after {
+            Value::Null => 0,
+            id => rows.iter().position(|r| r["entity"] == id).map_or(rows.len(), |index| index + 1),
+        };
+        rows.insert(at, row);
+    }
+    rows
+}
+
+/// Set-of-marks drawing on an RGB image (`rect`s in capture pixels; see `brp::draw_marks`).
+pub fn draw_marks(image: &mut image::RgbImage, rects: &[[f32; 4]], origin: [f32; 2], scale: f32) {
+    let marks: Vec<crate::brp::Mark> = rects
+        .iter()
+        .enumerate()
+        .map(|(index, rect)| crate::brp::Mark { number: index as u32 + 1, rect: *rect })
+        .collect();
+    crate::brp::draw_marks(image, &marks, origin, scale);
+}
+
+pub fn compare_op(op: &str, actual: &Value, expected: &Value) -> Result<bool, String> {
+    crate::compare::compare_op(op, actual, expected)
+}
+
+pub fn secant_gain(counts: f64, before: f64, after: f64) -> Option<f64> {
+    crate::mcp::secant_gain(counts, before, after)
+}
+
+pub fn click_points(target: &Value, viewport: &Value) -> Vec<[f64; 2]> {
+    crate::mcp::click_points(target, viewport)
+}
+
+pub fn compact_schema(schema: &Map<String, Value>) -> Map<String, Value> {
+    crate::mcp::compact_schema(schema)
+}
+
+/// `wait_until`'s world condition: the inspect params it reads (`Err` = invalid params).
+pub fn plan_world_wait(
+    entity: Option<u64>,
+    component: Option<String>,
+    resource: Option<String>,
+    path: Option<String>,
+    op: Option<String>,
+    equals: Option<Value>,
+) -> Result<Value, String> {
+    crate::mcp::plan_world_wait(entity, component, resource, path, op, equals)
+        .map(|(target, _, _)| target)
+        .map_err(|e| e.message.into_owned())
 }
 
 pub fn png_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {

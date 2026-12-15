@@ -15,21 +15,70 @@
 //! step is deterministic: the same N frames of the same length, whether the machine renders
 //! at 300 fps or 20. `Time<Real>` follows the manual durations during the step and jumps back
 //! to the wall clock after it.
+//!
+//! A step can also carry a frame-indexed **input script** (what a TAS input file is: "W down on
+//! frame 0, Space on frame 12"), **record** values every frame (a trajectory instead of a
+//! screenshot per frame), and stop early **until** a condition holds. Frame `k` of a step is the
+//! `k`-th frame that runs after the request: script entries for frame `k` are injected so that
+//! frame's `PreUpdate` reads them (entries for frame 0 with the request, later ones in `Last` of
+//! frame `k - 1`), and recording / the condition read the world in `Last` of frame `k`, after
+//! the game's `Update`.
 
 use super::*;
 use bevy::time::{TimeUpdateStrategy, Virtual};
 
 /// The most frames one step advances (a minute at 60 fps).
 pub(crate) const MAX_STEP_FRAMES: u32 = 3600;
+/// The most entries one step's input script holds.
+pub(crate) const MAX_SCRIPT_ENTRIES: usize = 2000;
+/// The most values one step records.
+pub(crate) const MAX_RECORDED: usize = 16;
 
-/// An in-progress `step` (see [`time_method`]).
+/// An in-progress `step` (see [`time_method`]), and the report of the last finished one.
 #[derive(Resource, Default)]
 pub(crate) struct FrameStep {
     remaining: u32,
+    /// The step's length in frames.
+    total: u32,
     /// Keys pressed for the step, released when it ends.
     release: Vec<KeyCode>,
     /// The `TimeUpdateStrategy` before the step, restored after it.
     previous: Option<TimeUpdateStrategy>,
+    /// Input script entries still to inject, in frame order.
+    script: std::collections::VecDeque<ScriptedCall>,
+    /// Watched values and their readings so far (the first before frame 0).
+    record: Vec<(ResolvedValue, Vec<serde_json::Value>)>,
+    /// Stop early once this holds.
+    until: Option<StepCondition>,
+    /// Problems during the step: a scripted input the game refused, a recorded value that
+    /// disappeared.
+    errors: Vec<String>,
+    /// What the last finished step did (see `report`).
+    report: Option<serde_json::Value>,
+}
+
+/// One scripted input: a device call injected for frame `frame` of the step.
+#[derive(Clone)]
+pub(crate) struct ScriptedCall {
+    frame: u32,
+    device: &'static str,
+    params: serde_json::Value,
+}
+
+/// A step's stop condition.
+struct StepCondition {
+    value: ResolvedValue,
+    op: String,
+    expected: serde_json::Value,
+}
+
+/// `until` params: a value (as [`ValueRef`]), an op, and the value to compare with.
+#[derive(serde::Deserialize)]
+pub(crate) struct UntilParams {
+    #[serde(flatten)]
+    target: ValueRef,
+    op: Option<String>,
+    value: serde_json::Value,
 }
 
 /// `game/time` params (see [`time_method`]).
@@ -40,6 +89,9 @@ pub(crate) struct TimeParams {
     frames: Option<u32>,
     frame_ms: Option<f64>,
     hold_keys: Option<Vec<String>>,
+    inputs: Option<Vec<serde_json::Value>>,
+    record: Option<Vec<ValueRef>>,
+    until: Option<UntilParams>,
 }
 
 /// `game/time` — `{"action": …}`:
@@ -51,7 +103,18 @@ pub(crate) struct TimeParams {
 ///   advance, default 1000/60, 1..=1000) and `"hold_keys": ["KeyW", …]` (pressed for the step,
 ///   released when it ends — the press lands on the first stepped frame, so `just_pressed`
 ///   fires there). Returns at once; poll `status` until `stepping` is 0 (the MCP
-///   `step_frames` tool does). Ends paused.
+///   `step_frames` tool does). Ends paused. Optional:
+///   - `"inputs": [{"frame": 12, "keyboard": {"key": "Space"}}, {"frame": 15, "mouse":
+///     {"input": "motion", "dx": 40}}, …]` — a frame-indexed script; each entry is one
+///     `keyboard` / `mouse` / `gamepad` call with that method's params, injected so that frame
+///     reads it. Keys pressed by the script stay pressed until the script releases them.
+///   - `"record": [{"entity": id, "component": "Transform", "path": ".translation.x"}, {"resource":
+///     "Score"}]` — read each value before the first frame and after every frame.
+///   - `"until": {"entity": id, "component": "Transform", "path": ".translation.y", "op": "lt",
+///     "value": 0}` — stop after the first frame on which it holds (`op`: eq | ne | gt | gte |
+///     lt | lte, default eq).
+/// - `report`: what the last finished step did: `{frames_run, stopped_by: "frames" | "until" |
+///   "cancelled", recorded: [{entity|resource, component, path, values}], errors}`.
 ///
 /// Every answer carries the status.
 pub(crate) fn time_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
@@ -62,11 +125,11 @@ pub(crate) fn time_method(params: In<Option<serde_json::Value>>, world: &mut Wor
     match params.action.as_deref().unwrap_or("status") {
         "status" => {}
         "pause" => {
-            end_step(world);
+            end_step(world, "cancelled");
             world.resource_mut::<Time<Virtual>>().pause();
         }
         "resume" => {
-            end_step(world);
+            end_step(world, "cancelled");
             world.resource_mut::<Time<Virtual>>().unpause();
         }
         "speed" => {
@@ -77,17 +140,21 @@ pub(crate) fn time_method(params: In<Option<serde_json::Value>>, world: &mut Wor
             }
             world.resource_mut::<Time<Virtual>>().set_relative_speed_f64(speed);
         }
-        "step" => start_step(world, &params)?,
+        "step" => start_step(world, params)?,
+        "report" => {
+            let report = world.get_resource::<FrameStep>().and_then(|step| step.report.clone());
+            return Ok(json!({"report": report, "status": time_status(world)}));
+        }
         other => {
             return Err(invalid_params(format!(
-                "action: unknown {other:?} (status | pause | resume | speed | step)"
+                "action: unknown {other:?} (status | pause | resume | speed | step | report)"
             )));
         }
     }
     Ok(time_status(world))
 }
 
-fn start_step(world: &mut World, params: &TimeParams) -> Result<(), BrpError> {
+fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
     use bevy::input::keyboard::KeyboardInput;
     if world.get_resource::<FrameStep>().is_some_and(|step| step.remaining > 0) {
         return Err(invalid_params("a step is already running; poll status until stepping is 0"));
@@ -113,10 +180,41 @@ fn start_step(world: &mut World, params: &TimeParams) -> Result<(), BrpError> {
     if !keys.is_empty() {
         require_messages::<KeyboardInput>(world, "InputPlugin")?;
     }
+    let mut script = parse_script(params.inputs.unwrap_or_default(), frames)?;
+    let record = params.record.unwrap_or_default();
+    if record.len() > MAX_RECORDED {
+        return Err(invalid_params(format!("record: at most {MAX_RECORDED} values")));
+    }
+    let record = record
+        .iter()
+        .map(|value| {
+            let resolved = value.resolve(world)?;
+            let first = resolved.read(world).map_err(invalid_params)?;
+            Ok((resolved, vec![first]))
+        })
+        .collect::<Result<Vec<_>, BrpError>>()?;
+    let until = params
+        .until
+        .map(|until| {
+            let op = until.op.unwrap_or_else(|| "eq".to_owned());
+            let value = until.target.resolve(world)?;
+            // Checks the op and the operand types now, on the current value.
+            let current = value.read(world).map_err(invalid_params)?;
+            crate::compare::compare_op(&op, &current, &until.value).map_err(invalid_params)?;
+            Ok::<_, BrpError>(StepCondition { value, op, expected: until.value })
+        })
+        .transpose()?;
     let window = input_window(world);
     let shift = shift_held(world) || keys.iter().any(|(key, _)| matches!(key, KeyCode::ShiftLeft | KeyCode::ShiftRight));
     for (key, name) in &keys {
         world.write_message(keyboard_message(*key, name, true, shift, window));
+    }
+    let mut errors = Vec::new();
+    while script.front().is_some_and(|call| call.frame == 0) {
+        let call = script.pop_front().expect("checked");
+        if let Err(err) = run_device_call(world, call.device, call.params) {
+            errors.push(format!("frame 0 {}: {}", call.device, err.message));
+        }
     }
     // `TimeUpdateStrategy` isn't `Clone`: take it out, put it back in `end_step`.
     let previous = world.remove_resource::<TimeUpdateStrategy>();
@@ -126,21 +224,90 @@ fn start_step(world: &mut World, params: &TimeParams) -> Result<(), BrpError> {
     world.resource_mut::<Time<Virtual>>().unpause();
     world.insert_resource(FrameStep {
         remaining: frames,
+        total: frames,
         release: keys.into_iter().map(|(key, _)| key).collect(),
         previous,
+        script,
+        record,
+        until,
+        errors,
+        report: None,
     });
     Ok(())
 }
 
-/// Finishes a step: pauses the clock, restores the time strategy, releases the held keys. A
-/// no-op when no step is running.
-fn end_step(world: &mut World) {
+/// Parses and validates a step's input script: `{"frame": n, "<device>": {params}}` entries,
+/// `n < frames`, one device each, every call checked like the method would. Sorted by frame
+/// (stable: entries for one frame keep their order).
+fn parse_script(entries: Vec<serde_json::Value>, frames: u32) -> Result<std::collections::VecDeque<ScriptedCall>, BrpError> {
+    if entries.len() > MAX_SCRIPT_ENTRIES {
+        return Err(invalid_params(format!("inputs: at most {MAX_SCRIPT_ENTRIES} entries")));
+    }
+    let mut script = Vec::with_capacity(entries.len());
+    for (index, entry) in entries.into_iter().enumerate() {
+        let serde_json::Value::Object(mut entry) = entry else {
+            return Err(invalid_params(format!("inputs[{index}]: not an object")));
+        };
+        let frame = entry
+            .remove("frame")
+            .and_then(|frame| frame.as_u64())
+            .ok_or_else(|| invalid_params(format!("inputs[{index}]: missing frame (0-based)")))?;
+        if frame >= u64::from(frames) {
+            return Err(invalid_params(format!("inputs[{index}]: frame {frame} is past the step's {frames} frames")));
+        }
+        let mut devices = ["keyboard", "mouse", "gamepad"]
+            .into_iter()
+            .filter_map(|device| entry.remove(device).map(|params| (device, params)));
+        let (Some((device, params)), None) = (devices.next(), devices.next()) else {
+            return Err(invalid_params(format!(
+                "inputs[{index}]: exactly one of keyboard | mouse | gamepad"
+            )));
+        };
+        if let Some(extra) = entry.keys().next() {
+            return Err(invalid_params(format!("inputs[{index}]: unknown field {extra:?}")));
+        }
+        validate_device_call(device, &params)
+            .map_err(|err| invalid_params(format!("inputs[{index}].{device}: {}", err.message)))?;
+        script.push(ScriptedCall { frame: frame as u32, device, params });
+    }
+    script.sort_by_key(|call| call.frame);
+    Ok(script.into())
+}
+
+/// Finishes a step: pauses the clock, restores the time strategy, releases the held keys, and
+/// files the report. A no-op when no step is running.
+fn end_step(world: &mut World, stopped_by: &str) {
     let Some(mut step) = world.get_resource_mut::<FrameStep>() else {
         return;
     };
     if step.remaining == 0 && step.previous.is_none() && step.release.is_empty() {
         return;
     }
+    let frames_run = step.total - step.remaining;
+    let recorded: Vec<serde_json::Value> = std::mem::take(&mut step.record)
+        .into_iter()
+        .map(|(value, values)| {
+            let mut entry = value.label;
+            entry["values"] = json!(values);
+            entry
+        })
+        .collect();
+    let mut errors = std::mem::take(&mut step.errors);
+    if errors.len() > 20 {
+        let more = errors.len() - 20;
+        errors.truncate(20);
+        errors.push(format!("… and {more} more"));
+    }
+    let mut report = json!({"frames_run": frames_run, "stopped_by": stopped_by});
+    if !recorded.is_empty() {
+        report["recorded"] = json!(recorded);
+    }
+    if !errors.is_empty() {
+        report["errors"] = json!(errors);
+    }
+    step.report = Some(report);
+    step.script.clear();
+    step.until = None;
     step.remaining = 0;
     let previous = step.previous.take();
     let release = std::mem::take(&mut step.release);
@@ -157,17 +324,58 @@ fn end_step(world: &mut World) {
     }
 }
 
-/// Counts a running step down, once per frame in `Last`; re-pauses after its last frame.
+/// Runs a step's per-frame work in `Last`: records the watched values, checks the stop
+/// condition, counts down (re-pausing after the last frame), and injects the script entries
+/// for the next frame.
 pub(crate) fn advance_frame_step(world: &mut World) {
-    let Some(mut step) = world.get_resource_mut::<FrameStep>() else {
+    let Some(step) = world.get_resource::<FrameStep>() else {
         return;
     };
     if step.remaining == 0 {
         return;
     }
+    let frame = step.total - step.remaining;
+    // Read before mutating: the reads borrow the world immutably.
+    let readings: Vec<Result<serde_json::Value, String>> =
+        step.record.iter().map(|(value, _)| value.read(world)).collect();
+    let until_met = step.until.as_ref().map(|condition| {
+        condition
+            .value
+            .read(world)
+            .and_then(|current| crate::compare::compare_op(&condition.op, &current, &condition.expected))
+    });
+    let mut step = world.resource_mut::<FrameStep>();
+    let step = &mut *step;
+    for ((value, values), reading) in step.record.iter_mut().zip(readings) {
+        match reading {
+            Ok(reading) => values.push(reading),
+            Err(err) => {
+                values.push(serde_json::Value::Null);
+                step.errors.push(format!("frame {frame}: {}: {err}", value.label));
+            }
+        }
+    }
     step.remaining -= 1;
+    match until_met {
+        Some(Ok(true)) => return end_step(world, "until"),
+        Some(Err(err)) => step.errors.push(format!("frame {frame}: until: {err}")),
+        _ => {}
+    }
     if step.remaining == 0 {
-        end_step(world);
+        return end_step(world, "frames");
+    }
+    let next = frame + 1;
+    let mut due = Vec::new();
+    while step.script.front().is_some_and(|call| call.frame == next) {
+        due.push(step.script.pop_front().expect("checked"));
+    }
+    for call in due {
+        if let Err(err) = run_device_call(world, call.device, call.params) {
+            world
+                .resource_mut::<FrameStep>()
+                .errors
+                .push(format!("frame {next} {}: {}", call.device, err.message));
+        }
     }
 }
 

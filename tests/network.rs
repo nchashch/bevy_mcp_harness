@@ -14,6 +14,10 @@ use arbitrary::Unstructured;
 use bevy_mcp_harness::fuzz;
 use serde_json::{Value, json};
 
+/// Built-in tools a session lists at first (`ToolProfile::Core`), and in all.
+const CORE_TOOLS: usize = 12;
+const BUILTIN_TOOLS: usize = 25;
+
 struct Server {
     brp: String,
     mcp: String,
@@ -310,6 +314,15 @@ impl Mcp {
         let listed = self.request("tools/list", json!({})).await;
         listed["result"]["tools"].as_array().expect("tools").clone()
     }
+
+    /// Lists every tool group in this session; returns the full tool list.
+    async fn all_tools(&mut self) -> Vec<Value> {
+        let enabled = self
+            .request("tools/call", json!({"name": "enable_tools", "arguments": {"groups": ["all"]}}))
+            .await;
+        assert_eq!(enabled["result"]["isError"], json!(false), "{enabled}");
+        self.tools().await
+    }
 }
 
 /// A call's answer is a result (with content; possibly `isError`) or a JSON-RPC error.
@@ -331,8 +344,9 @@ fn assert_tool_answer(tool: &str, arguments: &Value, message: &Value) {
 fn mcp_tools_answer_wrong_typed_arguments() {
     runtime().block_on(async {
         let mut mcp = Mcp::connect().await;
-        let tools = mcp.tools().await;
-        assert_eq!(tools.len(), 21, "the built-in tool set");
+        assert_eq!(mcp.tools().await.len(), CORE_TOOLS, "a session starts with the core set");
+        let tools = mcp.all_tools().await;
+        assert_eq!(tools.len(), BUILTIN_TOOLS, "the built-in tool set");
         let hostile = [json!(null), json!("x"), json!(-1), json!(1e308), json!({}), json!([1])];
         for tool in &tools {
             let name = tool["name"].as_str().unwrap();
@@ -353,7 +367,7 @@ fn mcp_tools_answer_wrong_typed_arguments() {
                 assert_tool_answer(name, &arguments, &message);
             }
         }
-        assert_eq!(mcp.tools().await.len(), 21, "still serving");
+        assert_eq!(mcp.tools().await.len(), BUILTIN_TOOLS, "still serving");
         assert_app_alive(&mcp.client).await;
     });
 }
@@ -363,7 +377,7 @@ fn mcp_tools_answer_arbitrary_arguments() {
     runtime().block_on(async {
         let mut mcp = Mcp::connect().await;
         let names: Vec<String> = mcp
-            .tools()
+            .all_tools()
             .await
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
@@ -431,7 +445,7 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
 
         // A real session still works afterwards.
         let mut mcp = Mcp::connect().await;
-        assert_eq!(mcp.tools().await.len(), 21);
+        assert_eq!(mcp.tools().await.len(), CORE_TOOLS);
     });
 }
 
@@ -459,6 +473,27 @@ fn mcp_tools_do_what_they_say() {
             let (http, url) = (http.clone(), server.brp.clone());
             async move { brp_call(&http, &url, method, params).await.unwrap()["result"].clone() }
         };
+
+        // Tool groups: unlisted tools answer by name; enable_tools lists them and says so once.
+        assert_eq!(mcp.tools().await.len(), CORE_TOOLS);
+        let status = tool(&mut mcp, "time_control", json!({"action": "status"})).await;
+        assert_eq!(status["paused"], json!(false), "callable unlisted: {status}");
+        let enabled = tool(&mut mcp, "enable_tools", json!({"groups": ["time"]})).await;
+        assert_eq!(enabled["added"], json!(["time_control", "step_frames"]), "{enabled}");
+        let again = tool(&mut mcp, "enable_tools", json!({"groups": ["time"]})).await;
+        assert_eq!(again["added"], json!([]), "{again}");
+        assert_eq!(mcp.tools().await.len(), CORE_TOOLS + 2);
+        let bad = mcp.request("tools/call", json!({"name": "enable_tools", "arguments": {"groups": ["nope"]}})).await;
+        assert_eq!(bad["error"]["code"], json!(-32602), "{bad}");
+        assert_eq!(mcp.all_tools().await.len(), BUILTIN_TOOLS);
+        // A schema as served: no `$schema`, no integer formats.
+        let listed = serde_json::to_string(&mcp.tools().await).unwrap();
+        assert!(!listed.contains("$schema") && !listed.contains("uint32"), "compacted schemas");
+
+        // The served app passes no capture layer to LogPlugin: logs says how to turn it on.
+        let logs = mcp.request("tools/call", json!({"name": "logs", "arguments": {}})).await;
+        assert_eq!(logs["result"]["isError"], json!(true), "{logs}");
+        assert!(logs["result"]["content"][0]["text"].as_str().unwrap().contains("log_capture_layer"), "{logs}");
 
         let info = tool(&mut mcp, "client_info", json!({})).await;
         assert_eq!(info["no_render"], json!(true), "{info}");
@@ -488,6 +523,18 @@ fn mcp_tools_do_what_they_say() {
             .unwrap_or_else(|| panic!("the cube is on screen: {on_screen}"));
         let center: Vec<f64> = serde_json::from_value(cube["center"].clone()).unwrap();
         assert!((center[0] - 640.0).abs() < 2.0 && (center[1] - 400.0).abs() < 2.0, "{cube}");
+        assert_eq!(on_screen["viewport"], json!([0, 0, 1280, 800]), "{on_screen}");
+        // Already centered: aim_at moves nothing.
+        let aimed = tool(&mut mcp, "aim_at", json!({"name": "fuzz_cube"})).await;
+        assert_eq!((aimed["centered"].clone(), aimed["moves"].clone()), (json!(true), json!(0)), "{aimed}");
+        // The UI (a full-screen root, the Play button) covers the cube for picking:
+        // click_entity refuses, naming what is in front (skipping the check: below).
+        let refused = mcp.request("tools/call", json!({"name": "click_entity", "arguments": {"name": "fuzz_cube"}})).await;
+        assert_eq!(refused["result"]["isError"], json!(true), "{refused}");
+        let why = refused["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(why.contains("covers it") && why.contains("\"Play\""), "{refused}");
+        let missing = mcp.request("tools/call", json!({"name": "click_entity", "arguments": {"name": "nothing_named_this"}})).await;
+        assert!(missing["result"]["content"][0]["text"].as_str().unwrap().contains("not on screen"), "{missing}");
 
         assert!(
             mcp.instructions.contains("read_guide") && mcp.instructions.contains("click_node"),
@@ -506,6 +553,10 @@ fn mcp_tools_do_what_they_say() {
         assert_eq!(ui["nodes"][0]["text"], json!("Play"), "{ui}");
         let again = tool(&mut mcp, "ui_tree", json!({"clickable_only": true})).await;
         assert_eq!(again["unchanged"], json!(true), "{again}");
+        // Another session has seen nothing yet: its first read is the full dump.
+        let mut other = Mcp::connect_to(&server.mcp).await;
+        let first = tool(&mut other, "ui_tree", json!({"clickable_only": true})).await;
+        assert_eq!(first["nodes"][0]["text"], json!("Play"), "per-session state: {first}");
 
         let guide = tool(&mut mcp, "read_guide", json!({"guide": "playtest", "section": "6"})).await;
         assert!(guide.as_str().unwrap().starts_with("## 6. Screenshots"));
@@ -544,6 +595,11 @@ fn mcp_tools_do_what_they_say() {
         // exactly once, though the button was held across several frames.
         let state = tool(&mut mcp, "game_state", json!({})).await;
         assert_eq!(state["play_presses"], json!(1), "{state}");
+        // Skipping the hover check clicks the cube's projected center — where the Play button
+        // is drawn, so the game counts a second press.
+        let clicked = tool(&mut mcp, "click_entity", json!({"name": "fuzz_cube", "skip_hover_check": true})).await;
+        assert_eq!(clicked["at"], json!([640.0, 400.0]), "{clicked}");
+        assert_eq!(clicked["state"]["play_presses"], json!(2), "{clicked}");
 
         // World access by short names: find, inspect, set.
         let found = tool(&mut mcp, "find_entities", json!({"name_contains": "FUZZ_CUBE", "with": ["Transform"]})).await;
@@ -560,6 +616,10 @@ fn mcp_tools_do_what_they_say() {
         assert_eq!(unknown["result"]["isError"], json!(true), "{unknown}");
         let clock = tool(&mut mcp, "inspect", json!({"resource": "Time<Virtual>"})).await;
         assert!(clock["value"]["context"].is_object(), "{clock}");
+        let x = tool(&mut mcp, "inspect", json!({"entity": cube, "components": ["Transform"], "path": ".translation.x"})).await;
+        assert_eq!(x["value"], json!(2.5), "{x}");
+        let paused = tool(&mut mcp, "inspect", json!({"resource": "Time<Virtual>", "path": ".context.paused"})).await;
+        assert_eq!(paused["value"], json!(false), "{paused}");
 
         // Typing: every key it pressed is released again.
         let typed = tool(&mut mcp, "type_text", json!({"text": "Hi, 7!"})).await;
@@ -584,6 +644,36 @@ fn mcp_tools_do_what_they_say() {
         let held = stepped["state"]["w_held_secs"].as_f64().unwrap() - held_before;
         assert!((held - 0.3).abs() < 1e-6, "W held for exactly the stepped frames: {stepped}");
         assert!(stepped["time"]["frame"].as_u64().unwrap() >= before["frame"].as_u64().unwrap() + 30);
+        // A frame-indexed script: W down on frame 0, up on frame 5 — held for exactly 5 of the
+        // 10 frames; a recorded value has one reading before the step and one per frame.
+        let before = tool(&mut mcp, "game_state", json!({})).await["w_held_secs"].as_f64().unwrap();
+        let scripted = tool(&mut mcp, "step_frames", json!({
+            "frames": 10, "frame_ms": 10,
+            "inputs": [{"frame": 0, "keyboard": {"key": "KeyW"}}, {"frame": 5, "keyboard": {"key": "KeyW", "pressed": false}}],
+            "record": [{"entity": cube, "component": "Transform", "path": ".translation.x"}],
+        })).await;
+        let held = scripted["state"]["w_held_secs"].as_f64().unwrap() - before;
+        assert!((held - 0.05).abs() < 1e-6, "W held frames 0..5: {scripted}");
+        assert_eq!(scripted["recorded"][0]["values"], json!(vec![2.5; 11]), "{scripted}");
+        assert_eq!(scripted["stopped_by"], json!("frames"), "{scripted}");
+        let until = tool(&mut mcp, "step_frames", json!({
+            "frames": 50, "until": {"entity": cube, "component": "Transform", "path": ".translation.x", "op": "gte", "value": 2.5},
+        })).await;
+        assert_eq!((until["stopped_by"].clone(), until["stepped"].clone()), (json!("until"), json!(1)), "{until}");
+        let typo = mcp.request("tools/call", json!({"name": "step_frames", "arguments": {
+            "inputs": [{"frame": 0, "keyboard": {"key": "KeyQQ"}}],
+        }})).await;
+        assert_eq!(typo["result"]["isError"], json!(true), "a bad script entry fails the step: {typo}");
+        let waited = tool(&mut mcp, "wait_until", json!({
+            "source": "world", "entity": cube, "component": "Transform", "path": ".translation.x",
+            "op": "gt", "equals": 100, "max_frames": 6,
+        })).await;
+        assert_eq!((waited["met"].clone(), waited["frames"].clone()), (json!(false), json!(6)), "{waited}");
+        let world_met = tool(&mut mcp, "wait_until", json!({
+            "source": "world", "entity": cube, "component": "Transform", "path": ".translation.x", "equals": 2.5,
+        })).await;
+        assert_eq!(world_met["met"], json!(true), "{world_met}");
+
         let resumed = tool(&mut mcp, "time_control", json!({"action": "resume"})).await;
         assert_eq!(resumed["paused"], json!(false), "{resumed}");
 

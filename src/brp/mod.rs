@@ -7,7 +7,7 @@
 //! One module per surface: `info` (state, client_info, plan_check, cameras, entities),
 //! `screenshot` (+ `render_debug`), `ui` and `cursor` (the vision aids), `input`
 //! (keyboard, mouse, gamepad, type), `world` (find, inspect, set by short names), `time`
-//! (pause, speed, frame stepping). Their items are re-exported here, so every method stays at
+//! (pause, speed, frame stepping), `logs` (the captured game log). Their items are re-exported here, so every method stays at
 //! `crate::brp::*`; this module keeps the helpers they share.
 
 #[cfg(test)]
@@ -37,6 +37,8 @@ use crate::{McpHarnessConfig, NoRenderMode, PreconditionFn};
 mod cursor;
 mod info;
 mod input;
+mod logs;
+mod marks;
 #[cfg(feature = "render_debug")]
 pub(crate) mod render_debug;
 mod screenshot;
@@ -47,6 +49,8 @@ mod world;
 pub(crate) use cursor::*;
 pub(crate) use info::*;
 pub(crate) use input::*;
+pub(crate) use logs::*;
+pub(crate) use marks::*;
 pub use screenshot::LastServedCapture;
 pub(crate) use screenshot::*;
 pub(crate) use time::*;
@@ -122,3 +126,51 @@ fn hash_value(value: &serde_json::Value) -> u64 {
 /// the `{prefix}/plan_check` pre-flight method.
 #[derive(Resource, Default)]
 pub(crate) struct GamePreconditions(pub HashMap<String, PreconditionFn>);
+
+/// How many clients' read state (unchanged suppression, log cursors) is kept; the least
+/// recently seen one is forgotten past this.
+pub(crate) const MAX_CLIENTS: usize = 64;
+/// The longest `client` key accepted.
+const MAX_CLIENT_KEY: usize = 64;
+
+/// Per-client read state: what one agent has already been shown. Keyed by the `client` param
+/// (the MCP server sends its session's key; plain BRP callers that send none share the `""`
+/// slot). One slot per process made a second agent's first `ui_tree` come back `unchanged`
+/// for a view only the other agent had seen. Bounded: least recently used first out.
+#[derive(Default)]
+pub(crate) struct PerClient<T> {
+    slots: Vec<(String, T)>,
+}
+
+impl<T: Default> PerClient<T> {
+    /// The client's slot, created on first use (and moved to most recently used).
+    pub(crate) fn slot(&mut self, client: &str) -> &mut T {
+        let index = match self.slots.iter().position(|(key, _)| key == client) {
+            Some(index) => index,
+            None => {
+                if self.slots.len() >= MAX_CLIENTS {
+                    self.slots.remove(0);
+                }
+                self.slots.push((client.to_owned(), T::default()));
+                self.slots.len() - 1
+            }
+        };
+        let entry = self.slots.remove(index);
+        self.slots.push(entry);
+        &mut self.slots.last_mut().expect("just pushed").1
+    }
+
+    /// The client's slot, if it has one (no allocation, no reordering).
+    pub(crate) fn get(&self, client: &str) -> Option<&T> {
+        self.slots.iter().find(|(key, _)| key == client).map(|(_, slot)| slot)
+    }
+}
+
+/// Validates a `client` param: a short opaque key (the MCP session's), or none.
+pub(crate) fn client_key(client: Option<String>) -> Result<String, BrpError> {
+    let client = client.unwrap_or_default();
+    if client.len() > MAX_CLIENT_KEY {
+        return Err(invalid_params(format!("client: at most {MAX_CLIENT_KEY} bytes")));
+    }
+    Ok(client)
+}

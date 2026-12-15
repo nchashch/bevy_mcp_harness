@@ -3,8 +3,9 @@
 
 use super::*;
 
-/// `game/state` — the host-registered snapshot (see [`crate::StateSnapshotFn`]). An empty
-/// object when the host registered no hook. Params are ignored.
+/// `game/state` — the host-registered snapshot (see [`crate::StateSnapshotFn`]); without a
+/// hook, the harness's default one ([`default_state_snapshot`]: `State<T>` values and the
+/// game's reflected resources). Params are ignored.
 pub(crate) fn game_state_method(_params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     Ok(game_state_snapshot(world))
 }
@@ -23,7 +24,7 @@ pub(crate) fn game_state_snapshot(world: &mut World) -> serde_json::Value {
         .and_then(|config| config.state_snapshot.clone());
     match hook {
         Some(hook) => hook(world),
-        None => json!({}),
+        None => default_state_snapshot(world),
     }
 }
 
@@ -299,8 +300,8 @@ pub(crate) fn entities_on_screen_data(
 }
 
 /// `{prefix}/entities_on_screen` — projects all visible `Aabb` entities through the capture
-/// camera into screenspace rects, sorted by depth (nearest first). Lets the agent correlate
-/// pixels on a screenshot to entity ids without OCR.
+/// camera into screenspace rects, sorted by depth (nearest first), plus the camera's
+/// `viewport`. Lets the agent correlate pixels on a screenshot to entity ids without OCR.
 pub(crate) fn entities_on_screen_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     #[derive(serde::Deserialize)]
     struct EntitiesOnScreenParams {
@@ -318,8 +319,15 @@ pub(crate) fn entities_on_screen_method(params: In<Option<serde_json::Value>>, w
     };
 
     let entities = entities_on_screen_data(world, camera_entity)?;
+    // The camera's physical viewport `[x, y, w, h]`: its center is where a first-person view
+    // aims (`aim_at` steers the target there).
+    let viewport = world
+        .get::<Camera>(camera_entity)
+        .and_then(Camera::physical_viewport_rect)
+        .map(|rect| json!([rect.min.x, rect.min.y, rect.width(), rect.height()]));
     Ok(json!({
         "camera_entity": camera_entity,
+        "viewport": viewport,
         "entities": entities,
     }))
 }

@@ -1177,6 +1177,7 @@ fn screenshot_unchanged_suppression_keys_on_the_served_view() {
         path: path.clone(),
         crop,
         max_dimension,
+        ..Default::default()
     };
 
     world.insert_resource(request(None, None));
@@ -1418,4 +1419,222 @@ fn peek_reads_leave_the_unchanged_suppression_alone() {
     let first = dump_ui(world, json!({}));
     assert!(first["nodes"].is_array(), "the agent's first read is full after peeks: {first}");
     assert_eq!(dump_ui(world, json!({}))["unchanged"], json!(true));
+}
+
+// ---------------------------------------------------------------------------
+// Play surfaces: step scripts, recording, `until`, value reads, the default
+// snapshot, log capture, per-client reads and UI diffs, set-of-marks drawing.
+// ---------------------------------------------------------------------------
+
+/// A reflected game resource: counts the frames KeyW was held.
+#[derive(Resource, Reflect, Default)]
+#[reflect(Resource)]
+struct HeldFrames(u32);
+
+fn count_held(keys: Res<ButtonInput<KeyCode>>, mut held: ResMut<HeldFrames>) {
+    if keys.pressed(KeyCode::KeyW) {
+        held.0 += 1;
+    }
+}
+
+fn counting_app() -> App {
+    let mut app = no_render_app();
+    app.register_type::<HeldFrames>()
+        .init_resource::<HeldFrames>()
+        .add_systems(Update, count_held);
+    for _ in 0..3 {
+        app.update();
+    }
+    app
+}
+
+fn time_call(app: &mut App, params: serde_json::Value) -> serde_json::Value {
+    super::time_method(In(Some(params)), app.world_mut()).unwrap_or_else(|err| panic!("{}", err.message))
+}
+
+fn run_step(app: &mut App, params: serde_json::Value) -> serde_json::Value {
+    time_call(app, params);
+    for _ in 0..200 {
+        app.update();
+        if time_call(app, json!({}))["stepping"] == json!(0) {
+            break;
+        }
+    }
+    time_call(app, json!({"action": "report"}))["report"].clone()
+}
+
+#[test]
+fn step_scripts_inputs_by_frame_records_and_stops_on_until() {
+    let mut app = counting_app();
+    time_call(&mut app, json!({"action": "pause"}));
+    // W down on frame 0, up on frame 3: held for frames 0, 1, 2.
+    let report = run_step(
+        &mut app,
+        json!({"action": "step", "frames": 6,
+               "inputs": [{"frame": 3, "keyboard": {"key": "KeyW", "pressed": false}},
+                          {"frame": 0, "keyboard": {"key": "KeyW"}}],
+               "record": [{"resource": "HeldFrames", "path": ".0"}]}),
+    );
+    assert_eq!(report["stopped_by"], json!("frames"), "{report}");
+    assert_eq!(report["frames_run"], json!(6));
+    assert_eq!(report["recorded"][0]["values"], json!([0, 1, 2, 3, 3, 3, 3]), "{report}");
+    assert_eq!(report["recorded"][0]["resource"], json!("HeldFrames"));
+
+    // Until: stops after the first frame on which the value holds, not at `frames`.
+    let report = run_step(
+        &mut app,
+        json!({"action": "step", "frames": 50, "hold_keys": ["KeyW"],
+               "until": {"resource": "HeldFrames", "path": ".0", "op": "gte", "value": 6}}),
+    );
+    assert_eq!((report["stopped_by"].clone(), report["frames_run"].clone()), (json!("until"), json!(3)), "{report}");
+    let read = super::inspect_method(In(Some(json!({"resource": "HeldFrames", "path": ".0"}))), app.world_mut()).unwrap();
+    assert_eq!(read["value"], json!(6), "{read}");
+    // Paused afterwards, and hold_keys released even though `until` ended the step.
+    app.update();
+    app.update();
+    assert!(!app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyW));
+    assert_eq!(time_call(&mut app, json!({}))["paused"], json!(true));
+
+    // Pausing mid-step cancels it and says so.
+    time_call(&mut app, json!({"action": "step", "frames": 10}));
+    app.update();
+    time_call(&mut app, json!({"action": "pause"}));
+    let report = time_call(&mut app, json!({"action": "report"}))["report"].clone();
+    assert_eq!(report["stopped_by"], json!("cancelled"), "{report}");
+}
+
+#[test]
+fn inspect_reads_one_value_at_a_reflect_path() {
+    let mut app = counting_app();
+    let world = app.world_mut();
+    let inspect = |world: &mut World, params: serde_json::Value| super::inspect_method(In(Some(params)), world);
+    assert_eq!(inspect(world, json!({"resource": "HeldFrames", "path": ""})).unwrap()["value"], json!(0));
+    let camera = world.query_filtered::<Entity, With<Camera>>().iter(world).next().unwrap();
+    let x = inspect(world, json!({"entity": camera.to_bits(), "component": "Transform", "path": ".translation.x"})).unwrap();
+    assert_eq!(x["value"], json!(0.0), "{x}");
+    let err = inspect(world, json!({"entity": camera.to_bits(), "component": "Transform", "path": ".nope"})).unwrap_err();
+    assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS, "{}", err.message);
+}
+
+#[test]
+fn default_state_snapshot_reports_the_games_reflected_resources() {
+    let mut app = counting_app();
+    let snapshot = super::game_state_snapshot(app.world_mut());
+    assert_eq!(snapshot["resources"]["HeldFrames"], json!(0), "{snapshot}");
+    let resources = snapshot["resources"].as_object().unwrap();
+    assert!(
+        resources.keys().all(|name| !name.starts_with("Time") && !name.contains("Mcp")),
+        "bevy's and the harness's resources are left out: {snapshot}"
+    );
+    assert_eq!(super::game_state_snapshot(&mut World::new()), json!({}), "no registry, no panic");
+}
+
+#[test]
+fn log_capture_keeps_the_games_events_and_reads_on_per_client() {
+    use bevy::log::tracing_subscriber::layer::SubscriberExt;
+    let mut app = App::new();
+    let layer = crate::log_capture_layer(&mut app).expect("a layer");
+    let subscriber = bevy::log::tracing_subscriber::Registry::default().with(layer);
+    bevy::log::tracing::subscriber::with_default(subscriber, || {
+        bevy::log::warn!(target: "my_game::combat", hp = 0, "player died");
+        bevy::log::info!(target: "my_game", "level loaded");
+        bevy::log::error!(target: "rmcp::service", "the harness's own transport: not captured");
+        bevy::log::error!(target: "my_game", "texture missing");
+    });
+    let world = app.world_mut();
+    let logs = |world: &mut World, params: serde_json::Value| super::logs_method(In(Some(params)), world).unwrap();
+    let first = logs(world, json!({"client": "a"}));
+    let messages: Vec<&str> = first["entries"].as_array().unwrap().iter().map(|e| e["message"].as_str().unwrap()).collect();
+    assert_eq!(messages, ["player died hp=0", "texture missing"], "warn and up, rmcp left out: {first}");
+    assert_eq!(first["entries"][0]["level"], json!("warn"));
+    assert_eq!(logs(world, json!({"client": "a"}))["entries"], json!([]), "read on from the cursor");
+    assert_eq!(logs(world, json!({"client": "b", "level": "info"}))["entries"].as_array().unwrap().len(), 3);
+    let filtered = logs(world, json!({"client": "c", "contains": "TEXTURE"}));
+    assert_eq!(filtered["entries"].as_array().unwrap().len(), 1, "{filtered}");
+    let limited = logs(world, json!({"since": 0, "level": "trace", "limit": 1}));
+    assert_eq!((limited["entries"][0]["message"].clone(), limited["omitted"].clone()), (json!("texture missing"), json!(2)));
+
+    let mut plain = World::new();
+    let err = super::logs_method(In(None), &mut plain).unwrap_err();
+    assert!(err.message.contains("log_capture_layer"), "says how to turn it on: {}", err.message);
+}
+
+#[test]
+fn ui_reads_are_per_client_and_answer_with_diffs() {
+    let mut app = no_render_app();
+    app.add_systems(Startup, |mut commands: Commands| {
+        spawn_button(&mut commands);
+        // More rows, so one changed row is smaller than the whole list.
+        for i in 0..6 {
+            commands.spawn((
+                Text::new(format!("Label {i}")),
+                Node { position_type: PositionType::Absolute, top: Val::Px(30.0 * i as f32), ..default() },
+            ));
+        }
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world_mut();
+    assert!(dump_ui(world, json!({"client": "a"}))["nodes"].is_array());
+    assert!(dump_ui(world, json!({"client": "b"}))["nodes"].is_array(), "b has seen nothing yet");
+    assert_eq!(dump_ui(world, json!({"client": "a"}))["unchanged"], json!(true));
+    // A filter is its own read: a's filtered dump is full, then unchanged.
+    assert!(dump_ui(world, json!({"client": "a", "clickable_only": true}))["nodes"].is_array());
+    assert_eq!(dump_ui(world, json!({"client": "a"}))["unchanged"], json!(true), "the unfiltered slot is kept");
+
+    let camera = world.query_filtered::<Entity, With<Camera>>().single(world).unwrap();
+    let (button, label) = button_and_label(world);
+    set_hovered(world, label, camera);
+    let changed = dump_ui(world, json!({"client": "a"}));
+    let diff = &changed["diff"];
+    assert_eq!(diff["changed"][0]["entity"], json!(button.to_bits()), "{changed}");
+    assert_eq!(diff["changed"][0]["interaction"], json!("Hovered"));
+    assert_eq!((diff["added"].clone(), diff["removed"].clone()), (json!([]), json!([])));
+    assert!(changed["nodes"].is_null());
+    assert!(dump_ui(world, json!({"client": "a", "refresh": true}))["nodes"].is_array(), "refresh: full");
+}
+
+#[test]
+fn ui_diff_places_added_rows_and_refuses_reordering() {
+    let row = |id: u64, text: &str| json!({"entity": id, "text": text});
+    let before = [row(1, "a"), row(2, "b"), row(3, "c")];
+    let after = [row(1, "a"), row(4, "new"), row(3, "C")];
+    let diff = super::ui_diff(&before, &after).unwrap();
+    assert_eq!(diff["removed"], json!([2]));
+    assert_eq!(diff["changed"], json!([row(3, "C")]));
+    assert_eq!(diff["added"], json!([{"entity": 4, "text": "new", "after": 1}]));
+    assert!(super::ui_diff(&before, &[row(3, "c"), row(1, "a")]).is_none(), "order is information");
+    assert!(super::ui_diff(&before, &[json!({"text": "no id"})]).is_none());
+}
+
+#[test]
+fn marks_are_boxes_with_a_numbered_tag_above_them() {
+    let mut image = image::RgbImage::new(60, 60);
+    let marks = [super::Mark { number: 1, rect: [10.0, 30.0, 20.0, 10.0] }];
+    super::draw_marks(&mut image, &marks, [0.0, 0.0], 1.0);
+    let lit = |x, y| image.get_pixel(x, y).0 != [0, 0, 0];
+    assert!(lit(10, 30) && lit(29, 39) && lit(20, 30) && lit(10, 35), "the outline");
+    assert!(!lit(20, 35), "the inside stays clear");
+    assert!(lit(10, 29) && lit(10, 16), "the tag sits above the box");
+    // Through a crop origin and a downscale, off-image marks are skipped, never a panic.
+    let mut small = image::RgbImage::new(30, 30);
+    let wild = [
+        super::Mark { number: 2, rect: [100.0, 100.0, 20.0, 20.0] },
+        super::Mark { number: 3, rect: [-1e30, -5.0, 1e30, f32::INFINITY] },
+    ];
+    super::draw_marks(&mut small, &wild, [10.0, 10.0], 0.5);
+    super::draw_marks(&mut small, &marks, [0.0, 0.0], 0.5);
+    assert!(small.get_pixel(5, 15).0 != [0, 0, 0], "the box at half scale");
+}
+
+#[test]
+fn screenshot_suppression_is_per_client() {
+    let (mut world, dir) = capture_world("per-client");
+    let path = dir.join("1-capture.png");
+    std::fs::write(&path, tiny_png(16, 16)).unwrap();
+    world.insert_resource(super::LastCaptureParams { path, ..Default::default() });
+    assert!(poll(&mut world, json!({"client": "a"}))["png_base64"].is_string());
+    assert!(poll(&mut world, json!({"client": "b"}))["png_base64"].is_string(), "b never saw it");
+    assert_eq!(poll(&mut world, json!({"client": "a"}))["unchanged"], json!(true));
 }
