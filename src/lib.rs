@@ -150,6 +150,12 @@ use bevy::prelude::*;
 use bevy::remote::http::RemoteHttpPlugin;
 use bevy::remote::{BrpResult, RemotePlugin};
 
+/// This build's version as the harness reports it (`game/client_info` `harness_version`, the
+/// `{{harness}}` annotation anchor): the crate version when the build is that release — a
+/// published package, or a checkout at its `v<version>` tag with no local changes — and
+/// `<unreleased>` otherwise, e.g. `main` ahead of the last release (`build.rs`).
+pub const HARNESS_VERSION: &str = env!("BEVY_MCP_HARNESS_VERSION");
+
 /// The offscreen capture target's default size (Steam Deck 800p) for [`McpHarnessConfig`] users
 /// that want the proven headless geometry.
 pub const DEFAULT_OFFSCREEN_SIZE: UVec2 = UVec2::new(1280, 800);

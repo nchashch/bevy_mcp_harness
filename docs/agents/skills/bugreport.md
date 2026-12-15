@@ -62,7 +62,7 @@ Required fields:
 | Field | Content |
 |---|---|
 | `Bug` | `bug_XXXX` |
-| `Date discovered` | When first observed |
+| `Date discovered` | When first observed, in UTC from a clock (`utc_now` or `date -u`, never by hand): `2026-12-16 14:05 UTC` |
 | `Commit (state actually running)` | Exact local `git log -1 --format="%h %s"` **plus a per-file list of uncommitted changes that were in the running binary** — pushed or not. The report must reflect the code that actually ran. Once fixed, append `**Fixed in** <hash> "<title>"` |
 | `Discovered by` | Session/agent/human |
 | `Component` | Module(s) involved (crate paths: for this harness `bevy_mcp_harness::brp`/`::mcp`/`::headless`; for the host game its own modules) |
@@ -94,7 +94,11 @@ Required fields:
    numbers (bounding box, depth, state values) belong in the report prose.
    Convention and working example: `docs/agents/skills/playtest.md` §6a. A caption
    or label on a panel must fit inside it: size the panel per §6a, and don't attach
-   an image whose `annotate` result still has `warnings`.
+   an image whose `annotate` result still has `warnings`. Every annotated image
+   carries the stamp `annotated by <model> at <commit>` / `<UTC time> · bevy_mcp_harness
+   <version>` (§6a step 4); the report's metadata names the harness version too
+   (`client_info` `harness_version`).
+   Timestamps in the evidence are UTC.
 5. **Root cause** — only what is *confirmed*. Hypotheses go here explicitly
    labeled `Hypothesis (not confirmed)` with the discriminating experiment that
    would confirm them. If you ran an ablation (stash the candidate fix, re-test),

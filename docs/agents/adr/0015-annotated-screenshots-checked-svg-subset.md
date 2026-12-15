@@ -37,7 +37,12 @@ BRP (ADR 0012). bevy_markup's ADR 0038 measured what arbitrary SVG does to usvg 
    `e:` (entities table, id or exact name), `ui:` (UI rows, id, exact name or exact text),
    `m:` (marks), `image`; fields `x y w h cx cy right bottom`. They resolve against the
    capture's sidecar; an unknown or ambiguous reference is an error listing what exists.
-   The screenshot sidecar gains the `ui` and `marks` tables for this.
+   The screenshot sidecar gains the `ui` and `marks` tables for this. Two anchors are text,
+   for the provenance stamp every annotated image carries (playtest guide §6a):
+   `{{utc}}`, the time of the annotation in UTC, which an agent can't know and, without a
+   shell, can't read (`utc_now` serves the same clock as a tool); and `{{harness}}`,
+   `bevy_mcp_harness <version>`, where the version is `<unreleased>` for code ahead of the
+   last release (`build.rs`).
 2. **A checked subset, re-written by the harness.** The expanded SVG is parsed with roxmltree
    (no DTD) and walked against an allowlist: `g rect circle ellipse line polyline polygon path
    text tspan`, attributes checked by value kind (numbers within ±100 000, path data and

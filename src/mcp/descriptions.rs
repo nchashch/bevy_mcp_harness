@@ -48,7 +48,8 @@ pub(super) const ENTITIES_ON_SCREEN: &str = "\
 /// `client_info`.
 pub(super) const CLIENT_INFO: &str = "\
     The harness's configuration: no_render (no screenshots), ports, screenshots_dir, the \
-    offscreen target size. Call it first: it says which tools mean anything on this host.";
+    offscreen target size, harness_version (the release, or <unreleased> for code ahead of \
+    it). Call it first: it says which tools mean anything on this host.";
 
 /// `read_guide`.
 pub(super) const READ_GUIDE: &str = "\
@@ -116,7 +117,16 @@ pub(super) const ANNOTATE: &str = "\
     text a stroke (paint-order=\"stroke\") to read on any background. Text is not measured or \
     wrapped: one line per <text>, about 0.6 × font-size per character; draw a panel before its \
     text, sized from that plus padding. `warnings` say how far text runs past the image or the \
-    panel behind it — widen and draw again.";
+    panel behind it — widen and draw again. Stamp every image in a corner, two lines: \
+    `annotated by <your model> at <8-char git commit>` and `{{utc}} · {{harness}}` ({{utc}} \
+    writes the time in UTC, {{harness}} `bevy_mcp_harness <version>`; never type a time or a \
+    version, or invent a commit).";
+
+/// `utc_now`.
+pub(super) const UTC_NOW: &str = "\
+    The current date and time in UTC, from the game's clock: {utc: \"2026-12-16 14:05:09 UTC\", \
+    iso8601, unix_secs}. Use it to timestamp reports and the stamp on annotated images (in an \
+    annotate overlay, {{utc}} writes the time directly); never write a time by hand.";
 
 /// `enable_tools`.
 pub(super) const ENABLE_TOOLS: &str = "\

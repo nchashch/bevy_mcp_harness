@@ -44,6 +44,8 @@ pub(crate) fn client_info_method(
         ));
     };
     let mut payload = json!({
+        "harness": "bevy_mcp_harness",
+        "harness_version": crate::HARNESS_VERSION,
         "no_render": config.no_render,
         "brp_port": config.brp_port,
         "mcp_port": config.mcp_port,

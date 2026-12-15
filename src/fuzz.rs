@@ -1107,6 +1107,25 @@ pub fn expand_anchors(
     crate::annotate::expand_anchors(svg, &crate::annotate::Anchors::from_sidecar(size, sidecar))
 }
 
+/// [`expand_anchors`] with the clock `{{utc}}` reads set to `now` (Unix seconds).
+pub fn expand_anchors_at(
+    svg: &str,
+    size: [u32; 2],
+    sidecar: Option<&Value>,
+    now: u64,
+) -> Result<(String, usize), String> {
+    let anchors = crate::annotate::Anchors {
+        now,
+        ..crate::annotate::Anchors::from_sidecar(size, sidecar)
+    };
+    crate::annotate::expand_anchors(svg, &anchors)
+}
+
+/// `annotate::format_utc`: Unix seconds as `YYYY-MM-DD HH:MM UTC`.
+pub fn format_utc(secs: u64) -> String {
+    crate::annotate::format_utc(secs)
+}
+
 /// `annotate::sanitize_svg`: the checked body, or why not.
 pub fn sanitize_svg(svg: &str) -> Result<String, String> {
     crate::annotate::sanitize_svg(svg)

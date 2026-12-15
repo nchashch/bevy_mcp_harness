@@ -136,7 +136,7 @@ agent plays it too.
 | **Control time** | `time_control` | Pause, resume, or slow the game down. Menus, input and rendering keep working while the game is paused. |
 | | `step_frames` | Run exactly N frames, then pause again, like a tool-assisted speedrun. Inputs can be scripted for exact frames, values recorded on every frame, and the step can stop on the frame a condition comes true. Returns the new state and, optionally, a screenshot. |
 | **The world** | `find_entities`, `inspect`, `set_value` | Find entities by name or component, read any component or resource (or one field of it), change a field. Covers any type that derives `Reflect`. |
-| **Report** | `annotate` | Draw boxes, arrows and text on a copy of a screenshot to show a person what the agent found, positioned on the objects and UI elements the capture recorded. |
+| **Report** | `annotate`, `utc_now` | Draw boxes, arrows and text on a copy of a screenshot to show a person what the agent found, positioned on the objects and UI elements the capture recorded; read the current time in UTC for dates in reports. |
 | **Help** | `client_info`, `read_guide`, `enable_tools` | What this game instance supports, the agent guides compiled into the plugin, and more tools. |
 
 Every tool description the agent is shown costs it context on every turn, so a session starts
@@ -173,6 +173,12 @@ the agent, so it can check the picture says what it meant before putting it in a
       font-weight="bold" fill="#ff9f0a" stroke="#1c1c1e" stroke-width="5"
       paint-order="stroke">Volume: no value label</text>
 ```
+
+The bundled playtesting guide has the agent stamp every image it annotates with its model
+name, the git commit of the game, the time in UTC and the harness version, so an image still
+says where it came from when it's seen on its own. The harness writes the last two itself
+(`{{utc}}`, `{{harness}}`), so the agent never guesses them. The version is the crate's
+release, or `<unreleased>` for code ahead of it.
 
 The overlay is drawn inside the game process, so the harness accepts only a checked subset of
 SVG: shapes, paths, groups and text, with no references to files or other elements. Text uses

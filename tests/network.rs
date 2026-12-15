@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 /// Built-in tools a session lists at first (`ToolProfile::Core`), and in all.
 const CORE_TOOLS: usize = 12;
-const BUILTIN_TOOLS: usize = 26;
+const BUILTIN_TOOLS: usize = 27;
 
 struct Server {
     brp: String,
@@ -557,6 +557,11 @@ fn mcp_tools_do_what_they_say() {
 
         let info = tool(&mut mcp, "client_info", json!({})).await;
         assert_eq!(info["no_render"], json!(true), "{info}");
+        assert_eq!(
+            (&info["harness"], &info["harness_version"]),
+            (&json!("bevy_mcp_harness"), &json!(bevy_mcp_harness::HARNESS_VERSION)),
+            "{info}"
+        );
 
         // annotate (render-less is fine: it draws on a file): a capture and its sidecar in the
         // screenshots dir, an anchored box, the drawn file and the image shown back.
@@ -583,6 +588,21 @@ fn mcp_tools_do_what_they_say() {
             .request("tools/call", json!({"name": "annotate", "arguments": {"svg": "<use href='#a'/>", "path": capture}}))
             .await;
         assert_eq!(refused["result"]["isError"], json!(true), "{refused}");
+        // utc_now: the clock, three ways that agree; {{utc}} writes it into an overlay.
+        let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
+        let before = clock();
+        let now = tool(&mut mcp, "utc_now", json!({})).await;
+        let secs = now["unix_secs"].as_u64().unwrap_or_else(|| panic!("{now}"));
+        assert!((before..=clock()).contains(&secs), "{now}");
+        assert_eq!(now["utc"], json!(fuzz::format_utc(secs).replace(" UTC", &format!(":{:02} UTC", secs % 60))), "{now}");
+        let iso = now["iso8601"].as_str().unwrap();
+        assert_eq!(iso.replace('T', " ").replace('Z', " UTC"), now["utc"].as_str().unwrap(), "{now}");
+        let stamped = mcp
+            .request("tools/call", json!({"name": "annotate", "arguments": {"svg": "<text x='1' y='12' font-size='10'>{{utc}}</text>", "path": capture, "label": "stamp"}}))
+            .await;
+        assert_eq!(stamped["result"]["content"][1]["type"], json!("image"), "{stamped}");
+        let svg_drawn = std::fs::read_to_string(dir.join("5-annotate-stamp.svg")).unwrap();
+        assert!(svg_drawn.contains(&iso[..4]) && svg_drawn.contains(" UTC</text>"), "{svg_drawn}");
         assert_eq!(server.mcp, format!("http://127.0.0.1:{}/mcp", info["mcp_port"]));
         assert_eq!(
             tool(&mut mcp, "game_state", json!({})).await,

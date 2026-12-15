@@ -37,6 +37,15 @@ with the bugs it found.
   and dash cost), because the overlay is rendered in the game process. Text that runs past an
   edge, or past the panel drawn behind it, is reported with the amount. Text renders in the bundled DejaVu Sans (regular and bold), falling back
   to system fonts. New dependency: `resvg` 0.50.
+- `{{utc}}` in an `annotate` overlay writes the time of the annotation in UTC, and the MCP
+  tool `utc_now` (group `report`) returns the current time in UTC from the game's clock —
+  for dates in reports and the stamp the playtest skill now requires on every annotated
+  image (`annotated by <model> at <commit>` / `<time> · bevy_mcp_harness <version>`),
+  without a shell or a guess.
+- `game/client_info` reports `harness` and `harness_version`, and `{{harness}}` writes
+  `bevy_mcp_harness <version>` into an overlay. The version is the crate's release, or
+  `<unreleased>` when the code runs ahead of it: `main` past the release tag, or local
+  changes. A new `build.rs` decides this at build time.
 - The screenshot sidecar (`<capture>.json`) also records the frame's `ui` rows and `marks`.
 - **Fewer tools listed, more available**: an MCP session lists 12 core tools plus the host's
   own; `enable_tools` adds groups (`scene`, `world`, `time`, `input`, `checks`, `all`) and

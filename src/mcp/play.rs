@@ -52,8 +52,8 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "report",
-        "draw boxes, arrows and text on a screenshot, anchored to entities and UI, for a human",
-        &["annotate"],
+        "draw boxes, arrows and text on a screenshot, anchored to entities and UI, for a human; the current time in UTC",
+        &["annotate", "utc_now"],
     ),
 ];
 
@@ -402,6 +402,19 @@ impl GameTools {
             format!("annotation {} not ready after 30 s", started["path"]),
             None,
         ))
+    }
+
+    /// The current time in UTC, from the game process's clock — for stamping reports and
+    /// annotated images without a shell (or a guess).
+    #[rmcp::tool(description = descriptions::UTC_NOW)]
+    async fn utc_now(&self) -> Result<CallToolResult, ErrorData> {
+        let secs = crate::annotate::unix_now();
+        let [year, month, day, hour, minute, second] = crate::annotate::utc_parts(secs);
+        Self::text_result(json!({
+            "utc": format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC"),
+            "iso8601": format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"),
+            "unix_secs": secs,
+        }))
     }
 
     /// Clicks a 2D/3D entity: project, point, verify the hover, press and release.

@@ -255,3 +255,110 @@ proptest! {
         prop_assert_eq!(warnings_of(&overlay(width + by - 2)).len(), 1);
     }
 }
+
+/// `{{utc}}` writes the time the annotation was requested — what an agent stamps its image
+/// with (playtest guide §6a) instead of a time it would have to guess.
+#[test]
+fn utc_expands_to_the_annotation_time() {
+    // From `date -u -d @<secs> +"%Y-%m-%d %H:%M UTC"`.
+    for (secs, expected) in [
+        (0, "1970-01-01 00:00 UTC"),
+        (951_782_400, "2000-02-29 00:00 UTC"),
+        (951_868_799, "2000-02-29 23:59 UTC"),
+        (1_709_164_800, "2024-02-29 00:00 UTC"),
+        (4_107_542_340, "2100-02-28 23:59 UTC"),
+        (253_402_300_799, "9999-12-31 23:59 UTC"),
+        (1_797_370_000, "2026-12-15 21:26 UTC"),
+    ] {
+        assert_eq!(fuzz::format_utc(secs), expected, "{secs}");
+    }
+    let stamp = "<text x='8' y='20'>annotated by Model at abcd1234, {{utc}}</text>";
+    let (expanded, count) = fuzz::expand_anchors_at(stamp, [64, 32], None, 1_797_370_000).unwrap();
+    assert_eq!(count, 1);
+    assert_eq!(
+        expanded,
+        "<text x='8' y='20'>annotated by Model at abcd1234, 2026-12-15 21:26 UTC</text>"
+    );
+    assert!(
+        fuzz::sanitize_svg(&expanded).is_ok(),
+        "the stamp passes the allowlist"
+    );
+    // It is text: as a coordinate, the allowlist refuses it.
+    let (misused, _) = fuzz::expand_anchors_at(
+        "<rect x='{{utc}}' width='4' height='4'/>",
+        [64, 32],
+        None,
+        0,
+    )
+    .unwrap();
+    assert!(fuzz::sanitize_svg(&misused).is_err(), "{misused}");
+}
+
+/// The calendar by counting: whole years, then whole months, from 1970.
+fn naive_utc(secs: u64) -> String {
+    let leap = |y: u64| (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400);
+    let (mut days, minutes) = (secs / 86_400, secs % 86_400 / 60);
+    let mut year = 1970;
+    while days >= if leap(year) { 366 } else { 365 } {
+        days -= if leap(year) { 366 } else { 365 };
+        year += 1;
+    }
+    let lengths = [
+        31,
+        if leap(year) { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    let mut month = 0;
+    while days >= lengths[month] {
+        days -= lengths[month];
+        month += 1;
+    }
+    format!(
+        "{year:04}-{:02}-{:02} {:02}:{:02} UTC",
+        month + 1,
+        days + 1,
+        minutes / 60,
+        minutes % 60
+    )
+}
+
+proptest! {
+    #[test]
+    fn utc_matches_a_day_count(secs in 0u64..253_402_300_800) {
+        prop_assert_eq!(fuzz::format_utc(secs), naive_utc(secs));
+    }
+}
+
+/// `{{harness}}` writes `bevy_mcp_harness <version>` into the stamp — escaped, since an
+/// unreleased build's version is `<unreleased>`, which would otherwise parse as a tag.
+#[test]
+fn harness_expands_to_the_name_and_version() {
+    let version = bevy_mcp_harness::HARNESS_VERSION;
+    assert!(
+        version == "<unreleased>" || version == env!("CARGO_PKG_VERSION"),
+        "{version}"
+    );
+    let stamp = "<text x='8' y='20'>{{harness}}</text>";
+    let (expanded, _) = fuzz::expand_anchors_at(stamp, [64, 32], None, 0).unwrap();
+    let escaped = version.replace('<', "&lt;").replace('>', "&gt;");
+    assert_eq!(
+        expanded,
+        format!("<text x='8' y='20'>bevy_mcp_harness {escaped}</text>")
+    );
+    let body = fuzz::sanitize_svg(&expanded).expect("the stamp passes the allowlist");
+    assert!(
+        body.contains(&format!("bevy_mcp_harness {escaped}")),
+        "{body}"
+    );
+    let png = fuzz::annotate_png(&fuzz::tiny_png_bytes(64, 32), &expanded);
+    assert!(png.is_ok(), "it renders: {png:?}");
+}

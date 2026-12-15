@@ -78,9 +78,13 @@ static DEJAVU_SANS_BOLD: &[u8] = include_bytes!("../assets/fonts/DejaVuSans-Bold
 pub(crate) type UiAnchor = (u64, Option<String>, Option<String>, [f64; 4]);
 
 /// The rectangles an overlay can anchor to: one capture's tables, `[x, y, w, h]` in capture
-/// pixels.
+/// pixels — and `now`, the time `{{utc}}` writes.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Anchors {
+    /// Unix seconds, read when the annotation is requested: `{{utc}}` expands to it. An agent
+    /// stamping its image (playtest guide §6a) needs the time; one without a shell can't
+    /// read a clock, and a time an agent writes by hand is often wrong.
+    pub(crate) now: u64,
     pub(crate) image: [f64; 2],
     pub(crate) entities: Vec<(u64, Option<String>, [f64; 4])>,
     pub(crate) ui: Vec<UiAnchor>,
@@ -108,6 +112,7 @@ impl Anchors {
     /// without an id or a well-formed rect are skipped.
     pub(crate) fn from_sidecar(size: [u32; 2], sidecar: Option<&Value>) -> Self {
         let mut anchors = Anchors {
+            now: unix_now(),
             image: [size[0] as f64, size[1] as f64],
             ..Default::default()
         };
@@ -308,6 +313,49 @@ fn resolve_anchor(inner: &str, anchors: &Anchors) -> Result<f64, String> {
     ))
 }
 
+/// `secs` after the Unix epoch as UTC calendar parts `[year, month, day, hour, minute,
+/// second]` (the proleptic Gregorian calendar, Howard Hinnant's `civil_from_days`).
+pub(crate) fn utc_parts(secs: u64) -> [i64; 6] {
+    let days = (secs / 86_400) as i64;
+    let second_of_day = (secs % 86_400) as i64;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted_month = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
+    let month = if shifted_month < 10 {
+        shifted_month + 3
+    } else {
+        shifted_month - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    [
+        year,
+        month,
+        day,
+        second_of_day / 3600,
+        second_of_day % 3600 / 60,
+        second_of_day % 60,
+    ]
+}
+
+/// `secs` after the Unix epoch as `2026-12-16 14:05 UTC` (to the minute: what `{{utc}}`
+/// writes on an image).
+pub(crate) fn format_utc(secs: u64) -> String {
+    let [year, month, day, hour, minute, _] = utc_parts(secs);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+/// The current time, Unix seconds (0 if the clock reads before 1970).
+pub(crate) fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
 /// A number as it goes into the SVG: two decimals at most, never `-0`.
 fn format_number(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;
@@ -318,7 +366,8 @@ fn format_number(value: f64) -> String {
     }
 }
 
-/// Replaces every `{{…}}` anchor in `svg` with its number. Returns the expanded text and the
+/// Replaces every `{{…}}` anchor in `svg` with its number (`{{utc}}`: the time, and
+/// `{{harness}}`: `bevy_mcp_harness <version>`, as text). Returns the expanded text and the
 /// number of anchors. An unclosed `{{`, an unknown or ambiguous reference, more than
 /// [`MAX_ANCHORS`] anchors, or an expansion over [`MAX_EXPANDED_BYTES`] is an error naming it.
 pub(crate) fn expand_anchors(svg: &str, anchors: &Anchors) -> Result<(String, usize), String> {
@@ -339,7 +388,17 @@ pub(crate) fn expand_anchors(svg: &str, anchors: &Anchors) -> Result<(String, us
         if count > MAX_ANCHORS {
             return Err(format!("more than {MAX_ANCHORS} anchors"));
         }
-        out.push_str(&format_number(resolve_anchor(inner, anchors)?));
+        if inner.trim() == "utc" {
+            out.push_str(&format_utc(anchors.now));
+        } else if inner.trim() == "harness" {
+            // Text content: `<unreleased>` must not parse as a tag.
+            let version = crate::HARNESS_VERSION
+                .replace('<', "&lt;")
+                .replace('>', "&gt;");
+            out.push_str(&format!("bevy_mcp_harness {version}"));
+        } else {
+            out.push_str(&format_number(resolve_anchor(inner, anchors)?));
+        }
         if out.len() > MAX_EXPANDED_BYTES {
             return Err(format!(
                 "the overlay is over {MAX_EXPANDED_BYTES} bytes with its anchors expanded"

@@ -15,6 +15,7 @@ categories = ["game-development", "development-tools::testing"]
 # `[[test]]` targets below are dropped from the published manifest (their files aren't packaged).
 include = [
     "/src/**/*.rs",
+    "/build.rs",
     "/assets/fonts/*",
     "/examples/headless.rs",
     "/docs/agents/skills/playtest.md",

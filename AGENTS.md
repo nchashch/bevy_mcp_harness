@@ -75,7 +75,7 @@ Three layers, in one data flow:
    `crate::brp`; `brp/mod.rs` keeps the shared helpers. Handlers are plain systems
    registered into `RemoteMethods` in `BevyMcpHarnessPlugin::build`.
 3. **MCP server** (`src/mcp/`): rmcp Streamable HTTP (session-based: rmcp's default
-   `LocalSessionManager`), on `127.0.0.1:15710/mcp`. 26 built-in tools plus host
+   `LocalSessionManager`), on `127.0.0.1:15710/mcp`. 27 built-in tools plus host
    `extra_tools`, proxying to BRP over loopback HTTP via [`BrpClient`] (one shared connection
    pool, 30 s per-call timeout). Results are compact JSON text; a failed BRP call (the game
    said no) is a tool result with `isError: true`, a malformed call a JSON-RPC error.
@@ -85,19 +85,20 @@ Three layers, in one data flow:
    `extra_tools`; `enable_tools` adds `TOOL_GROUPS` to that session's list (`scene`:
    `cameras`, `entities_on_screen`, `click_entity`, `aim_at`; `world`: `find_entities`,
    `inspect`, `set_value`; `time`: `time_control`, `step_frames`; `input`: `gamepad_input`,
-   `input_sequence`; `checks`: `game_assert`, `plan_check`; `report`: `annotate`) and sends
+   `input_sequence`; `checks`: `game_assert`, `plan_check`; `report`: `annotate`, `utc_now`) and sends
    `notifications/tools/list_changed`. Every tool stays *callable* whether listed or not
    (`call_tool` routes through the full router; only `list_tools` uses the session's
    filtered one) — a client that never refreshes its list loses nothing but the schema.
    `McpHarnessConfig::tool_profile` (`ToolProfile::Core` default, `With(groups/tools)`,
    `All`) sets the starting list. Schemas are compacted (`compact_schema`: no `$schema`,
    `format`, `minimum: 0`; whitespace-collapsed descriptions) — the default `tools/list` is
-   ≈ 3k tokens, all 26 ≈ 6.3k. Each `GameTools` (one per MCP session) carries a `session` key
+   ≈ 3k tokens, all 27 ≈ 6.5k. Each `GameTools` (one per MCP session) carries a `session` key
    (`mcp-<n>`) that it passes as `client` to `game/ui`, `game/screenshot/get` and
    `game/logs`, so their read-state is per session.
    Each tool's description (what the agent reads in `tools/list`) is a const in
    `mcp/descriptions.rs`; change it with the tool. The play tools (`enable_tools`, `logs`,
-   `click_entity`, `aim_at`, world `wait_until`, `annotate`) live in `mcp/play.rs`.
+   `click_entity`, `aim_at`, world `wait_until`, `annotate`, `utc_now`) live in `mcp/play.rs`.
+   `utc_now` reads the process clock in the MCP handler (no `World`, so no BRP round trip).
    `read_guide` serves the agent guides bundled into the binary at compile time
    (`include_str!` of `docs/agents/skills/playtest.md`, `docs/agents/skills/bugreport.md`,
    `AGENTS.md`, `README.md`) — whole document, one `## ` section by number/title prefix, or an
@@ -193,7 +194,7 @@ PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unc
 still serves an image), `game/entities_on_screen` (the example's five meshes, `red_cube` left of
 center and `metal_sphere` right — render-less too), `debug_view` `depth` then `normals` with
 `--features render_debug -- --render` (both show the scene, neither is black). MCP:
-`tools/list` shows 13 tools (12 core + the example's `demo_button`; 27 after `enable_tools
+`tools/list` shows 13 tools (12 core + the example's `demo_button`; 28 after `enable_tools
 {"groups":["all"]}`), `tools/call
 demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"6"}` returns
 the Screenshots section, `tools/call annotate` with an anchored `<rect>` on a capture
@@ -374,6 +375,19 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `write_sidecar` adds `ui` and `marks` for this), never the live game. Fonts: the bundled
   DejaVu Sans (regular + bold, `assets/fonts/`, *not* in LFS — `include_bytes!` of an LFS
   pointer would compile) is every generic family; system fonts load once as a fallback.
+- **The harness version is decided at build time** (`build.rs` → `HARNESS_VERSION`, reported
+  as `client_info` `harness_version` and by the `{{harness}}` anchor): the crate version only
+  when the build is that release — a published package (cargo puts `.cargo_vcs_info.json` in
+  every package) or a checkout at the `v<version>` tag with clean tracked files — and
+  `<unreleased>` otherwise. `Cargo.toml` keeps the last release's number while `main` moves
+  ahead, so reporting it alone labelled unreleased code as the release. `/build.rs` must stay
+  in the package `include` list. `{{harness}}` writes the version XML-escaped (`&lt;unreleased&gt;`).
+- **`{{utc}}` and `{{harness}}` are the text anchors**: `{{utc}}` expands to the time the annotation was requested
+  (`Anchors::now`, `annotate::format_utc`: `2026-12-16 14:05 UTC`, a hand-rolled
+  `civil_from_days` — no date crate), for the stamp every annotated image carries (playtest
+  §6a step 4). Placed in an attribute it fails the allowlist like any non-number. `utc_now`
+  shares `annotate::utc_parts`; `tests/annotate.rs` checks both against `date -u` values and a
+  day-counting oracle.
 - **Step scripts** (`game/time` `step` `inputs`/`record`/`until`): everything is validated
   before anything is mutated (`input::validate_device_call` runs the device methods' own
   param parsing; `world::ValueRef::resolve` checks names and takes a first reading). A
