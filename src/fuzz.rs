@@ -945,6 +945,18 @@ fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
     let schema = arbitrary_object(u, 3)?;
     let once = compact_schema(&schema);
     assert_eq!(compact_schema(&once), once, "compacting is idempotent");
+    // Unknown arguments: arbitrary schemas never panic; on a plain properties schema the
+    // verdict is exactly "some key isn't declared".
+    let args = arbitrary_object(u, 1)?;
+    let _ = unknown_arguments("t", &schema, &args);
+    let properties = arbitrary_object(u, 0)?;
+    let plain = json!({"type": "object", "properties": properties});
+    let verdict = unknown_arguments("t", plain.as_object().unwrap(), &args);
+    assert_eq!(
+        verdict.is_some(),
+        args.keys().any(|key| !properties.contains_key(key)),
+        "{verdict:?}"
+    );
     assert!(!once.contains_key("$schema") && !once.contains_key("format"));
     let entity: Option<u64> = u.arbitrary()?;
     let component: Option<String> = u.arbitrary()?;
@@ -1418,6 +1430,21 @@ pub fn click_points(target: &Value, viewport: &Value) -> Vec<[f64; 2]> {
 
 pub fn compact_schema(schema: &Map<String, Value>) -> Map<String, Value> {
     crate::mcp::compact_schema(schema)
+}
+
+/// `tools/call`'s unknown-argument check: the error message, or `None` when every argument
+/// is declared by `schema`.
+pub fn unknown_arguments(
+    tool: &str,
+    schema: &Map<String, Value>,
+    args: &Map<String, Value>,
+) -> Option<String> {
+    crate::mcp::unknown_arguments(tool, schema, args)
+}
+
+/// Levenshtein distance (the unknown-argument check's "did you mean").
+pub fn edit_distance(a: &str, b: &str) -> usize {
+    crate::mcp::edit_distance(a, b)
 }
 
 /// `wait_until`'s world condition: the inspect params it reads (`Err` = invalid params).

@@ -1127,6 +1127,80 @@ impl GameTools {
     }
 }
 
+/// The arguments `args` passes that `schema` (a tool's input schema) doesn't declare, as the
+/// error an agent reads — `None` when every argument is known. serde ignores unknown fields, so
+/// a misspelt argument (`debug_view` for `debug_views`) silently did nothing: the call ran
+/// without it and looked like it had worked. The message names the nearest declared argument
+/// and lists them all. A schema this can't read exactly (combinators, `additionalProperties`
+/// allowed or a schema of its own) accepts everything, as before.
+pub(crate) fn unknown_arguments(
+    tool: &str,
+    schema: &serde_json::Map<String, Value>,
+    args: &serde_json::Map<String, Value>,
+) -> Option<String> {
+    if ["allOf", "anyOf", "oneOf", "$ref", "patternProperties"]
+        .iter()
+        .any(|key| schema.contains_key(*key))
+        || schema
+            .get("additionalProperties")
+            .is_some_and(|extra| *extra != json!(false))
+    {
+        return None;
+    }
+    let known: Vec<&str> = match schema.get("properties") {
+        Some(Value::Object(properties)) => properties.keys().map(String::as_str).collect(),
+        Some(_) => return None,
+        None => Vec::new(),
+    };
+    let unknown: Vec<&str> = args
+        .keys()
+        .map(String::as_str)
+        .filter(|name| !known.contains(name))
+        .collect();
+    let first = *unknown.first()?;
+    let names = |list: &[&str]| {
+        list.iter()
+            .map(|name| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut message = format!(
+        "{tool}: unknown argument{} {}",
+        if unknown.len() == 1 { "" } else { "s" },
+        names(&unknown)
+    );
+    let nearest = known
+        .iter()
+        .map(|name| (edit_distance(first, name), *name))
+        .filter(|(distance, name)| *distance <= 2.max(name.len() / 4))
+        .min();
+    if let Some((_, name)) = nearest {
+        message.push_str(&format!(" — did you mean `{name}`?"));
+    }
+    if known.is_empty() {
+        message.push_str(&format!("; {tool} takes no arguments"));
+    } else {
+        message.push_str(&format!("; {tool} takes {}", names(&known)));
+    }
+    Some(message)
+}
+
+/// Levenshtein distance over chars (argument names are short).
+pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitution = previous + usize::from(ca != *cb);
+            previous = row[j + 1];
+            row[j + 1] = substitution.min(row[j] + 1).min(row[j + 1] + 1);
+        }
+    }
+    row[b.len()]
+}
+
 /// An input schema as `tools/list` serves it: without what an agent doesn't act on — the
 /// `$schema` URI, integer `format`s, `minimum: 0` on unsigned fields — and with the doc
 /// comments' line breaks folded. Every listed schema is read on every agent turn; this cut
@@ -1922,6 +1996,7 @@ impl GameTools {
 // through the full `self.router`, so an unlisted tool still answers when called by name.
 #[rmcp::tool_handler(router = self.listed_router())]
 impl rmcp::ServerHandler for GameTools {
+    /// Rejects arguments the tool doesn't declare ([`unknown_arguments`]) as `invalid params`.
     /// Routes the call, then turns a tool's *execution* failure (`internal error`, -32603 —
     /// the app answered with an error, a capture timed out, no node matched) into an
     /// `isError: true` result carrying the message. As a JSON-RPC error, clients render it
@@ -1932,6 +2007,15 @@ impl rmcp::ServerHandler for GameTools {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        if let Some(tool) = self.router.get(&request.name)
+            && let Some(message) = unknown_arguments(
+                &request.name,
+                &tool.input_schema,
+                &request.arguments.clone().unwrap_or_default(),
+            )
+        {
+            return Err(ErrorData::invalid_params(message, None));
+        }
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         match self.router.call(call).await {
             Err(error) if error.code == rmcp::model::ErrorCode::INTERNAL_ERROR => Ok(

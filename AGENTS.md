@@ -79,6 +79,11 @@ Three layers, in one data flow:
    `extra_tools`, proxying to BRP over loopback HTTP via [`BrpClient`] (one shared connection
    pool, 30 s per-call timeout). Results are compact JSON text; a failed BRP call (the game
    said no) is a tool result with `isError: true`, a malformed call a JSON-RPC error.
+   **An argument the tool's schema doesn't declare is `invalid params`** (`call_tool` →
+   `unknown_arguments`, for built-ins and `extra_tools` alike, naming the nearest declared
+   name): serde drops unknown fields, so `screenshot {"debug_view": …}` once took a plain
+   capture without a word. Schemas with combinators or open `additionalProperties` are not
+   checked.
    **A session lists the core tools first** (`mcp/play.rs` `CORE_TOOLS`: `client_info`,
    `game_state`, `ui_tree`, `screenshot`, `click_node`, `keyboard_input`, `type_text`,
    `mouse_input`, `wait_until`, `logs`, `read_guide`, `enable_tools` — 12) plus the host's

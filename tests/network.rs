@@ -588,6 +588,15 @@ fn mcp_tools_do_what_they_say() {
             .request("tools/call", json!({"name": "annotate", "arguments": {"svg": "<use href='#a'/>", "path": capture}}))
             .await;
         assert_eq!(refused["result"]["isError"], json!(true), "{refused}");
+        // A misspelt argument is a caller mistake, not silently dropped: `debug_view` (the BRP
+        // name) on the MCP screenshot tool, whose argument is `debug_views`.
+        let misspelt = mcp
+            .request("tools/call", json!({"name": "screenshot", "arguments": {"debug_view": "physics"}}))
+            .await;
+        assert_eq!(misspelt["error"]["code"], json!(-32602), "{misspelt}");
+        assert!(misspelt["error"]["message"].as_str().unwrap().contains("did you mean `debug_views`?"), "{misspelt}");
+        let extra = mcp.request("tools/call", json!({"name": "utc_now", "arguments": {"tz": "UTC"}})).await;
+        assert_eq!(extra["error"]["code"], json!(-32602), "{extra}");
         // utc_now: the clock, three ways that agree; {{utc}} writes it into an overlay.
         let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let before = clock();

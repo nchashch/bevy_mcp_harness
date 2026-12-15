@@ -226,6 +226,11 @@ with the bugs it found.
 
 ### Changed
 
+- **MCP tools reject arguments they don't declare** (`invalid params`, -32602). The error
+  names the nearest real argument and lists them all. A misspelt argument used to be dropped
+  without a word: `screenshot {"debug_view": "physics"}` took a plain capture, because the
+  tool's argument is `debug_views`. This applies to host `extra_tools` too. A client that
+  sent extra fields on purpose now gets an error.
 - The demo games open a window by default, playable with a keyboard and mouse while an agent
   plays over MCP: `--offscreen` renders without a window (the old `--render`), `--no-render`
   runs without a GPU (the old default). `fps_3d` captures the mouse on a click (Esc releases

@@ -664,3 +664,102 @@ fn world_waits_name_one_value_and_a_comparable_operand() {
     );
     assert!(ok(None, None, Some("Score"), Some("zz"), Some(json!(1))).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// tools/call: unknown arguments
+// ---------------------------------------------------------------------------
+
+/// An independent Levenshtein: the full DP table.
+fn levenshtein(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut table = vec![vec![0; b.len() + 1]; a.len() + 1];
+    for (i, row) in table.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in table[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            table[i][j] = (table[i - 1][j] + 1)
+                .min(table[i][j - 1] + 1)
+                .min(table[i - 1][j - 1] + cost);
+        }
+    }
+    table[a.len()][b.len()]
+}
+
+proptest! {
+    #[test]
+    fn edit_distance_matches_the_table(a in "[a-z_é]{0,12}", b in "[a-z_é]{0,12}") {
+        prop_assert_eq!(fuzz::edit_distance(&a, &b), levenshtein(&a, &b));
+    }
+
+    /// A call is refused exactly when it passes a name the schema doesn't declare, and the
+    /// message names every such argument and every declared one.
+    #[test]
+    fn unknown_arguments_are_exactly_the_undeclared_ones(
+        declared in prop::collection::btree_set("[a-z_]{1,10}", 0..6),
+        passed in prop::collection::btree_set("[a-z_]{1,10}", 0..6),
+    ) {
+        let properties: Map<String, Value> =
+            declared.iter().map(|name| (name.clone(), json!({"type": "string"}))).collect();
+        let schema = json!({"type": "object", "properties": properties});
+        let args: Map<String, Value> = passed.iter().map(|name| (name.clone(), json!(1))).collect();
+        let verdict = fuzz::unknown_arguments("tool", schema.as_object().unwrap(), &args);
+        let unknown: Vec<&String> = passed.iter().filter(|name| !declared.contains(*name)).collect();
+        prop_assert_eq!(verdict.is_some(), !unknown.is_empty());
+        if let Some(message) = verdict {
+            for name in unknown {
+                prop_assert!(message.contains(&format!("`{name}`")), "{}", message);
+            }
+            for name in &declared {
+                prop_assert!(message.contains(&format!("`{name}`")), "{}", message);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_misspelt_argument_names_the_real_one() {
+    let schema = json!({"type": "object", "properties": {
+        "label": {}, "crop": {}, "max_dimension": {}, "debug_views": {}, "marks": {}
+    }});
+    let args = json!({"debug_view": ["physics"]});
+    let message = fuzz::unknown_arguments(
+        "screenshot",
+        schema.as_object().unwrap(),
+        args.as_object().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        message
+            .starts_with("screenshot: unknown argument `debug_view` — did you mean `debug_views`?"),
+        "{message}"
+    );
+    // No arguments declared: any argument is refused, and nothing is suggested.
+    let none = json!({"type": "object"});
+    let message = fuzz::unknown_arguments(
+        "utc_now",
+        none.as_object().unwrap(),
+        args.as_object().unwrap(),
+    )
+    .unwrap();
+    assert!(
+        message.ends_with("utc_now takes no arguments") && !message.contains("did you mean"),
+        "{message}"
+    );
+    // Schemas that allow more, or that this can't read exactly, accept everything.
+    for open in [
+        json!({"type": "object", "properties": {}, "additionalProperties": true}),
+        json!({"type": "object", "properties": {}, "additionalProperties": {"type": "number"}}),
+        json!({"oneOf": [{"type": "object"}]}),
+    ] {
+        assert_eq!(
+            fuzz::unknown_arguments("t", open.as_object().unwrap(), args.as_object().unwrap()),
+            None,
+            "{open}"
+        );
+    }
+}
