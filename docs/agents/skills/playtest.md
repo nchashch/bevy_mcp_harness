@@ -688,6 +688,9 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
         `text "…" runs past the panel behind it on the right by 42 px`. Widen the panel by
         that amount plus your padding (or shorten the line) and annotate again; a panel
         warning is never acceptable in a report image.
+     5. Look for panels overlapping each other or the game's own HUD: shapes aren't
+        checked, only text. Corners are the usual place for a second plate; keep them
+        clear of the caption.
 3. **Look at what you made.** The tool returns the result (downscaled to `max_dimension`,
    1024 by default) — check that it says what you meant before you put it in a report.
 4. **Naming and provenance**: the result is `<capture>-<label>.png` beside the capture (full
