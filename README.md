@@ -1,6 +1,27 @@
 # bevy_mcp_harness
 
-![What an agent sees in the fps_3d example: a first-person room with targets, a door, and the agent's yellow cursor](./docs/screenshots/fps_3d.png)
+![A frame of the quest_3d demo annotated by an AI agent: the hero, two goblins, the gate key and the castle gate boxed and labelled, a dashed route from the hero to the key and on to the gate, and a caption with the plan](./docs/screenshots/quest_3d-annotated.png)
+
+Above: a frame of the `quest_3d` demo game, annotated by an LLM agent (Claude Code) while it
+played the game through this plugin's MCP tools. The agent paused the game, opened the chest
+with a click, took the screenshot, and drew the boxes, labels, route and caption with the
+`annotate` tool. Each shape is anchored to an entity's screen position, which the harness
+recorded with that frame, so nothing was placed by hand. Then the agent played its plan: it
+walked to the key in short steps, was caught twice by `goblin_1` on the way, and got through the
+gate with one heart left. The game's own log of that run, as the agent read it with the `logs`
+tool:
+
+```jsonc
+// logs {"level": "info", "target": "quest_3d", "since": 0}
+{"entries": [
+  {"frame": 89,   "level": "info", "message": "opened the chest: +50 gold",         "seq": 9,  "target": "quest_3d"},
+  {"frame": 3009, "level": "warn", "message": "hero hit by goblin_1: 2 hearts left", "seq": 13, "target": "quest_3d"},
+  {"frame": 3524, "level": "info", "message": "picked up the gate key",             "seq": 14, "target": "quest_3d"},
+  {"frame": 3616, "level": "warn", "message": "hero hit by goblin_1: 1 hearts left", "seq": 15, "target": "quest_3d"},
+  {"frame": 3875, "level": "info", "message": "the gate opens",                     "seq": 16, "target": "quest_3d"},
+  {"frame": 3981, "level": "info", "message": "the hero entered the castle",        "seq": 17, "target": "quest_3d"}
+], "missed": 0, "next": 17, "omitted": 0}
+```
 
 Let an AI agent play your [Bevy](https://bevyengine.org) game.
 
@@ -159,7 +180,7 @@ annotated image is saved next to the original capture, which is never changed.
 
 ## Demo games
 
-Three small games in `examples/` show the tools on different kinds of game. Each file starts
+Four small games in `examples/` show the tools on different kinds of game. Each file starts
 with a walkthrough of what an agent can do with it. `tests/demos.rs` follows those
 walkthroughs in CI, so they stay true.
 
@@ -168,6 +189,7 @@ walkthroughs in CI, so they stay true.
 | `menu_ui` | Main menu → settings (text field, slider, checkbox, a scrolling list of 30 levels) → HUD → pause menu | Reading widget state, clicking classic and widget buttons, scrolling, typing, UI diffs, checking results |
 | `arena_2d` | Top-down 2D: collect coins and dodge patrolling enemies | Pausing, frame stepping with scripted input, recording values per frame, stopping on a condition, the game's log, and reading a game that exposes nothing on purpose: it only derives `Reflect` |
 | `fps_3d` | First-person room: shoot targets, open a door, reach the exit | Cameras, `aim_at`, clicking 3D objects with `click_entity`, stepping a walk |
+| `quest_3d` | Third-person castle courtyard: dodge goblins, find the key, open the gate (the screenshot at the top) | The default state snapshot of a reflected game, mesh picking, setting up a test with `set_value`, the log as a record of a run, annotated captures |
 
 ```sh
 cargo run --example menu_ui -- --render    # renders offscreen, so screenshots work

@@ -1,4 +1,4 @@
-//! The demo games (`examples/menu_ui.rs`, `arena_2d.rs`, `fps_3d.rs`), played over MCP the
+//! The demo games (`examples/menu_ui.rs`, `arena_2d.rs`, `fps_3d.rs`, `quest_3d.rs`), played over MCP the
 //! way their doc comments describe: each test launches the built example render-less on free
 //! ports and drives it through the real MCP listener, checking every action against the
 //! game's own state. The examples are the documentation of what an agent can do; this keeps
@@ -36,7 +36,7 @@ fn free_port() -> u16 {
         .expect("a free loopback port")
 }
 
-const DEMOS: [&str; 3] = ["menu_ui", "arena_2d", "fps_3d"];
+const DEMOS: [&str; 4] = ["menu_ui", "arena_2d", "fps_3d", "quest_3d"];
 
 /// The demo's executable, freshly built (once per test binary, all three together).
 fn example_binary(name: &str) -> std::path::PathBuf {
@@ -427,6 +427,126 @@ struct Mcp {
     url: String,
     session: String,
     next_id: u64,
+}
+
+#[test]
+fn quest_3d_walkthrough() {
+    runtime().block_on(async {
+        let mut demo = launch("quest_3d").await;
+        demo.call(
+            "enable_tools",
+            json!({"groups": ["scene", "world", "time"]}),
+        )
+        .await;
+        demo.call("time_control", json!({"action": "pause"})).await;
+        let quest = json!({"hearts": 3, "gold": 0, "has_key": false, "gate_open": false});
+        let state = demo.call("game_state", json!({})).await;
+        assert_eq!(
+            (&state["states"]["Phase"], &state["resources"]["Quest"]),
+            (&json!("Playing"), &quest),
+            "{state}"
+        );
+
+        // The chest opens on a click: mesh picking, render-less.
+        let clicked = demo.call("click_entity", json!({"name": "chest"})).await;
+        assert_eq!(
+            clicked["state"]["resources"]["Quest"]["gold"],
+            json!(50),
+            "{clicked}"
+        );
+
+        // 30 frames holding A: exactly 2 m to the left at 4 m/s.
+        let hero = demo
+            .call("find_entities", json!({"name_contains": "hero"}))
+            .await["entities"][0]["entity"]
+            .clone();
+        let at = json!({"entity": hero, "components": ["Transform"], "path": ".translation"});
+        let start = demo.call("inspect", at.clone()).await;
+        demo.call("step_frames", json!({"frames": 30, "hold_keys": ["KeyA"]}))
+            .await;
+        let end = demo.call("inspect", at.clone()).await;
+        let x = |v: &Value| v["value"][0].as_f64().unwrap_or_else(|| panic!("{v}"));
+        assert!((x(&start) - x(&end) - 2.0).abs() < 1e-3, "{start} → {end}");
+
+        let goblins = demo
+            .call("find_entities", json!({"name_contains": "goblin"}))
+            .await;
+        assert_eq!(goblins["total"], json!(3), "{goblins}");
+        let goblin = demo
+            .call(
+                "inspect",
+                json!({"entity": goblins["entities"][0]["entity"], "components": ["Goblin"]}),
+            )
+            .await;
+        assert!(
+            goblin["components"]["Goblin"]["chasing"].is_boolean(),
+            "{goblin}"
+        );
+
+        // Set up the end game directly: onto the key, then in front of the gate.
+        let place = |x: f64, z: f64| [(".translation.x", x), (".translation.z", z)];
+        for (path, value) in place(5.2, -1.4) {
+            demo.call(
+                "set_value",
+                json!({"entity": hero, "component": "Transform", "path": path, "value": value}),
+            )
+            .await;
+        }
+        let stepped = demo.call("step_frames", json!({"frames": 1})).await;
+        assert_eq!(
+            stepped["state"]["resources"]["Quest"]["has_key"],
+            json!(true),
+            "{stepped}"
+        );
+        for (path, value) in place(0.0, -10.0) {
+            demo.call(
+                "set_value",
+                json!({"entity": hero, "component": "Transform", "path": path, "value": value}),
+            )
+            .await;
+        }
+        let walked = demo
+            .call(
+                "step_frames",
+                json!({
+                    "frames": 120, "hold_keys": ["KeyW"],
+                    "until": {"resource": "Quest", "path": ".gate_open", "op": "eq", "value": true},
+                }),
+            )
+            .await;
+        assert_eq!(
+            (&walked["stopped_by"], &walked["stepped"]),
+            (&json!("until"), &json!(1)),
+            "{walked}"
+        );
+        // 3.5 m through the gate at 4 m/s: 53 frames to cross z = -13.5.
+        let walked = demo
+            .call("step_frames", json!({"frames": 60, "hold_keys": ["KeyW"]}))
+            .await;
+        assert_eq!(walked["state"]["states"]["Phase"], json!("Won"), "{walked}");
+
+        // The game's own account of the run.
+        let logs = demo
+            .call(
+                "logs",
+                json!({"level": "info", "target": "quest_3d", "since": 0}),
+            )
+            .await;
+        let messages: Vec<&str> = logs["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|e| e["message"].as_str())
+            .collect();
+        for line in [
+            "opened the chest: +50 gold",
+            "picked up the gate key",
+            "the gate opens",
+            "the hero entered the castle",
+        ] {
+            assert!(messages.contains(&line), "{line:?} not in {messages:?}");
+        }
+    });
 }
 
 fn message_of(content_type: &str, body: &str) -> Option<Value> {

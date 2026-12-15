@@ -110,10 +110,11 @@ without binding ports); `src/headless.rs` owns the render-less/offscreen support
 `src/fuzz.rs` (feature `fuzzing`, `#[doc(hidden)]`, not semver) is the test/fuzz glue:
 `BrpHarness` (the real methods in-process), `spawn_server`, the fuzz entry points, wrappers
 over internal validators. `examples/headless.rs` is the canonical host
-composition and the smoke-test fixture. Three demo games show the tools on real game shapes
+composition and the smoke-test fixture. Four demo games show the tools on real game shapes
 and are played over MCP by `tests/demos.rs`: `menu_ui` (menus, widgets, a scroll list,
 typing), `arena_2d` (real-time 2D, no state hook — pause, step, inspect), `fps_3d`
-(first-person 3D — camera, aiming, mesh picking). They share `examples/shared/host.rs`; each
+(first-person 3D — camera, aiming, mesh picking), `quest_3d` (third-person 3D, no state hook —
+set_value set-ups, the log as a run's record; the README's annotated screenshot). They share `examples/shared/host.rs`; each
 file's doc comment lists the agent walkthrough the test runs.
 
 ## Extension points (host apps)
@@ -143,7 +144,7 @@ Both work after the plugin was added as a normal cargo dependency — no forking
 cargo build --examples                 # the lib + examples/headless.rs + the demo games
 cargo run -q --example headless        # render-less host: no wgpu, no window
 cargo run -q --example headless -- --render   # + render plugins (real Vulkan, offscreen)
-cargo run -q --example menu_ui -- --render    # also arena_2d, fps_3d (render-less without)
+cargo run -q --example menu_ui -- --render    # also arena_2d, fps_3d, quest_3d (render-less without)
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 scripts/fuzz.sh <brp|pure> [seconds]   # cargo-fuzz (nightly + cargo-fuzz installed)
 scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
@@ -158,7 +159,7 @@ renders against pixel sets), `arbtest` (arbitrary bytes through both fuzz target
 listeners over loopback: malformed bodies, hostile tool arguments, broken sessions, foreign
 `Host`; `mcp_tools_do_what_they_say` checks every tool's effect against the app — extend it
 when a tool changes; it also pins the upstream BRP hole, so it fails when `bevy_remote`
-closes it), `demos` (builds the three demo games with `$CARGO build --example` and plays each
+closes it), `demos` (builds the four demo games with `$CARGO build --example` and plays each
 over MCP, render-less, checking every action against the game — the examples' doc comments
 are its script; `cargo test --all-targets` alone would leave a stale example binary).
 Fuzz targets (`testing/fuzz/libfuzzer/`, excluded from the package): `brp` (method calls +
@@ -457,7 +458,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `inspect`.
 - The canonical example's UI is a single button (over a static scene of five named
   primitives, two lights and `main_camera`); the demo games cover menus, widgets, scrolling,
-  2D and first-person 3D. Text is exercised through the default font only. CJK /
+  2D, first- and third-person 3D. Text is exercised through the default font only. CJK /
   missing-glyph behavior of the `game/ui` text dump is inherited from bevy_text and untested
   here.
 - Screenshots are verified on one real GPU (NVIDIA, Vulkan) and the render-less path; no

@@ -25,6 +25,9 @@ with the bugs it found.
 
 ### Added
 
+- `examples/quest_3d.rs`, a fourth demo game: a third-person castle courtyard (goblins, a key,
+  a gate, a chest) played over MCP by `tests/demos.rs`. The README opens with a frame of it
+  annotated by an agent, and the game's log of that run.
 - **Annotated screenshots** — `game/annotate` + `game/annotate/get` (MCP `annotate`, group
   `report`): the agent writes SVG in the capture's pixels, with anchors
   (`{{e:enemy_0.cx}}`, `{{ui:Play.bottom+8}}`, `{{m:3.x}}`, `{{image.w-200}}`) resolved from
