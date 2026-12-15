@@ -291,9 +291,19 @@ fn text_contains_needs_a_string_needle() {
 // ---------------------------------------------------------------------------
 
 fn ui_node() -> impl Strategy<Value = Value> {
-    (any::<bool>(), "[A-Za-z ]{0,6}", 0u64..6, (0i32..1000, 0i32..1000, 0i32..300, 0i32..300))
-        .prop_map(|(clickable, text, entity, (x, y, w, h))| {
-            json!({"clickable": clickable, "text": text, "entity": entity, "rect": [x, y, w, h]})
+    (
+        any::<bool>(),
+        "[A-Za-z ]{0,6}",
+        prop::option::of("[A-Za-z_]{0,6}"),
+        0u64..6,
+        (0i32..1000, 0i32..1000, 0i32..300, 0i32..300),
+    )
+        .prop_map(|(clickable, text, name, entity, (x, y, w, h))| {
+            let mut node = json!({"clickable": clickable, "text": text, "entity": entity, "rect": [x, y, w, h]});
+            if let Some(name) = name {
+                node["name"] = json!(name);
+            }
+            node
         })
 }
 
@@ -320,8 +330,11 @@ proptest! {
                 (got, want) => panic!("selector result {:?}, oracle {want:?}", got.map(|(n, _)| n)),
             }
         };
+        // Text, value or name (the generated nodes carry text and sometimes a name).
         let by_text = nodes.iter().filter(clickable).find(|n| {
-            n["text"].as_str().unwrap().to_lowercase().contains(&needle)
+            [&n["text"], &n["name"]]
+                .iter()
+                .any(|field| field.as_str().is_some_and(|s| s.to_lowercase().contains(&needle)))
         });
         check(ClickSelector::from_params(Some(needle.clone()), None, None).unwrap(), by_text);
 

@@ -46,7 +46,8 @@ Three layers:
      empty object when the host registers no hook.
    - `game/client_info` — mode flags + surface ports; call first on a fresh session.
    - `game/cameras` — every camera: entity id (usable as `game/screenshot`'s `camera` param),
-     position, look angles, active flag.
+     world position, look angles, order, active flag, and `parent` for a camera attached to
+     another entity (a first-person eye).
    - `game/screenshot` / `game/screenshot/get` — async capture → full-resolution PNG on disk
      (persistent, human-browsable, with a `.json` state sidecar) → base64 on poll. Optional
      `label`, `crop` `[x,y,w,h]`, and `camera` params; `crop` and `max_dimension` shape only
@@ -65,9 +66,13 @@ Three layers:
    - `game/entities_on_screen` — the same entity-projection table standalone, without a
      capture (default camera: the topmost active 3D camera on the capture target).
    - `game/ui` — accessibility-tree dump: every laid-out node in back-to-front render order
-     with its rect in screenshot pixel space, text, clickability (`bevy_ui` `Interaction`),
-     pressed/hovered state, the hovered-entity set, and the mocked pointer's position. Read
-     this instead of OCR-ing screenshots.
+     with its **visible** rect in screenshot pixel space (cut to its scroll area; nodes
+     scrolled out are absent), text, clickability (classic `Interaction` buttons and every
+     `bevy_ui_widgets` widget), widget state (`name`, `role`, `value` — a text field's
+     contents, a slider's value —, `checked`, `focused`, `disabled`), pressed/hovered state,
+     the hovered-entity set, and the mocked pointer's position. Read this instead of OCR-ing
+     screenshots. Classic `Button` + `Interaction` menus work on the offscreen target too:
+     the harness drives `Interaction` there (upstream bevy only does it for windows).
    - `game/gamepad` — mocks a real gamepad's button/axis state on a synthetic gamepad entity,
      so injected state flows through the app's real binding resolution (dead zones, device
      selection) exactly like a human's controller: it sends the `RawGamepadEvent`s a
@@ -77,18 +82,33 @@ Three layers:
    - `game/keyboard` — a real key by exact `KeyCode` variant name
      (`{"key":"KeyW","pressed":true}`, or `{"reset":true}`), injected as the `KeyboardInput`
      message winit would send — `ButtonInput<KeyCode>` including `just_pressed`, plus
-     `ButtonInput<Key>` and text for text inputs.
+     `ButtonInput<Key>` and text for text inputs (US layout, a held Shift applied).
+   - `game/type` — a whole string (`{"text":"Bob 7!\n"}`, up to 2000 characters) as the key
+     presses that type it, Shift included; `\n` Enter, `\t` Tab, `\b` Backspace.
    - `game/mouse` — real `MouseButtonInput`/`MouseMotion`/`MouseWheel` messages (so
      `ButtonInput<MouseButton>` edges and the accumulators come from bevy's own systems),
      and drives `bevy_picking`'s `PointerInput` pipeline for cursor position and UI clicks
-     (`button` / `motion` / `move_to` / `wheel` / `reset`). Writing the input resources
-     directly doesn't work: bevy's input systems clear or overwrite them every frame.
+     (`button` / `motion` / `move_to` / `wheel` / `reset`; a negative wheel `y` scrolls
+     down). Writing the input resources directly doesn't work: bevy's input systems clear or
+     overwrite them every frame.
+   - `game/find` / `game/inspect` / `game/set` — the reflected world by short type names:
+     find entities by name and components, read an entity's components or a resource, write
+     one field (`{"entity":..,"component":"Transform","path":".translation.x","value":2.5}`).
+     The game's own types appear once they derive `Reflect` and are registered.
+   - `game/time` — pause / resume / speed for `Time<Virtual>`, and `step`: exactly N frames
+     of a fixed length (default 1/60 s) with keys held, then paused again — deterministic,
+     frame-by-frame control of real-time play, TAS-style.
 3. **MCP server** (`rmcp`, Streamable HTTP with sessions) on `127.0.0.1:15710/mcp`: tools
    `client_info`, `game_state`, `ui_tree`, `screenshot`, `cameras`, `entities_on_screen`,
-   `keyboard_input`, `gamepad_input`, `mouse_input`, `input_sequence`, `click_node`,
-   `wait_until`, `game_assert`, `plan_check`, `read_guide` — thin proxies to the BRP methods
-   over loopback HTTP (each call times out after 30 s, so a frozen app gives an error, not a
-   hang). The `screenshot` tool returns a JSON text block (`path`, `state`, `entities`,
+   `keyboard_input`, `type_text`, `gamepad_input`, `mouse_input`, `input_sequence`,
+   `click_node`, `wait_until`, `game_assert`, `find_entities`, `inspect`, `set_value`,
+   `time_control`, `step_frames`, `plan_check`, `read_guide` — thin proxies to the BRP
+   methods over loopback HTTP (each call times out after 30 s, so a frozen app gives an
+   error, not a hang). Results are compact JSON; when the game refuses a call the tool result
+   says so with `isError: true`. `click_node` checks the pointer is really over its target
+   before pressing (an overlay covering the button makes it fail, naming the overlay);
+   `step_frames` steps and returns the new `game_state` (and optionally a screenshot) in one
+   call. The `screenshot` tool returns a JSON text block (`path`, `state`, `entities`,
    `alignment`, `unchanged`) followed by the image, and accepts `debug_views: ["depth", …]` to capture several render-debug views in one call —
    one tool call returns N image blocks of the same scene moment, with path-matched polling
    so captures can't be attributed to the wrong view
@@ -112,12 +132,12 @@ harness adds only the cursor overlay. `no_render: true` additionally runs with n
 at all — UI layout, `game/ui`, hover, and clicks still work; screenshots return a clean error.
 
 Mouse-driven tests of the world itself (mesh or sprite picking, dragging a 3D model, clicking
-through a `ViewportNode`) need one more thing on a headless host: a primary `Window` entity.
-bevy_picking 0.20 casts no ray without one, even for image targets, so clicks reach UI nodes
-but never meshes. Compose with `WindowPlugin { primary_window: Some(Window::default()), .. }`:
-without winit no OS window is created, and the harness still renders and points into its
-offscreen texture (`examples/headless.rs --render` does this; details in the playtest guide,
-§4b).
+through a `ViewportNode`) and click-to-focus on text fields need a primary `Window` entity:
+bevy_picking 0.20 casts no ray without one, even for image targets, and bevy's click-to-focus
+does nothing. With `OffscreenMode::Owned` the harness spawns an inert one (no OS window
+without winit) when the host has none; a host may also compose its own with
+`WindowPlugin { primary_window: Some(Window::default()), .. }` (`examples/headless.rs
+--render` does; details in the playtest guide, §4b).
 
 Customization beyond the config fields (`state_snapshot`, `client_info_host` for game-specific
 mode flags, `clickable` for non-`Interaction` UI conventions, `extra_tools`, `method_prefix`
@@ -173,7 +193,7 @@ App::new().add_plugins(BevyMcpHarnessPlugin::default());
 App::new()
     .add_plugins(BevyMcpHarnessPlugin {
         config: McpHarnessConfig {
-            offscreen_size: Some(bevy_mcp_harness::DEFAULT_OFFSCREEN_SIZE),
+            offscreen: bevy_mcp_harness::OffscreenMode::Owned(bevy_mcp_harness::DEFAULT_OFFSCREEN_SIZE),
             no_render: false,
             ..McpHarnessConfig::from_env() // reads --brp-port N / --mcp-port N / --no-render
         },
@@ -187,6 +207,23 @@ curl:
 ```text
 curl -s http://127.0.0.1:15702 -X POST -H 'Content-Type: application/json' \
     -d '{"jsonrpc":"2.0","id":1,"method":"game/ui","params":{}}'
+```
+
+### Demo games
+
+Three small games show what an agent can do on real game shapes. Point an MCP client (Claude
+Code: `claude mcp add --transport http bevy http://127.0.0.1:15710/mcp`) at one and ask it to
+play; each file's doc comment lists the tool calls, and `tests/demos.rs` plays all three that
+way in CI.
+
+| Example | The game | What it shows |
+|---|---|---|
+| `menu_ui` | Main menu → settings (text field, slider, checkbox, 30-level scroll list) → HUD → pause menu | `ui_tree` widget state, `click_node` on classic and widget buttons, scrolling, `type_text`, `game_assert` |
+| `arena_2d` | Top-down 2D: collect coins, dodge patrolling enemies | `time_control` pause, `step_frames` with held keys (exact, deterministic), `find_entities` / `inspect` / `set_value` on a game with no state hook — only `Reflect` |
+| `fps_3d` | First-person room: shoot targets, open a door, reach the exit | `cameras`, aiming with `mouse_input` motion + `entities_on_screen`, mesh picking, stepping a walk |
+
+```sh
+cargo run --example menu_ui -- --render    # drop --render for a GPU-less run (no screenshots)
 ```
 
 ## Extending with game-specific tools

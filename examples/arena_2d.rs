@@ -1,0 +1,201 @@
+//! Demo game: a 2D top-down arena, for real-time play — pausing, frame stepping, and reading
+//! the world without any help from the game.
+//!
+//! WASD/arrows move the player (blue square, 220 px/s); collect the five coins (yellow) and
+//! avoid the two patrolling enemies (red). Touching an enemy is Game Over (R restarts). The
+//! game registers **no** `game/state` snapshot: it only derives `Reflect` on its types, and
+//! that is enough for an agent to read the score and every entity.
+//!
+//! ```sh
+//! cargo run --example arena_2d -- --render      # screenshots; render-less works too
+//! ```
+//!
+//! What an agent does with it (MCP tools):
+//! - `time_control {"action":"pause"}` — the enemies freeze; UI and rendering go on.
+//! - `find_entities {"name_contains":"enemy"}`, then `inspect {"entity":<id>}` — `Enemy`'s
+//!   patrol parameters and `Transform`; `inspect {"resource":"Score"}` — the score.
+//! - `step_frames {"frames":30,"hold_keys":["KeyD"],"screenshot":true}` — exactly half a
+//!   second of game time holding D (30 × 1/60 s), then paused again, with the frame to look
+//!   at. Step by step, an agent can thread the player between the enemies like a TAS run.
+//! - `entities_on_screen` — every sprite's screen box, front-most (highest z) first.
+//! - `set_value {"entity":<player>,"component":"Transform","path":".translation.x","value":300}`
+//!   — teleport, to set up a test situation directly.
+#[path = "shared/host.rs"]
+mod host;
+
+use bevy::prelude::*;
+
+#[derive(States, Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+enum Phase {
+    #[default]
+    Playing,
+    GameOver,
+}
+
+#[derive(Component)]
+struct Player;
+#[derive(Component)]
+struct Coin;
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Enemy {
+    origin: Vec2,
+    axis: Vec2,
+    range: f32,
+    speed: f32,
+}
+#[derive(Component)]
+struct ScoreText;
+/// `Reflect` + `#[reflect(Resource)]` (and the `register_type` below) is all it takes for
+/// `inspect {"resource":"Score"}` and `set_value` to reach it.
+#[derive(Resource, Default, Reflect)]
+#[reflect(Resource)]
+struct Score(u32);
+
+fn main() {
+    let mut app = host::host_app(|_| {});
+    if !std::env::args().any(|arg| arg == "--render") {
+        // A render-less host has no SpritePlugin: sprites get no `Aabb`.
+        app.add_plugins(bevy::sprite::SpritePlugin);
+    }
+    app.register_type::<Score>()
+        .register_type::<Enemy>()
+        .init_state::<Phase>()
+        .init_resource::<Score>()
+        .add_systems(Startup, setup)
+        .add_systems(OnEnter(Phase::Playing), spawn_level)
+        .add_systems(OnEnter(Phase::GameOver), game_over_banner)
+        .add_systems(
+            Update,
+            (move_player, move_enemies, collect, hit)
+                .chain()
+                .run_if(in_state(Phase::Playing)),
+        )
+        .add_systems(Update, (hud, restart.run_if(in_state(Phase::GameOver))))
+        .run();
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn((Camera2d, Name::new("camera")));
+    commands.spawn((
+        ScoreText,
+        Text::new(""),
+        Node { position_type: PositionType::Absolute, left: px(10), top: px(10), ..default() },
+    ));
+}
+
+fn spawn_level(mut commands: Commands, mut score: ResMut<Score>) {
+    score.0 = 0;
+    let scoped = DespawnOnExit(Phase::Playing);
+    commands.spawn((
+        scoped.clone(),
+        Name::new("player"),
+        Player,
+        Sprite::from_color(Color::srgb(0.2, 0.4, 1.0), Vec2::splat(40.0)),
+        Transform::from_xyz(0.0, 0.0, 1.0),
+    ));
+    for (i, position) in [(-400.0, 250.0), (380.0, 260.0), (-350.0, -250.0), (420.0, -220.0), (0.0, 300.0)]
+        .into_iter()
+        .enumerate()
+    {
+        commands.spawn((
+            scoped.clone(),
+            Name::new(format!("coin_{i}")),
+            Coin,
+            Sprite::from_color(Color::srgb(1.0, 0.85, 0.1), Vec2::splat(24.0)),
+            Transform::from_xyz(position.0, position.1, 0.0),
+        ));
+    }
+    for (i, (origin, axis, range, speed)) in [
+        (Vec2::new(0.0, 150.0), Vec2::X, 350.0, 160.0),
+        (Vec2::new(-200.0, -120.0), Vec2::Y, 200.0, 120.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        commands.spawn((
+            scoped.clone(),
+            Name::new(format!("enemy_{i}")),
+            Enemy { origin, axis, range, speed },
+            Sprite::from_color(Color::srgb(0.9, 0.15, 0.15), Vec2::splat(36.0)),
+            Transform::from_translation(origin.extend(0.5)),
+        ));
+    }
+}
+
+fn move_player(
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut player: Single<&mut Transform, With<Player>>,
+) {
+    let mut direction = Vec2::ZERO;
+    for (key, alt, delta) in [
+        (KeyCode::KeyW, KeyCode::ArrowUp, Vec2::Y),
+        (KeyCode::KeyS, KeyCode::ArrowDown, -Vec2::Y),
+        (KeyCode::KeyA, KeyCode::ArrowLeft, -Vec2::X),
+        (KeyCode::KeyD, KeyCode::ArrowRight, Vec2::X),
+    ] {
+        if keys.pressed(key) || keys.pressed(alt) {
+            direction += delta;
+        }
+    }
+    let step = direction.normalize_or_zero() * 220.0 * time.delta_secs();
+    player.translation += step.extend(0.0);
+    player.translation.x = player.translation.x.clamp(-620.0, 620.0);
+    player.translation.y = player.translation.y.clamp(-380.0, 380.0);
+}
+
+fn move_enemies(time: Res<Time>, mut enemies: Query<(&Enemy, &mut Transform)>) {
+    for (enemy, mut transform) in &mut enemies {
+        let phase = (time.elapsed_secs() * enemy.speed / enemy.range).sin();
+        let position = enemy.origin + enemy.axis * phase * enemy.range;
+        transform.translation = position.extend(0.5);
+    }
+}
+
+fn collect(
+    mut commands: Commands,
+    player: Single<&Transform, With<Player>>,
+    coins: Query<(Entity, &Transform), With<Coin>>,
+    mut score: ResMut<Score>,
+) {
+    for (coin, transform) in &coins {
+        if player.translation.truncate().distance(transform.translation.truncate()) < 32.0 {
+            commands.entity(coin).despawn();
+            score.0 += 1;
+        }
+    }
+}
+
+fn hit(
+    player: Single<&Transform, With<Player>>,
+    enemies: Query<&Transform, With<Enemy>>,
+    mut next: ResMut<NextState<Phase>>,
+) {
+    if enemies
+        .iter()
+        .any(|enemy| player.translation.truncate().distance(enemy.translation.truncate()) < 38.0)
+    {
+        next.set(Phase::GameOver);
+    }
+}
+
+fn hud(score: Res<Score>, time: Res<Time>, phase: Res<State<Phase>>, mut text: Single<&mut Text, With<ScoreText>>) {
+    text.0 = format!("Score: {}/5   Time: {:.1}   {:?}", score.0, time.elapsed_secs(), phase.get());
+}
+
+fn game_over_banner(mut commands: Commands) {
+    commands.spawn((
+        DespawnOnExit(Phase::GameOver),
+        Text::new("GAME OVER - press R"),
+        TextFont { font_size: FontSize::Px(48.0), ..default() },
+        TextColor(Color::srgb(1.0, 0.3, 0.3)),
+        Node { position_type: PositionType::Absolute, left: px(380), top: px(360), ..default() },
+    ));
+}
+
+fn restart(keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Phase>>) {
+    if keys.just_pressed(KeyCode::KeyR) {
+        next.set(Phase::Playing);
+    }
+}

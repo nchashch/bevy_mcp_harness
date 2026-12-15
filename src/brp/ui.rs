@@ -27,6 +27,7 @@ pub(crate) struct UiParams {
     clickable_only: Option<bool>,
     text_contains: Option<String>,
     refresh: Option<bool>,
+    peek: Option<bool>,
 }
 
 impl UiFilter {
@@ -55,33 +56,49 @@ impl UiFilter {
 }
 
 /// `game/ui` — an accessibility-tree-style dump of the current UI: every laid-out node in
-/// back-to-front render order with its rect **in screenshot pixel space** (the same space
-/// `game/mouse`'s `move_to`/clicks consume), plus per-node text (a text block's `Text` +
-/// `TextSpan` runs), clickability (a `bevy_ui` `Interaction` holder — buttons), pressed/hovered
-/// state, bevy_picking's real hovered-entity set, and the mocked pointer's position. Turns
-/// "find the button in the image and guess its pixel center" into "read the row, click its
-/// rect" — and doubles as ground truth for verifying text actually rendered (a screenshot shows
-/// tofu/blank for missing fonts; this shows the string either way, so disagreement between the
-/// two localizes the failure).
+/// back-to-front render order with its **visible** rect in screenshot pixel space (the same
+/// space `game/mouse`'s `move_to`/clicks consume), plus per-node text (a text block's `Text` +
+/// `TextSpan` runs), clickability, widget state, pressed/hovered state, bevy_picking's real
+/// hovered-entity set, and the mocked pointer's position. Turns "find the button in the image
+/// and guess its pixel center" into "read the row, click its rect" — and doubles as ground
+/// truth for verifying text actually rendered (a screenshot shows tofu/blank for missing
+/// fonts; this shows the string either way, so disagreement between the two localizes the
+/// failure).
 ///
-/// Headless caveat: `interaction` mirrors `bevy_ui::Interaction`, and upstream's
-/// `ui_focus_system` only updates `Interaction` for cameras rendering to a *window* — on an
-/// offscreen target it stays `Idle`. The picking-backed fields (`pointer_hovered`,
-/// `hovered_entities`) are the reliable headless hover/press signal; press state is additionally
-/// visible through the mocked left button (`game/mouse` "button").
+/// Clickable: an `Interaction` holder (classic buttons), an interactive accessibility role
+/// (every `bevy_ui_widgets` widget — button, checkbox, slider, text input …), or the host's
+/// `clickable` hook. Widget state comes from the widgets themselves (see [`read_widget`]):
+/// `name` (the entity's `Name`), `role`, `value` (a text field's contents, a slider's value),
+/// `checked`, `focused` (`InputFocus`), `disabled` — the state a menu playtest asserts on and
+/// a screenshot shows only as pixels.
 ///
-/// Node filtering: zero-size (`Display::None`/collapsed), invisible, and rotated nodes are
-/// skipped (a rotated node's axis-aligned rect would be a lie). Text rows whose text is already
-/// included in a dumped interactive ancestor's subtree (a button's label) are folded into that
-/// ancestor and not emitted twice. The agent cursor's own overlay nodes are excluded. In
-/// headless mode only nodes targeting the offscreen capture are dumped; windowed dumps
-/// everything.
+/// Clipping: a node inside a scroll area or `Overflow::clip` parent is reported by its visible
+/// part (`clipped: true` when cut), and not at all when scrolled fully out of view. Reporting
+/// the layout rect sent a click at a scrolled-out list row onto whatever was drawn there.
+///
+/// `interaction` mirrors `Interaction`, which the harness drives on the offscreen target
+/// (`headless::drive_offscreen_interaction` — upstream only does it for windows). The
+/// picking-backed fields (`pointer_hovered`, `hovered_entities`) are the other headless
+/// hover signal.
+///
+/// Node filtering: zero-size (`Display::None`/collapsed), invisible, fully clipped and rotated
+/// nodes are skipped (a rotated node's axis-aligned rect would be a lie). Text rows whose text
+/// is already included in a dumped interactive ancestor's subtree (a button's label) are
+/// folded into that ancestor and not emitted twice. The agent cursor's own overlay nodes are
+/// excluded. In headless mode only nodes targeting the offscreen capture are dumped; windowed
+/// dumps everything.
 ///
 /// Read filters (optional params):
 /// - `{"clickable_only": true}` — only interactive rows (the "find the button" read).
-/// - `{"text_contains": "Play"}` — rows whose text matches (case-insensitive substring).
+/// - `{"text_contains": "Play"}` — rows whose text or value matches (case-insensitive
+///   substring).
 /// - `{"refresh": true}` — force a full dump even when the filtered node list is identical to
 ///   the last read.
+/// - `{"peek": true}` — a full dump that leaves the suppression state alone: for reads the
+///   agent never sees (the MCP tools' own checks — `click_node` resolving its target,
+///   `wait_until`, `game_assert`). A `refresh` read records the dump as seen, so an agent's
+///   next `ui_tree` after a failed `click_node` came back `unchanged` with no nodes: the dump
+///   the agent "already held" was one only the tool had read.
 ///
 /// Unchanged suppression: the filtered node list is hashed; identical to the previous read →
 /// `{unchanged: true, node_count, pointer, hovered_entities}` **without** `nodes` (the agent
@@ -95,7 +112,8 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
     }
     let params: UiParams = parse_params(params.0)?;
     let filter = UiFilter::from_params(&params);
-    let refresh = params.refresh.unwrap_or(false);
+    let peek = params.peek.unwrap_or(false);
+    let refresh = peek || params.refresh.unwrap_or(false);
 
     let mut dump = ui_dump_snapshot(world, &filter);
 
@@ -106,7 +124,7 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
             .get_resource::<LastUiDump>()
             .is_some_and(|last| last.hash == Some(hash));
 
-    if let Some(mut last) = world.get_resource_mut::<LastUiDump>() {
+    if !peek && let Some(mut last) = world.get_resource_mut::<LastUiDump>() {
         last.hash = Some(hash);
     }
     if unchanged {
@@ -119,10 +137,6 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
         }
         payload.insert("unchanged".into(), json!(true));
         payload.insert("node_count".into(), json!(node_count));
-        payload.insert(
-            "note".into(),
-            json!("nodes omitted — identical to the previous game/ui read; pass refresh:true to force a full dump"),
-        );
         return Ok(serde_json::Value::Object(payload));
     }
     dump["node_count"] = json!(node_count);
@@ -136,7 +150,11 @@ fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
     let mut rows = collect_rows(world, &scope);
     // Read filters (`clickable_only` / `text_contains`) — applied before the ancestor fold so
     // a kept interactive row still folds its kept-label children.
-    rows.retain(|row| filter.keeps(row.text.as_deref(), row.clickable));
+    rows.retain(|row| {
+        let value = row.widget.value.as_ref().and_then(|value| value.as_str());
+        filter.keeps(row.text.as_deref(), row.clickable)
+            || value.is_some_and(|value| filter.keeps(Some(value), row.clickable))
+    });
 
     let mut parents = world.query::<&ChildOf>();
     let mut ancestors = |entity| ancestors(world, &mut parents, entity);
@@ -147,7 +165,6 @@ fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
     let nodes: Vec<serde_json::Value> =
         rows.iter().map(|row| row.to_json(&scope.hovered_entities)).collect();
     json!({
-        "note": "Nodes in back-to-front render order. rect = [x, y, w, h] in screenshot pixel space — the same coordinates game/mouse move_to consumes. `clickable: true` = a real interactive node (safe to click). `text` is the node's own text (buttons: their whole label). `interaction`: Pressed | Hovered | Idle. `pointer_hovered`: the mocked pointer is over this node right now.",
         "target_size": scope.target_size.map(|size| json!([size.x, size.y])),
         "pointer": scope.pointer.map(|location| {
             json!({
@@ -218,12 +235,43 @@ impl DumpScope {
 /// One dumped node.
 struct Row {
     entity: Entity,
+    /// The node's *visible* rect: its layout rect cut to its `CalculatedClip` (a scroll area's
+    /// viewport) and to the frame.
     rect: [i32; 4],
+    /// The node extends past what is visible (`rect` is the visible part).
+    clipped: bool,
     clickable: bool,
     /// `None` for a plain node nothing is happening to (interactive rows are at least `Idle`).
     state: Option<RowState>,
     text: Option<String>,
+    widget: Widget,
 }
+
+/// What a widget row says about itself beyond text: its `Name`, accessibility role, value
+/// (a slider's number, a text field's contents), checked/focused/disabled state.
+#[derive(Default)]
+struct Widget {
+    name: Option<String>,
+    role: Option<String>,
+    value: Option<serde_json::Value>,
+    checked: Option<bool>,
+    focused: bool,
+    disabled: bool,
+}
+
+/// Accessibility roles (`AccessibilityNode`, by their `Debug` name) of nodes a person clicks or
+/// types into. `bevy_ui_widgets` gives every widget one, so its buttons, checkboxes, sliders and
+/// text inputs are clickable rows without a host hook.
+const INTERACTIVE_ROLES: &[&str] = &[
+    "Button", "CheckBox", "Switch", "RadioButton", "Slider", "SpinButton", "TextInput",
+    "MultilineTextInput", "SearchInput", "EmailInput", "NumberInput", "PasswordInput",
+    "PhoneNumberInput", "UrlInput", "DateInput", "DateTimeInput", "TimeInput", "WeekInput",
+    "MonthInput", "ComboBox", "EditableComboBox", "Link", "MenuItem", "MenuItemCheckBox",
+    "MenuItemRadio", "Tab", "ListBoxOption", "TreeItem", "DisclosureTriangle", "ColorWell",
+];
+
+/// Roles too generic to be worth a field on every row.
+const QUIET_ROLES: &[&str] = &["Unknown", "GenericContainer", "Label", "TextRun", "Paragraph"];
 
 /// A row's `interaction`, weakest first: where states combine, the strongest wins.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -237,12 +285,33 @@ impl Row {
     fn to_json(&self, hovered_entities: &[Entity]) -> serde_json::Value {
         let mut entry = serde_json::Map::new();
         entry.insert("entity".into(), json!(self.entity));
+        if let Some(name) = &self.widget.name {
+            entry.insert("name".into(), json!(name));
+        }
+        if let Some(role) = &self.widget.role {
+            entry.insert("role".into(), json!(role));
+        }
         entry.insert("rect".into(), json!(self.rect));
+        if self.clipped {
+            entry.insert("clipped".into(), json!(true));
+        }
         if self.clickable {
             entry.insert("clickable".into(), json!(true));
         }
         if let Some(text) = &self.text {
             entry.insert("text".into(), json!(text));
+        }
+        if let Some(value) = &self.widget.value {
+            entry.insert("value".into(), value.clone());
+        }
+        if let Some(checked) = self.widget.checked {
+            entry.insert("checked".into(), json!(checked));
+        }
+        if self.widget.focused {
+            entry.insert("focused".into(), json!(true));
+        }
+        if self.widget.disabled {
+            entry.insert("disabled".into(), json!(true));
         }
         if let Some(state) = self.state {
             let name = match state {
@@ -285,6 +354,18 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
     let mut texts = world.query::<&Text>();
     let mut spans = world.query::<&TextSpan>();
     let mut children = world.query::<&Children>();
+    let mut clips = world.query::<&bevy::ui::CalculatedClip>();
+    let mut widgets = world.query::<(
+        Option<&Name>,
+        Option<&bevy::a11y::AccessibilityNode>,
+        Option<&bevy::text::EditableText>,
+        Has<bevy::ui::Checkable>,
+        Has<bevy::ui::Checked>,
+        Has<bevy::ui::InteractionDisabled>,
+    )>();
+    let focus = world
+        .get_resource::<bevy::input_focus::InputFocus>()
+        .and_then(|focus| focus.get());
 
     let mut rows = Vec::new();
     for &entity in &scope.stack {
@@ -307,7 +388,19 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
         if angle.abs() > 0.01 {
             continue;
         }
-        let clickable = interaction.is_some() || scope.extra_clickable.contains(&entity);
+        let layout = Rect::from_center_size(translation, size);
+        let Some(visible) = visible_rect(layout, clips.get(world, entity).ok(), scope.target_size)
+        else {
+            // Scrolled out of its scroll area, or entirely off the frame: not on screen, and a
+            // click at its rect would land on whatever IS there (a hidden list row's rect
+            // overlapped the Back button below the list, and clicking the row pressed Back).
+            continue;
+        };
+        let widget = read_widget(world, &mut widgets, entity, focus);
+        let interactive_role =
+            widget.role.as_deref().is_some_and(|role| INTERACTIVE_ROLES.contains(&role));
+        let clickable =
+            interaction.is_some() || interactive_role || scope.extra_clickable.contains(&entity);
         let state = if matches!(interaction, Some(bevy::ui::Interaction::Pressed)) || pressed.is_some() {
             Some(RowState::Pressed)
         } else if matches!(interaction, Some(bevy::ui::Interaction::Hovered))
@@ -326,14 +419,81 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
             direct_text(entity, world, &mut texts, &mut spans, &mut children)
         };
         let rect = [
-            (translation.x - size.x / 2.0).round() as i32,
-            (translation.y - size.y / 2.0).round() as i32,
-            size.x.round() as i32,
-            size.y.round() as i32,
+            visible.min.x.round() as i32,
+            visible.min.y.round() as i32,
+            visible.width().round() as i32,
+            visible.height().round() as i32,
         ];
-        rows.push(Row { entity, rect, clickable, state, text });
+        let clipped = (visible.min - layout.min).length() > 0.5 || (visible.max - layout.max).length() > 0.5;
+        rows.push(Row { entity, rect, clipped, clickable, state, text, widget });
     }
     rows
+}
+
+/// The part of `layout` that is on screen: inside every rect of its `CalculatedClip` (scroll
+/// areas, `Overflow::clip` ancestors) and inside the frame. `None` when nothing is left.
+pub(crate) fn visible_rect(
+    layout: Rect,
+    clip: Option<&bevy::ui::CalculatedClip>,
+    frame: Option<UVec2>,
+) -> Option<Rect> {
+    // A non-finite layout (a NaN transform) is nowhere; intersecting NaN with the frame would
+    // otherwise come back as the whole frame (found by the `pure` fuzz property).
+    if !(layout.min.is_finite() && layout.max.is_finite()) {
+        return None;
+    }
+    let mut visible = layout;
+    if let Some(clip) = clip {
+        for clip_rect in clip.rects()? {
+            // The clip rect lives in the clipping node's local space; bring its corners back
+            // to UI space. Axis by axis, not through the full affine: a single-axis clip
+            // (`Overflow::scroll_y`) is infinite along the other axis, and the matrix's zero
+            // off-diagonal times infinity is NaN — which `Rect::intersect` silently ignored,
+            // dropping the clip. (Rotated nodes are skipped before this.)
+            let to_world = clip_rect.world_to_clip_local.inverse();
+            let (scale, offset) = (to_world.matrix2, to_world.translation);
+            let map = |p: Vec2| Vec2::new(p.x * scale.x_axis.x + offset.x, p.y * scale.y_axis.y + offset.y);
+            let [a, b] = [clip_rect.rect.min, clip_rect.rect.max].map(map);
+            visible = visible.intersect(Rect::from_corners(a, b));
+        }
+    }
+    if let Some(frame) = frame {
+        visible = visible.intersect(Rect::new(0.0, 0.0, frame.x as f32, frame.y as f32));
+    }
+    (visible.width() >= 1.0 && visible.height() >= 1.0).then_some(visible)
+}
+
+type WidgetQuery<'a> = QueryState<(
+    Option<&'a Name>,
+    Option<&'a bevy::a11y::AccessibilityNode>,
+    Option<&'a bevy::text::EditableText>,
+    Has<bevy::ui::Checkable>,
+    Has<bevy::ui::Checked>,
+    Has<bevy::ui::InteractionDisabled>,
+)>;
+
+/// A row's [`Widget`] facts. Values come from what the widgets themselves maintain: the
+/// accessibility node's numeric value (`bevy_ui_widgets` sliders keep it in step with
+/// `SliderValue`), a text field's `EditableText`, `Checkable`/`Checked`, `InteractionDisabled`,
+/// and `InputFocus` for keyboard focus.
+fn read_widget(world: &World, widgets: &mut WidgetQuery, entity: Entity, focus: Option<Entity>) -> Widget {
+    let Ok((name, access, editable, checkable, checked, disabled)) = widgets.get(world, entity) else {
+        return Widget::default();
+    };
+    let role = access
+        .map(|node| format!("{:?}", node.role()))
+        .filter(|role| !QUIET_ROLES.contains(&role.as_str()));
+    let value = editable
+        .map(|text| json!(text.value().to_string()))
+        .or_else(|| access.and_then(|node| node.numeric_value()).map(|value| json!(value)));
+    Widget {
+        name: name.map(|name| name.as_str().to_owned()),
+        role,
+        value,
+        checked: checkable.then_some(checked),
+        focused: focus == Some(entity),
+        disabled: disabled || access.is_some_and(|node| node.is_disabled()),
+    }
 }
 
 /// `entity`'s ancestors, nearest first — at most 16 levels, so a malformed hierarchy can't

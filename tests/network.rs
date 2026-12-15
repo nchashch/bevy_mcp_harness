@@ -332,7 +332,7 @@ fn mcp_tools_answer_wrong_typed_arguments() {
     runtime().block_on(async {
         let mut mcp = Mcp::connect().await;
         let tools = mcp.tools().await;
-        assert_eq!(tools.len(), 15, "the built-in tool set");
+        assert_eq!(tools.len(), 21, "the built-in tool set");
         let hostile = [json!(null), json!("x"), json!(-1), json!(1e308), json!({}), json!([1])];
         for tool in &tools {
             let name = tool["name"].as_str().unwrap();
@@ -353,7 +353,7 @@ fn mcp_tools_answer_wrong_typed_arguments() {
                 assert_tool_answer(name, &arguments, &message);
             }
         }
-        assert_eq!(mcp.tools().await.len(), 15, "still serving");
+        assert_eq!(mcp.tools().await.len(), 21, "still serving");
         assert_app_alive(&mcp.client).await;
     });
 }
@@ -431,7 +431,7 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
 
         // A real session still works afterwards.
         let mut mcp = Mcp::connect().await;
-        assert_eq!(mcp.tools().await.len(), 15);
+        assert_eq!(mcp.tools().await.len(), 21);
     });
 }
 
@@ -463,7 +463,10 @@ fn mcp_tools_do_what_they_say() {
         let info = tool(&mut mcp, "client_info", json!({})).await;
         assert_eq!(info["no_render"], json!(true), "{info}");
         assert_eq!(server.mcp, format!("http://127.0.0.1:{}/mcp", info["mcp_port"]));
-        assert_eq!(tool(&mut mcp, "game_state", json!({})).await, json!({}));
+        assert_eq!(
+            tool(&mut mcp, "game_state", json!({})).await,
+            json!({"play_presses": 0, "w_held_secs": 0.0})
+        );
 
         let cameras = tool(&mut mcp, "cameras", json!({})).await;
         let scene_camera = cameras["cameras"]
@@ -508,8 +511,10 @@ fn mcp_tools_do_what_they_say() {
         assert!(guide.as_str().unwrap().starts_with("## 6. Screenshots"));
         let plan = tool(&mut mcp, "plan_check", json!({"calls": [{"method": "game/screenshot"}]})).await;
         assert_eq!(plan["all_ok"], json!(false), "no_render can't capture: {plan}");
+        // An execution failure is a tool error the agent can read, not an opaque protocol error.
         let shot = mcp.request("tools/call", json!({"name": "screenshot", "arguments": {}})).await;
-        assert!(shot["error"]["message"].as_str().unwrap().contains("no_render"), "{shot}");
+        assert_eq!(shot["result"]["isError"], json!(true), "{shot}");
+        assert!(shot["result"]["content"][0]["text"].as_str().unwrap().contains("no_render"), "{shot}");
 
         // Input tools reach the app: a reset over BRP reports what they left held.
         tool(&mut mcp, "keyboard_input", json!({"key": "KeyW", "pressed": true})).await;
@@ -535,6 +540,52 @@ fn mcp_tools_do_what_they_say() {
             click["post_ui"]["hovered_entities"].as_array().unwrap().contains(&button),
             "{click}"
         );
+        // The game saw the click the classic way — `Changed<Interaction>` reading `Pressed` —
+        // exactly once, though the button was held across several frames.
+        let state = tool(&mut mcp, "game_state", json!({})).await;
+        assert_eq!(state["play_presses"], json!(1), "{state}");
+
+        // World access by short names: find, inspect, set.
+        let found = tool(&mut mcp, "find_entities", json!({"name_contains": "FUZZ_CUBE", "with": ["Transform"]})).await;
+        assert_eq!(found["total"], json!(1), "{found}");
+        let cube = found["entities"][0]["entity"].clone();
+        let inspected = tool(&mut mcp, "inspect", json!({"entity": cube, "components": ["Transform"]})).await;
+        assert_eq!(inspected["components"]["Transform"]["translation"], json!([0.0, 0.0, 0.0]), "{inspected}");
+        tool(&mut mcp, "set_value", json!({"entity": cube, "component": "transform", "path": ".translation.x", "value": 2.5})).await;
+        let inspected = tool(&mut mcp, "inspect", json!({"entity": cube, "components": ["Transform"]})).await;
+        assert_eq!(inspected["components"]["Transform"]["translation"][0], json!(2.5), "{inspected}");
+        let unknown = mcp
+            .request("tools/call", json!({"name": "inspect", "arguments": {"entity": cube, "components": ["NoSuchThing"]}}))
+            .await;
+        assert_eq!(unknown["result"]["isError"], json!(true), "{unknown}");
+        let clock = tool(&mut mcp, "inspect", json!({"resource": "Time<Virtual>"})).await;
+        assert!(clock["value"]["context"].is_object(), "{clock}");
+
+        // Typing: every key it pressed is released again.
+        let typed = tool(&mut mcp, "type_text", json!({"text": "Hi, 7!"})).await;
+        assert_eq!(typed["typed"], json!(6), "{typed}");
+        assert_eq!(brp("game/keyboard", json!({"reset": true})).await["released"], json!(0));
+
+        // The clock: paused, held keys move nothing; a step advances exactly N frames of
+        // frame_ms each, with the held key down for exactly those frames.
+        let paused = tool(&mut mcp, "time_control", json!({"action": "pause"})).await;
+        assert_eq!(paused["paused"], json!(true), "{paused}");
+        let held_before = tool(&mut mcp, "game_state", json!({})).await["w_held_secs"].as_f64().unwrap();
+        tool(&mut mcp, "keyboard_input", json!({"key": "KeyW"})).await;
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        tool(&mut mcp, "keyboard_input", json!({"key": "KeyW", "pressed": false})).await;
+        let state = tool(&mut mcp, "game_state", json!({})).await;
+        assert_eq!(state["w_held_secs"].as_f64(), Some(held_before), "paused: no game time passes: {state}");
+        let before = tool(&mut mcp, "time_control", json!({"action": "status"})).await;
+        let stepped = tool(&mut mcp, "step_frames", json!({"frames": 30, "frame_ms": 10, "hold_keys": ["KeyW"]})).await;
+        assert_eq!(stepped["time"]["paused"], json!(true), "{stepped}");
+        let advanced = stepped["time"]["elapsed_secs"].as_f64().unwrap() - before["elapsed_secs"].as_f64().unwrap();
+        assert!((advanced - 0.3).abs() < 1e-6, "30 frames of 10 ms: {advanced}");
+        let held = stepped["state"]["w_held_secs"].as_f64().unwrap() - held_before;
+        assert!((held - 0.3).abs() < 1e-6, "W held for exactly the stepped frames: {stepped}");
+        assert!(stepped["time"]["frame"].as_u64().unwrap() >= before["frame"].as_u64().unwrap() + 30);
+        let resumed = tool(&mut mcp, "time_control", json!({"action": "resume"})).await;
+        assert_eq!(resumed["paused"], json!(false), "{resumed}");
 
         let met = tool(&mut mcp, "wait_until", json!({"source": "game_ui", "text_contains": "PLAY"})).await;
         assert_eq!(met["met"], json!(true), "{met}");

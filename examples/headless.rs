@@ -78,7 +78,9 @@ fn main() {
             // in the --render branch `DefaultPlugins` provides this group instead.
             bevy::ui_widgets::UiWidgetsPlugins,
             // The widgets' text-input systems read `InputFocus` — the resource comes from
-            // this plugin (part of `DefaultPlugins` in the --render branch).
+            // this plugin; InputDispatchPlugin (below: a plugin tuple holds at most 15) routes
+            // key presses to the focused entity — a text field types nothing without it.
+            // Both are part of `DefaultPlugins` in the --render branch.
             bevy::input_focus::InputFocusPlugin,
             bevy::input::InputPlugin,
             // Picking core: PointerInputPlugin spawns the mouse pointer entity and consumes the
@@ -87,6 +89,7 @@ fn main() {
             PointerInputPlugin,
             bevy::picking::InteractionPlugin,
         ));
+        app.add_plugins(bevy::input_focus::InputDispatchPlugin);
     }
     // Frame loop driver for both compositions (`DefaultPlugins` doesn't include it, and the
     // render-less branch deliberately has no winit to drive frames).

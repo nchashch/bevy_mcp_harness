@@ -54,6 +54,7 @@ fuzzing = ["dep:arbitrary"]
 # variants by name through KeyCode's own serde impl.
 bevy = { version = "0.20", default-features = false, features = [
     "bevy_camera",
+    "bevy_input_focus",
     "bevy_log",
     "bevy_mesh",
     "bevy_picking",

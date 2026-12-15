@@ -942,9 +942,10 @@ fn projection_projects_local_aabbs_through_the_world_transform() {
     // World center (0.5, 0, -2): x_ndc = 0.5/2 → px = 50 + 12.5.
     assert!((center[0] - 62.5).abs() < 2.0, "center {center:?}");
     assert!((center[1] - 50.0).abs() < 2.0, "center {center:?}");
-    // Depth is the camera→WORLD-center distance: √(2² + 0.5²) ≈ 2.06 (the local-center bug
-    // would have read ≈0.5 — camera distance to the origin-local center).
-    assert!((depth - 2.0615528).abs() < 0.02, "depth {depth}");
+    // Depth is the WORLD center along the camera's view axis: 2.0 — not the Euclidean
+    // distance √(2² + 0.5²) ≈ 2.06 (which ordered 2D sprites by distance from the screen
+    // center), and not the local-center bug's 0 (the origin-local center, in the camera plane).
+    assert!((depth - 2.0).abs() < 0.01, "depth {depth}");
 }
 
 #[test]
@@ -1063,18 +1064,41 @@ fn keyboard_mock_rejects_unknown_keys_as_invalid_params() {
 fn logical_keys_follow_a_us_layout() {
     use bevy::input::keyboard::Key;
     assert_eq!(
-        super::logical_key_for(KeyCode::KeyA, "KeyA"),
+        super::logical_key_for(KeyCode::KeyA, "KeyA", false),
         (Key::Character("a".into()), Some("a".to_owned()))
     );
     assert_eq!(
-        super::logical_key_for(KeyCode::Digit7, "Digit7"),
+        super::logical_key_for(KeyCode::KeyA, "KeyA", true),
+        (Key::Character("A".into()), Some("A".to_owned())),
+        "a held Shift types the capital"
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::Digit7, "Digit7", false),
         (Key::Character("7".into()), Some("7".to_owned()))
     );
-    assert_eq!(super::logical_key_for(KeyCode::Space, "Space").0, Key::Space);
-    assert_eq!(super::logical_key_for(KeyCode::ShiftLeft, "ShiftLeft").0, Key::Shift);
-    assert_eq!(super::logical_key_for(KeyCode::Escape, "Escape").0, Key::Escape);
-    assert_eq!(super::logical_key_for(KeyCode::ArrowUp, "ArrowUp").0, Key::ArrowUp);
-    assert_eq!(super::logical_key_for(KeyCode::Enter, "Enter").1, Some("\r".to_owned()));
+    assert_eq!(super::logical_key_for(KeyCode::Digit1, "Digit1", true).1, Some("!".to_owned()));
+    assert_eq!(super::logical_key_for(KeyCode::Period, "Period", false).1, Some(".".to_owned()));
+    assert_eq!(super::logical_key_for(KeyCode::Slash, "Slash", true).1, Some("?".to_owned()));
+    assert_eq!(super::logical_key_for(KeyCode::Space, "Space", true).0, Key::Space);
+    assert_eq!(super::logical_key_for(KeyCode::ShiftLeft, "ShiftLeft", false).0, Key::Shift);
+    assert_eq!(super::logical_key_for(KeyCode::Escape, "Escape", false).0, Key::Escape);
+    assert_eq!(super::logical_key_for(KeyCode::ArrowUp, "ArrowUp", false).0, Key::ArrowUp);
+    assert_eq!(super::logical_key_for(KeyCode::Enter, "Enter", false).1, Some("\r".to_owned()));
+}
+
+#[test]
+fn every_printable_ascii_character_has_a_key_that_types_it() {
+    for character in (' '..='~').chain(std::iter::once('A')) {
+        let (key, shift) = super::key_for_char(character)
+            .unwrap_or_else(|| panic!("no key types {character:?}"));
+        let name = serde_json::to_value(key).unwrap().as_str().unwrap().to_owned();
+        assert_eq!(
+            super::logical_key_for(key, &name, shift).1,
+            Some(character.to_string()),
+            "{name} with shift={shift} must type {character:?}"
+        );
+    }
+    assert_eq!(super::key_for_char('é'), None);
 }
 
 #[test]
@@ -1248,4 +1272,150 @@ fn ui_camera_maintenance_ignores_inactive_cameras() {
     app.world_mut().get_mut::<Camera>(first).unwrap().is_active = false;
     app.update();
     assert!(matches!(clear(&app, second), ClearColorConfig::Default));
+}
+
+/// The dump reports widget state from the widgets themselves (`bevy_ui_widgets` — no host
+/// `clickable` hook) and cuts rows to their scroll area: a playtest clicked a list row that had
+/// scrolled out of view, and the click landed on the button drawn at that spot.
+#[test]
+fn dump_reports_widgets_and_clips_scrolled_rows() {
+    use bevy::ui_widgets::{Checkbox, Slider, SliderRange, SliderValue, TextInput};
+    let mut app = no_render_app();
+    app.add_systems(Startup, |mut commands: Commands| {
+        let list = commands
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(100.0),
+                    top: Val::Px(100.0),
+                    width: Val::Px(200.0),
+                    height: Val::Px(100.0),
+                    flex_direction: FlexDirection::Column,
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+            ))
+            .id();
+        for i in 0..6 {
+            commands.spawn((
+                ChildOf(list),
+                bevy::ui_widgets::Button,
+                Node { height: Val::Px(40.0), flex_shrink: 0.0, ..default() },
+                children![Text::new(format!("Row {i}"))],
+            ));
+        }
+        let at = |top: f32| Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(400.0),
+            top: Val::Px(top),
+            width: Val::Px(200.0),
+            height: Val::Px(30.0),
+            ..default()
+        };
+        commands.spawn((Name::new("fullscreen"), Checkbox, bevy::ui::Checked, at(100.0)));
+        commands.spawn((Name::new("volume"), Slider::default(), SliderValue(42.0), SliderRange::new(0.0, 100.0), at(150.0)));
+        let field = commands
+            .spawn((Name::new("name_field"), TextInput, bevy::text::EditableText::new("Player"), at(200.0)))
+            .id();
+        commands.insert_resource(bevy::input_focus::InputFocus::from_entity(field));
+    });
+    for _ in 0..4 {
+        app.update();
+    }
+    let dump = dump_ui(app.world_mut(), json!({"refresh": true}));
+    let first = row(&dump, "Row 0");
+    assert_eq!((first["rect"].clone(), first["clipped"].clone()), (json!([100, 100, 200, 40]), json!(null)));
+    assert_eq!(first["clickable"], json!(true), "a widget button needs no host hook: {first}");
+    assert_eq!(first["role"], json!("Button"));
+    let cut = row(&dump, "Row 2");
+    assert_eq!((cut["rect"].clone(), cut["clipped"].clone()), (json!([100, 180, 200, 20]), json!(true)));
+    assert!(
+        rows(&dump).iter().all(|row| row["text"] != json!("Row 3")),
+        "a row scrolled fully out of view is not on screen: {}",
+        dump["nodes"]
+    );
+
+    let by_name = |name: &str| {
+        rows(&dump)
+            .into_iter()
+            .find(|row| row["name"] == json!(name))
+            .unwrap_or_else(|| panic!("no row named {name}: {}", dump["nodes"]))
+            .clone()
+    };
+    let checkbox = by_name("fullscreen");
+    assert_eq!((checkbox["role"].clone(), checkbox["checked"].clone()), (json!("CheckBox"), json!(true)));
+    assert_eq!(checkbox["clickable"], json!(true));
+    let slider = by_name("volume");
+    assert_eq!((slider["role"].clone(), slider["value"].clone()), (json!("Slider"), json!(42.0)));
+    let field = by_name("name_field");
+    assert_eq!((field["value"].clone(), field["focused"].clone()), (json!("Player"), json!(true)));
+    // The text filter finds a field by its contents.
+    let found = dump_ui(app.world_mut(), json!({"text_contains": "playe", "refresh": true}));
+    assert_eq!(rows(&found).len(), 1, "{found}");
+}
+
+#[test]
+fn visible_rect_cuts_to_clip_and_frame() {
+    use bevy::math::Rect;
+    let layout = Rect::new(-10.0, 50.0, 30.0, 90.0);
+    let frame = Some(UVec2::new(100, 100));
+    assert_eq!(super::visible_rect(layout, None, frame), Some(Rect::new(0.0, 50.0, 30.0, 90.0)));
+    assert_eq!(super::visible_rect(Rect::new(120.0, 0.0, 130.0, 10.0), None, frame), None);
+    let clipped = bevy::ui::CalculatedClip::FullyClipped;
+    assert_eq!(super::visible_rect(layout, Some(&clipped), frame), None);
+}
+
+/// `game/time` validates before touching the clock: `Time::set_relative_speed` panics on a
+/// negative or non-finite speed, and a panic in a BRP handler kills the app.
+#[test]
+fn time_method_validates_and_steps_exact_frames() {
+    let mut app = booted_app();
+    let call = |app: &mut App, params: serde_json::Value| super::time_method(In(Some(params)), app.world_mut());
+    for bad in [
+        json!({"action": "speed", "speed": -1.0}),
+        json!({"action": "speed"}),
+        json!({"action": "step", "frames": 0}),
+        json!({"action": "step", "frames": 4000}),
+        json!({"action": "step", "frame_ms": 0.0}),
+        json!({"action": "step", "hold_keys": ["NoSuchKey"]}),
+        json!({"action": "rewind"}),
+    ] {
+        let err = call(&mut app, bad.clone()).expect_err(&bad.to_string());
+        assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS, "{bad}: {}", err.message);
+    }
+    let paused = call(&mut app, json!({"action": "pause"})).unwrap();
+    assert_eq!(paused["paused"], json!(true));
+    let start = paused["elapsed_secs"].as_f64().unwrap();
+    app.update();
+    assert_eq!(call(&mut app, json!({})).unwrap()["elapsed_secs"].as_f64(), Some(start), "paused");
+
+    let stepping = call(&mut app, json!({"action": "step", "frames": 3, "frame_ms": 20.0})).unwrap();
+    assert_eq!(stepping["stepping"], json!(3));
+    assert!(call(&mut app, json!({"action": "step"})).is_err(), "one step at a time");
+    for _ in 0..6 {
+        app.update();
+    }
+    let done = call(&mut app, json!({})).unwrap();
+    assert_eq!((done["stepping"].clone(), done["paused"].clone()), (json!(0), json!(true)));
+    let advanced = done["elapsed_secs"].as_f64().unwrap() - start;
+    assert!((advanced - 0.06).abs() < 1e-9, "3 frames of 20 ms, then paused again: {advanced}");
+}
+
+/// A `peek` read (an MCP tool's own check) neither answers `unchanged` nor counts as seen:
+/// the agent's next read still gets the full dump.
+#[test]
+fn peek_reads_leave_the_unchanged_suppression_alone() {
+    let mut app = no_render_app();
+    app.add_systems(Startup, |mut commands: Commands| {
+        spawn_button(&mut commands);
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    let world = app.world_mut();
+    assert!(dump_ui(world, json!({"peek": true}))["nodes"].is_array());
+    assert!(dump_ui(world, json!({"peek": true}))["nodes"].is_array(), "peek never suppresses");
+    let first = dump_ui(world, json!({}));
+    assert!(first["nodes"].is_array(), "the agent's first read is full after peeks: {first}");
+    assert_eq!(dump_ui(world, json!({}))["unchanged"], json!(true));
 }

@@ -228,7 +228,7 @@ where
 /// The window entity injected input messages claim to come from: the primary window when one
 /// exists, else `Entity::PLACEHOLDER` (headless — bevy's input systems never read the field;
 /// it only exists for consumers that care which window received the input).
-fn input_window(world: &mut World) -> Entity {
+pub(crate) fn input_window(world: &mut World) -> Entity {
     let mut windows = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>();
     windows.single(world).unwrap_or(Entity::PLACEHOLDER)
 }
@@ -236,7 +236,7 @@ fn input_window(world: &mut World) -> Entity {
 /// Errors unless messages of type `M` are registered (their plugin — `InputPlugin` for the
 /// device messages — was added). `World::write_message` on an unregistered type only logs, and
 /// the mock would silently do nothing.
-fn require_messages<M: bevy::ecs::message::Message>(
+pub(crate) fn require_messages<M: bevy::ecs::message::Message>(
     world: &World,
     plugin: &str,
 ) -> Result<(), BrpError> {
@@ -250,30 +250,49 @@ fn require_messages<M: bevy::ecs::message::Message>(
     }
 }
 
-/// The logical key and text a US-layout, unshifted keyboard produces for `key` — what winit
-/// would put in `KeyboardInput::logical_key`/`text`. Letters and digits produce characters
-/// (and text, so text-input widgets receive them); named keys (`Escape`, `Enter`, `ArrowUp`,
+/// The printable keys of a US layout: key, the character it types, the character it types with
+/// Shift held. The one table both directions read — [`logical_key_for`] (key → what it types)
+/// and [`key_for_char`] (character → which key, with or without Shift, `game/type`).
+const US_LAYOUT: &[(KeyCode, char, char)] = &[
+    (KeyCode::KeyA, 'a', 'A'), (KeyCode::KeyB, 'b', 'B'), (KeyCode::KeyC, 'c', 'C'),
+    (KeyCode::KeyD, 'd', 'D'), (KeyCode::KeyE, 'e', 'E'), (KeyCode::KeyF, 'f', 'F'),
+    (KeyCode::KeyG, 'g', 'G'), (KeyCode::KeyH, 'h', 'H'), (KeyCode::KeyI, 'i', 'I'),
+    (KeyCode::KeyJ, 'j', 'J'), (KeyCode::KeyK, 'k', 'K'), (KeyCode::KeyL, 'l', 'L'),
+    (KeyCode::KeyM, 'm', 'M'), (KeyCode::KeyN, 'n', 'N'), (KeyCode::KeyO, 'o', 'O'),
+    (KeyCode::KeyP, 'p', 'P'), (KeyCode::KeyQ, 'q', 'Q'), (KeyCode::KeyR, 'r', 'R'),
+    (KeyCode::KeyS, 's', 'S'), (KeyCode::KeyT, 't', 'T'), (KeyCode::KeyU, 'u', 'U'),
+    (KeyCode::KeyV, 'v', 'V'), (KeyCode::KeyW, 'w', 'W'), (KeyCode::KeyX, 'x', 'X'),
+    (KeyCode::KeyY, 'y', 'Y'), (KeyCode::KeyZ, 'z', 'Z'),
+    (KeyCode::Digit1, '1', '!'), (KeyCode::Digit2, '2', '@'), (KeyCode::Digit3, '3', '#'),
+    (KeyCode::Digit4, '4', '$'), (KeyCode::Digit5, '5', '%'), (KeyCode::Digit6, '6', '^'),
+    (KeyCode::Digit7, '7', '&'), (KeyCode::Digit8, '8', '*'), (KeyCode::Digit9, '9', '('),
+    (KeyCode::Digit0, '0', ')'),
+    (KeyCode::Minus, '-', '_'), (KeyCode::Equal, '=', '+'), (KeyCode::BracketLeft, '[', '{'),
+    (KeyCode::BracketRight, ']', '}'), (KeyCode::Backslash, '\\', '|'),
+    (KeyCode::Semicolon, ';', ':'), (KeyCode::Quote, '\'', '"'), (KeyCode::Comma, ',', '<'),
+    (KeyCode::Period, '.', '>'), (KeyCode::Slash, '/', '?'), (KeyCode::Backquote, '`', '~'),
+    (KeyCode::Space, ' ', ' '),
+];
+
+/// The logical key and text a US-layout keyboard produces for `key` — what winit would put in
+/// `KeyboardInput::logical_key`/`text`. Printable keys ([`US_LAYOUT`]) produce their character,
+/// shifted when `shift` is held (`KeyA` → `"a"`, with Shift `"A"`; `Digit1` with Shift `"!"`),
+/// and text, so text-input widgets receive them; named keys (`Escape`, `Enter`, `ArrowUp`,
 /// `F1`, …) map to the `Key` variant of the same name, with the `Left`/`Right` suffix stripped
-/// from modifiers (`ShiftLeft` → `Shift`); anything else is `Key::Unidentified`.
+/// from modifiers (`ShiftLeft` → `Shift`); anything else is `Key::Unidentified`. Control/Alt
+/// are not applied (a held Control does not turn `KeyC` into a copy shortcut's text).
 pub(crate) fn logical_key_for(
     key: KeyCode,
     name: &str,
+    shift: bool,
 ) -> (bevy::input::keyboard::Key, Option<String>) {
     use bevy::input::keyboard::{Key, NativeKey};
-    let character = name
-        .strip_prefix("Key")
-        .filter(|rest| rest.len() == 1)
-        .map(str::to_lowercase)
-        .or_else(|| {
-            name.strip_prefix("Digit")
-                .filter(|rest| rest.len() == 1)
-                .map(str::to_owned)
-        });
-    if let Some(character) = character {
+    if let Some(&(_, plain, shifted)) = US_LAYOUT.iter().find(|(code, ..)| *code == key) {
+        if key == KeyCode::Space {
+            return (Key::Space, Some(" ".to_owned()));
+        }
+        let character = if shift { shifted } else { plain }.to_string();
         return (Key::Character(character.as_str().into()), Some(character));
-    }
-    if key == KeyCode::Space {
-        return (Key::Space, Some(" ".to_owned()));
     }
     let named = ["Left", "Right"]
         .iter()
@@ -288,14 +307,40 @@ pub(crate) fn logical_key_for(
     (logical, text)
 }
 
+/// The US-layout key that types `character`, and whether Shift must be held — the inverse of
+/// [`logical_key_for`] over [`US_LAYOUT`]. `None` for characters no US key types (`é`, `日`).
+pub(crate) fn key_for_char(character: char) -> Option<(KeyCode, bool)> {
+    US_LAYOUT.iter().find_map(|&(key, plain, shifted)| {
+        if character == plain {
+            Some((key, false))
+        } else if character == shifted {
+            Some((key, true))
+        } else {
+            None
+        }
+    })
+}
+
+/// Whether a Shift key is held, counting presses/releases injected earlier this frame (the
+/// same view `reset` uses — a Shift press and a letter sent in one frame type a capital).
+pub(crate) fn shift_held(world: &World) -> bool {
+    use bevy::input::keyboard::KeyboardInput;
+    effective_held::<KeyCode, KeyboardInput>(world, |message| {
+        Some((message.key_code, message.state == bevy::input::ButtonState::Pressed))
+    })
+    .iter()
+    .any(|key| matches!(key, KeyCode::ShiftLeft | KeyCode::ShiftRight))
+}
+
 /// One injected `KeyboardInput` message for `key` (see [`keyboard_method`]).
-fn keyboard_message(
+pub(crate) fn keyboard_message(
     key: KeyCode,
     name: &str,
     pressed: bool,
+    shift: bool,
     window: Entity,
 ) -> bevy::input::keyboard::KeyboardInput {
-    let (logical_key, text) = logical_key_for(key, name);
+    let (logical_key, text) = logical_key_for(key, name, shift);
     bevy::input::keyboard::KeyboardInput {
         key_code: key,
         logical_key,
@@ -334,7 +379,7 @@ fn keyboard_message(
 ///   Bevy's 160+ variants works, not just a hand-picked subset (e.g. `KeyA`..`KeyZ`,
 ///   `Digit0`..`Digit9`, `Escape`, `Space`, `Enter`, `Tab`, `ArrowUp`/`Down`/`Left`/`Right`,
 ///   `ShiftLeft`/`Right`, `ControlLeft`/`Right`, `AltLeft`/`Right`). The logical key and text
-///   follow a US layout without modifiers (see [`logical_key_for`]).
+///   follow a US layout, with a held Shift applied (see [`logical_key_for`]).
 /// - `{"reset": true}` — release every held key (one release message each), including a press
 ///   sent earlier in the same frame (see `effective_held`); returns `released`.
 pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
@@ -351,7 +396,7 @@ pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut
                 .ok()
                 .and_then(|value| value.as_str().map(str::to_owned))
                 .unwrap_or_default();
-            world.write_message(keyboard_message(*key, &name, false, window));
+            world.write_message(keyboard_message(*key, &name, false, false, window));
         }
         return Ok(json!({"reset": true, "released": held.len()}));
     }
@@ -359,8 +404,80 @@ pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut
     let key: KeyCode = serde_json::from_value(json!(name))
         .map_err(|err| invalid_params(format!("unknown key {name:?}: {err}")))?;
     let pressed = params.pressed.unwrap_or(true);
-    world.write_message(keyboard_message(key, &name, pressed, window));
+    let shift = shift_held(world);
+    world.write_message(keyboard_message(key, &name, pressed, shift, window));
     Ok(json!({"key": name, "pressed": pressed}))
+}
+
+/// The most characters one `game/type` call types.
+pub(crate) const MAX_TYPE_CHARS: usize = 2000;
+
+/// `game/type` — types a string: for each character, the key presses a person on a US layout
+/// makes (Shift down, key down, key up, Shift up for `"A"` or `"!"`), all injected as
+/// `KeyboardInput` messages this frame. Bevy's input systems and text-input widgets read every
+/// message of a frame in order, so one call types the whole string; a game that reads
+/// `ButtonInput::just_pressed` sees each key once. `\n` is Enter, `\t` is Tab, `\u{8}`
+/// (`\b` in JSON) is Backspace — to clear a field before typing. A character no
+/// US key types (`é`, `日`) is sent the way an IME commits it: a `KeyboardInput` carrying that
+/// character as its logical key and text, with an unidentified key code.
+///
+/// Params: `{"text": "Bob 7!"}`. Returns `{"typed": <characters>, "messages": <count>}`.
+pub(crate) fn type_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKeyCode};
+    #[derive(serde::Deserialize)]
+    struct TypeParams {
+        text: String,
+    }
+    let TypeParams { text } = parse_params(params.0)?;
+    let count = text.chars().count();
+    if count > MAX_TYPE_CHARS {
+        return Err(invalid_params(format!("text is {count} characters; at most {MAX_TYPE_CHARS} per call")));
+    }
+    require_messages::<KeyboardInput>(world, "InputPlugin")?;
+    let window = input_window(world);
+    let shift_down = shift_held(world);
+    let mut messages = Vec::new();
+    let tap = |key: KeyCode, shift: bool, messages: &mut Vec<KeyboardInput>| {
+        let name = serde_json::to_value(key)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        messages.push(keyboard_message(key, &name, true, shift, window));
+        messages.push(keyboard_message(key, &name, false, shift, window));
+    };
+    for character in text.chars() {
+        match character {
+            '\n' | '\r' => tap(KeyCode::Enter, shift_down, &mut messages),
+            '\t' => tap(KeyCode::Tab, shift_down, &mut messages),
+            '\u{8}' => tap(KeyCode::Backspace, shift_down, &mut messages),
+            _ => match key_for_char(character) {
+                Some((key, needs_shift)) if needs_shift && !shift_down => {
+                    messages.push(keyboard_message(KeyCode::ShiftLeft, "ShiftLeft", true, true, window));
+                    tap(key, true, &mut messages);
+                    messages.push(keyboard_message(KeyCode::ShiftLeft, "ShiftLeft", false, false, window));
+                }
+                Some((key, _)) => tap(key, shift_down, &mut messages),
+                None => {
+                    let text: bevy::platform::prelude::String = character.to_string();
+                    for state in [bevy::input::ButtonState::Pressed, bevy::input::ButtonState::Released] {
+                        messages.push(KeyboardInput {
+                            key_code: KeyCode::Unidentified(NativeKeyCode::Unidentified),
+                            logical_key: Key::Character(text.as_str().into()),
+                            state,
+                            text: (state == bevy::input::ButtonState::Pressed).then(|| text.as_str().into()),
+                            repeat: false,
+                            window,
+                        });
+                    }
+                }
+            },
+        }
+    }
+    let sent = messages.len();
+    for message in messages {
+        world.write_message(message);
+    }
+    Ok(json!({"typed": count, "messages": sent}))
 }
 
 /// `game/keyboard` params (see [`keyboard_method`]).

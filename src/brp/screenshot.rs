@@ -4,6 +4,79 @@
 
 use super::*;
 
+/// The most frames a deferred capture (plain or `debug_view`) waits for pending pipeline compiles (5 s at 60 fps —
+/// inside the MCP `screenshot` tool's 9 s poll budget). Past it the capture is taken anyway,
+/// with a warning.
+pub(crate) const MAX_WARMUP_FRAMES: u32 = 300;
+
+/// Render-world pipelines still compiling (`PipelineCache::waiting_pipelines`), mirrored into
+/// the main world every frame by [`mirror_pending_pipelines`]. Captures wait on it: the first
+/// plain capture of a 3D scene taken while its material pipelines compiled showed the UI over
+/// an empty clear colour (observed on `examples/lab_fps.rs`, ~1 s after start), and the first
+/// `normals` capture of a mesh scene — a `NormalPrepass` newly added to the camera — came back
+/// black after a fixed warm-up (observed on the example's scene). A retry was correct both
+/// times.
+#[derive(Resource, Clone, Default)]
+pub(crate) struct PendingPipelines(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+/// Installs the [`PendingPipelines`] mirror when the app has a render sub-app. Call from
+/// `Plugin::finish` (the render app exists by then). Without it captures don't wait (plain) or
+/// fall back to the fixed warm-up (`debug_view`).
+pub(crate) fn mirror_pending_pipelines(app: &mut App) {
+    use bevy::render::{Render, RenderApp, render_resource::PipelineCache};
+    let pending = PendingPipelines::default();
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
+    render_app.insert_resource(pending.clone()).add_systems(
+        Render,
+        |cache: Res<PipelineCache>, pending: Res<PendingPipelines>| {
+            let waiting = cache.waiting_pipelines().count();
+            pending.0.store(waiting, std::sync::atomic::Ordering::Relaxed);
+        },
+    );
+    app.insert_resource(pending);
+}
+
+/// Render pipelines still compiling as of the last render frame (0 without a render app).
+pub(crate) fn pipelines_compiling(world: &World) -> usize {
+    world
+        .get_resource::<PendingPipelines>()
+        .map_or(0, |pending| pending.0.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A plain capture requested while pipelines were compiling: spawned by
+/// [`plain_capture_runner`] once none are left, or after [`MAX_WARMUP_FRAMES`].
+#[derive(Resource)]
+pub(crate) struct PendingPlainCapture {
+    path: PathBuf,
+    frames: u32,
+}
+
+/// Spawns the plain capture entity with its encode and restore observers.
+fn spawn_plain_capture(world: &mut World, path: PathBuf) {
+    let capture = capture_screenshot(world);
+    world.spawn(capture).observe(save_encoded_to_disk(path)).observe(restore_camera_order);
+}
+
+/// Spawns a [`PendingPlainCapture`] when the pipelines are warm (or the wait ran out).
+pub(crate) fn plain_capture_runner(world: &mut World) {
+    let Some(mut pending) = world.get_resource_mut::<PendingPlainCapture>() else {
+        return;
+    };
+    pending.frames += 1;
+    let frames = pending.frames;
+    let compiling = pipelines_compiling(world);
+    if compiling > 0 && frames < MAX_WARMUP_FRAMES {
+        return;
+    }
+    if compiling > 0 {
+        warn!("screenshot: {compiling} pipelines still compiling after {frames} frames; capturing anyway");
+    }
+    let pending = world.remove_resource::<PendingPlainCapture>().expect("checked above");
+    spawn_plain_capture(world, pending.path);
+}
+
 /// The built-in `screenshot` precondition: rendering must be enabled (no `NoRenderMode`) and
 /// a capture target must exist (offscreen texture, or a primary window in windowed sessions).
 pub(crate) fn screenshot_precondition(
@@ -132,12 +205,18 @@ pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, wor
     });
     // `(debug_view, note)` for a deferred capture.
     let deferred: Option<(String, &str)> = match debug_view {
+        // Taken now unless render pipelines are still compiling (a fresh 3D scene's first
+        // second): then it waits for them — see [`PendingPipelines`].
+        DebugView::Plain if pipelines_compiling(world) == 0 => {
+            spawn_plain_capture(world, path);
+            None
+        }
         DebugView::Plain => {
-            let capture = capture_screenshot(world);
-            world
-                .spawn(capture)
-                .observe(save_encoded_to_disk(path))
-                .observe(restore_camera_order);
+            world.insert_resource(PendingPlainCapture { path, frames: 0 });
+            response["note"] = json!(
+                "render pipelines are still compiling — the capture waits for them; the first \
+                 game/screenshot/get poll may return ready:false for a moment"
+            );
             None
         }
         // A `debug_view` capture is deferred: the overlay/wireframe pipelines compile on first

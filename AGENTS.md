@@ -5,7 +5,8 @@ of the code only — history and rationale live in the git log and in the load-b
 (`src/headless.rs`, `src/brp/`), and in [`docs/agents/adr/`](docs/agents/adr/) (design
 decisions — the extraction from prototype_19, the generalization boundary, headless-rendering
 ownership, the bundled guides, the extension ergonomics, the pre-flight precondition design,
-and the token-efficiency tool set). When a change alters behavior described here, update this
+the token-efficiency tool set, robustness testing, and playing real games — time control,
+world access, widget state). When a change alters behavior described here, update this
 file in the same change; do not append changelog entries. Release-facing changes go in
 [`CHANGELOG.md`](CHANGELOG.md) in the same change.
 
@@ -61,17 +62,22 @@ Three layers, in one data flow:
    attached any time.
 2. **Custom BRP methods** (`src/brp/`): the game tools — `game/state`, `game/client_info`,
    `game/cameras`, `game/entities_on_screen`, `game/screenshot` + `game/screenshot/get`,
-   `game/ui`, `game/gamepad`, `game/keyboard`, `game/mouse`, `game/plan_check` (pre-flight
-   for an intended call sequence against declared preconditions). One module per surface
-   (`info`, `screenshot` + `render_debug`, `ui`, `cursor`, `input`), all re-exported at
+   `game/ui`, `game/gamepad`, `game/keyboard`, `game/type`, `game/mouse`, `game/find` +
+   `game/inspect` + `game/set` (reflected world data), `game/time` (pause, speed, exact frame
+   steps), `game/plan_check` (pre-flight for an intended call sequence against declared
+   preconditions). One module per surface (`info`, `screenshot` + `render_debug`, `ui`,
+   `cursor`, `input`, `world`, `time`), all re-exported at
    `crate::brp`; `brp/mod.rs` keeps the shared helpers. Handlers are plain systems
    registered into `RemoteMethods` in `BevyMcpHarnessPlugin::build`.
 3. **MCP server** (`src/mcp/`): rmcp Streamable HTTP (session-based: rmcp's default
    `LocalSessionManager`), on `127.0.0.1:15710/mcp`. Tools (`client_info`, `game_state`,
-   `ui_tree`, `screenshot`, `cameras`, `entities_on_screen`, `keyboard_input`,
+   `ui_tree`, `screenshot`, `cameras`, `entities_on_screen`, `keyboard_input`, `type_text`,
    `gamepad_input`, `mouse_input`, `input_sequence`, `click_node`, `wait_until`,
-   `game_assert`, `plan_check`, `read_guide`, plus host `extra_tools`) proxy to BRP over
-   loopback HTTP via [`BrpClient`] (one shared connection pool, 30 s per-call timeout).
+   `game_assert`, `find_entities`, `inspect`, `set_value`, `time_control`, `step_frames`,
+   `plan_check`, `read_guide` — 21 — plus host `extra_tools`) proxy to BRP over loopback HTTP
+   via [`BrpClient`] (one shared connection pool, 30 s per-call timeout). Results are compact
+   JSON text; a failed BRP call (the game said no) is a tool result with `isError: true`, a
+   malformed call a JSON-RPC error.
    Each tool's description (what the agent reads in `tools/list`) is a const in
    `mcp/descriptions.rs`; change it with the tool.
    `read_guide` serves the agent guides bundled into the binary at compile time
@@ -85,7 +91,11 @@ without binding ports); `src/headless.rs` owns the render-less/offscreen support
 `src/fuzz.rs` (feature `fuzzing`, `#[doc(hidden)]`, not semver) is the test/fuzz glue:
 `BrpHarness` (the real methods in-process), `spawn_server`, the fuzz entry points, wrappers
 over internal validators. `examples/headless.rs` is the canonical host
-composition and the smoke-test fixture.
+composition and the smoke-test fixture. Three demo games show the tools on real game shapes
+and are played over MCP by `tests/demos.rs`: `menu_ui` (menus, widgets, a scroll list,
+typing), `arena_2d` (real-time 2D, no state hook — pause, step, inspect), `fps_3d`
+(first-person 3D — camera, aiming, mesh picking). They share `examples/shared/host.rs`; each
+file's doc comment lists the agent walkthrough the test runs.
 
 ## Extension points (host apps)
 
@@ -104,16 +114,17 @@ Both work after the plugin was added as a normal cargo dependency — no forking
 - **Custom MCP tools**: `McpHarnessConfig::extra_tools: Vec<HarnessTool>`. `HarnessTool::new`
   generates the input schema from the args struct (schemars), deserializes/validates arguments
   before invoking, and hands the callback a `BrpClient`. Conventional shape: the callback
-  proxies to the host's own custom BRP method. Returning `Ok(json)` serves pretty-printed text
+  proxies to the host's own custom BRP method. Returning `Ok(json)` serves compact JSON text
   content; `Err(msg)` becomes a tool error. The host needs `serde`, `schemars`, `serde_json`
   (and `rmcp` only to name rmcp types) as direct dependencies.
 
 ## Commands
 
 ```sh
-cargo build --examples                 # the lib + examples/headless.rs
+cargo build --examples                 # the lib + examples/headless.rs + the demo games
 cargo run -q --example headless        # render-less host: no wgpu, no window
 cargo run -q --example headless -- --render   # + render plugins (real Vulkan, offscreen)
+cargo run -q --example menu_ui -- --render    # also arena_2d, fps_3d (render-less without)
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 scripts/fuzz.sh <brp|pure> [seconds]   # cargo-fuzz (nightly + cargo-fuzz installed)
 scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
@@ -127,7 +138,9 @@ independent oracles), `arbtest` (arbitrary bytes through both fuzz targets), `fu
 listeners over loopback: malformed bodies, hostile tool arguments, broken sessions, foreign
 `Host`; `mcp_tools_do_what_they_say` checks every tool's effect against the app — extend it
 when a tool changes; it also pins the upstream BRP hole, so it fails when `bevy_remote`
-closes it).
+closes it), `demos` (builds the three demo games with `$CARGO build --example` and plays each
+over MCP, render-less, checking every action against the game — the examples' doc comments
+are its script; `cargo test --all-targets` alone would leave a stale example binary).
 Fuzz targets (`testing/fuzz/libfuzzer/`, excluded from the package): `brp` (method calls +
 frames + a reset that must release everything) and `pure` (validators, parsers, PNG
 crop/downscale). CI: `ci.yml` (the tests above), `nightly.yml` (30 min per target, corpus
@@ -158,9 +171,11 @@ PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unc
 still serves an image), `game/entities_on_screen` (the example's five meshes, `red_cube` left of
 center and `metal_sphere` right — render-less too), `debug_view` `depth` then `normals` with
 `--features render_debug -- --render` (both show the scene, neither is black). MCP:
-`tools/list` shows 16 tools (15 built-ins + the example's `demo_button`), `tools/call
+`tools/list` shows 22 tools (21 built-ins + the example's `demo_button`), `tools/call
 demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"6"}` returns
-the Screenshots section.
+the Screenshots section. For UI, input, time or world changes, also run `tests/demos.rs` and
+play the touched demo `--render` (a screenshot of `fps_3d` right after start shows the scene,
+not only the HUD).
 
 Operational notes for agent-driven sessions: run the example as a supervised background process
 and gate on port 15702 listening; **a stale process from a previous run holds the ports** — its
@@ -187,8 +202,9 @@ passes against the *old* process. Kill it before concluding anything.
 - `state_snapshot` / `client_info_host`: the host's `game/state` payload, and extra mode flags
   merged under `"host"` in `game/client_info` (the harness payload is otherwise closed).
 - `clickable: Option<ClickableFn>`: the host's clickable-UI convention for `game/ui` beyond
-  `bevy_ui::Interaction` (e.g. an HTML-markup UI's click hooks). `Interaction` holders are
-  always clickable.
+  `bevy_ui::Interaction` and the accessibility roles (e.g. an HTML-markup UI's click hooks).
+  `Interaction` holders and nodes with an interactive `AccessibilityNode` role (every
+  `bevy_ui_widgets` widget) are always clickable.
 - `method_prefix` (default `"game"`) renames the BRP methods (`server/state` on a dedicated
   server); `disabled_tools` hides meaningless built-ins from `tools/list` and rejects calls.
 - `extra_tools` + `register_game_method(app, "game/x", system)` for game-specific MCP tools
@@ -217,10 +233,23 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   stores unconditionally and panic without them) and `CameraProjectionPlugin` (the frusta its
   culling reads — `CameraPlugin` adds the two together; without it every frustum is all zeros
   and `ViewVisibility` is arbitrary).
-- **`debug_view` warm-up** (`render_debug`): the deferred capture waits `WARMUP_FRAMES` (5) and
-  then until the render world's `PipelineCache` has no pipeline left compiling (mirrored into
-  the main world by `PendingPipelines`, wired in `Plugin::finish`), at most 300 frames. Five
-  frames alone served a black `normals` capture right after a `depth` one.
+- **Pipeline warm-up for captures**: the render world's `PipelineCache` compile backlog is
+  mirrored into the main world (`PendingPipelines`, wired in `Plugin::finish`). A plain
+  capture requested while pipelines compile waits for them (`PendingPlainCapture`, at most 300
+  frames) — the first screenshot of a fresh 3D scene showed only the UI over the clear colour.
+  A `debug_view` capture (`render_debug`) waits `WARMUP_FRAMES` (5) and then the same way;
+  five frames alone served a black `normals` capture right after a `depth` one.
+- **A primary `Window` entity** when an `Owned` offscreen host has none (render-less hosts):
+  inert without winit, sized like the target. bevy's click-to-focus (`PointerFocusPlugin`)
+  requests focus only with one present — a clicked text field never focused, so typing went
+  nowhere — and bevy_picking casts no mesh/sprite ray without one.
+- **Classic `Interaction` on the offscreen target** (`headless::drive_offscreen_interaction`,
+  `PreUpdate` after `UiSystems::Focus`): upstream's `ui_focus_system` only updates
+  `Interaction` for window cameras, so classic `Button`+`Interaction` menus — most existing
+  games — never fired. The driver re-derives it from the agent pointer and the mocked left
+  button with upstream's rules (`UiStack` top-down, `FocusPolicy` Pass/Block, clip-aware hit
+  test, Pressed held until release), writing only real transitions so `Changed<Interaction>`
+  fires once per press.
 - The agent cursor overlay (`brp/cursor.rs`): spawns only while an offscreen target exists; recolors
   by hover (`CURSOR_HOVER` = `srgb(1.0, 0.85, 0.1)` = `(255, 217, 26)` in captures — verified
   pixel-level) and press state; `Pickable::IGNORE` so it never occludes the UI it mirrors.
@@ -250,11 +279,38 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `accumulate_mouse_motion_system` overwrites the `Accumulated*` resources every frame; a
   direct `insert_resource` is wiped before any reader sees it (confirmed live: `dx: 200`
   produced zero look rotation).
-- **`bevy_ui::Interaction` does not update for image-target cameras** — upstream
-  `ui_focus_system` only considers cameras rendering to a window. On the offscreen target
-  `interaction` stays `Idle`; the headless source of truth is picking (`pointer_hovered`,
-  `hovered_entities` from `HoverMap`) plus the mocked left button state. Don't "fix" the dump
-  to synthesize hover from `HoverMap` into `interaction` without relitigating that decision.
+- **`bevy_ui::Interaction` on the offscreen target is the harness's**: upstream resets every
+  off-window node to `None` each frame, so `drive_offscreen_interaction` runs *after*
+  `UiSystems::Focus` and rewrites it. An unchanged value is written with
+  `bypass_change_detection` and its stored tick restored — otherwise upstream's reset plus
+  this rewrite flagged `Changed<Interaction>` every frame and a classic button fired on every
+  frame of a hover. The game sees one `Pressed` transition per click (`tests/network.rs`
+  counts it).
+- **`game/ui` rects are the visible part.** A node's layout rect is cut by its
+  `CalculatedClip` (scroll areas, `Overflow::clip`) and the frame; fully clipped nodes are
+  not reported. The clip rects live in the clipping node's local space: map them back axis
+  by axis, not through the full affine — a one-axis clip (`scroll_y`) is infinite on the
+  other axis, and the matrix's zero off-diagonal times infinity is NaN, which
+  `Rect::intersect` silently ignored. `click_node` additionally re-reads the UI after moving
+  the pointer and refuses to press when the target isn't the hovered node (an overlay
+  covers it).
+- **Tool-internal `game/ui` reads use `peek`** (no unchanged-suppression bookkeeping):
+  `click_node`'s target lookup once recorded the dump as seen, and the agent's next
+  `ui_tree` answered `unchanged` with no nodes it had ever received.
+- **Frame stepping is exact by construction** (`game/time` `step`): it pauses
+  `Time<Virtual>`, swaps `TimeUpdateStrategy` to `ManualDuration(frame_ms)` (the previous
+  strategy is kept in `FrameStep` and restored — it isn't `Clone`, so it is moved out and
+  back), unpauses, and `advance_frame_step` (`Last`) counts the frames down, then pauses and
+  releases the step's `hold_keys`. 30 frames × 10 ms advance `elapsed` by exactly 0.3 s.
+  `Time::set_relative_speed` panics on negative/non-finite speeds — validated first.
+- **`game/set` checks the entity and component before calling the built-in mutate**:
+  `bevy_remote`'s `process_remote_mutate_components_request` calls `world.entity_mut`, which
+  panics on a missing entity — one bad id would kill the app.
+- **Typing** (`game/keyboard`, `game/type`): the logical key and text follow a US layout with
+  Shift applied (`US_LAYOUT`: letters, digits/`!@#…`, punctuation). `game/type` writes every
+  message in one frame (Shift down, key down/up, Shift up per character), so `just_pressed`
+  fires once per key in order; characters outside the table go out as
+  `KeyCode::Unidentified` with the character as logical key and text.
 - **Mouse pointer target** = offscreen image if present, else the primary window
   (`WindowRef::Primary.normalize(Some(entity))` — `NormalizedWindowRef` is a private-field
   newtype over `Entity`, not an enum). `move_to` errors when neither exists.
@@ -301,15 +357,13 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 
 ## Known limitations
 
-- `game/ui`'s `interaction` field reads `Idle` for all nodes on an offscreen target (see the
-  `Interaction` invariant above). `clickable`, `pointer_hovered`, and `hovered_entities` are
-  the reliable headless signals.
 - In render-less hosts, `game/screenshot` cannot work by definition — it returns a descriptive
   error; don't "fix" it to return an empty image.
 - `game/state` returns `{}` unless the host registers a snapshot hook — the harness cannot know
   game-specific state.
-- The example's UI is a single button (over a static scene of five named primitives, two lights
-  and `main_camera`); text is exercised through the default font only. CJK /
+- The canonical example's UI is a single button (over a static scene of five named
+  primitives, two lights and `main_camera`); the demo games cover menus, widgets, scrolling,
+  2D and first-person 3D. Text is exercised through the default font only. CJK /
   missing-glyph behavior of the `game/ui` text dump is inherited from bevy_text and untested
   here.
 - Screenshots are verified on one real GPU (NVIDIA, Vulkan) and the render-less path; no
@@ -317,8 +371,14 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - The unchanged suppression (`game/ui`, `game/screenshot/get`) is one state per process: it
   assumes one agent per harness instance. A second client's first read can come back
   `unchanged` for a view only the other client saw; `refresh: true` forces it.
-- `game/keyboard`'s logical key and text follow a US layout with no modifiers applied
-  (`ShiftLeft` + `KeyA` types `"a"`).
+- `game/keyboard` / `game/type` follow a US layout; Shift is the only modifier applied
+  (no AltGr, no Caps Lock, no dead keys).
+- `game/find` / `game/inspect` / `game/set` see only reflected types: a component or resource
+  without `#[derive(Reflect)]` + `#[reflect(Component/Resource)]` (and registration) is listed
+  under `unreflected` / absent. `arena_2d` shows the two lines that fix it.
+- Frame stepping drives `Time<Virtual>`; systems that read `Time<Real>` or wall-clock time,
+  aren't paused by it.
+  `FixedUpdate` follows virtual time, so it steps too.
 - A `crop` hanging off the frame is served as its intersection with the frame — down to one
   pixel when it starts outside (with a `coordinate_scale` to match); only a zero-size crop is
   an error.

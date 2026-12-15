@@ -18,38 +18,6 @@ use bevy_dev_tools::render_debug::{RenderDebugMode, RenderDebugOverlay};
 /// and prepass pipelines to compile and produce their first pass.
 pub(crate) const WARMUP_FRAMES: u32 = 5;
 
-/// The most frames a deferred capture waits for pending pipeline compiles (5 s at 60 fps —
-/// inside the MCP `screenshot` tool's 9 s poll budget). Past it the capture is taken anyway,
-/// with a warning.
-pub(crate) const MAX_WARMUP_FRAMES: u32 = 300;
-
-/// Render-world pipelines still compiling (`PipelineCache::waiting_pipelines`), mirrored into
-/// the main world every frame by [`mirror_pending_pipelines`]. A fixed warm-up alone was not
-/// enough: the first `normals` capture of a mesh scene — a `NormalPrepass` newly added to
-/// the camera, so every mesh's prepass pipeline compiles — came back black after
-/// [`WARMUP_FRAMES`] (observed on the example's scene); a retry was correct.
-#[derive(Resource, Clone, Default)]
-pub(crate) struct PendingPipelines(std::sync::Arc<std::sync::atomic::AtomicUsize>);
-
-/// Installs the [`PendingPipelines`] mirror when the app has a render sub-app. Call from
-/// `Plugin::finish` (the render app exists by then). Without it the runners fall back to the
-/// fixed warm-up.
-pub(crate) fn mirror_pending_pipelines(app: &mut App) {
-    use bevy::render::{Render, RenderApp, render_resource::PipelineCache};
-    let pending = PendingPipelines::default();
-    let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
-        return;
-    };
-    render_app.insert_resource(pending.clone()).add_systems(
-        Render,
-        |cache: Res<PipelineCache>, pending: Res<PendingPipelines>| {
-            let waiting = cache.waiting_pipelines().count();
-            pending.0.store(waiting, std::sync::atomic::Ordering::Relaxed);
-        },
-    );
-    app.insert_resource(pending);
-}
-
 /// Whether a deferred capture `frames` frames into its warm-up should wait longer: always
 /// before [`WARMUP_FRAMES`] (the render app must extract the view and queue its pipelines
 /// first), then while pipelines are still compiling, up to [`MAX_WARMUP_FRAMES`].
@@ -57,9 +25,7 @@ fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
     if frames < WARMUP_FRAMES {
         return true;
     }
-    let compiling = world
-        .get_resource::<PendingPipelines>()
-        .map_or(0, |pending| pending.0.load(std::sync::atomic::Ordering::Relaxed));
+    let compiling = pipelines_compiling(world);
     if compiling == 0 {
         return false;
     }

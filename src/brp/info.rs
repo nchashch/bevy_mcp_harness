@@ -139,40 +139,49 @@ struct PlanCheckParams {
 }
 
 /// `game/cameras` — lists every camera: entity id (usable as `game/screenshot`'s `camera`
-/// param), position, look angles, name marker, and whether it's active. In headless mode this
-/// is how an agent finds a named camera to aim and render from.
+/// param), world position, look angles, name, order, and whether it's active. In headless
+/// mode this is how an agent finds a named camera to aim and render from.
+///
+/// Position and angles come from the `GlobalTransform`: a first-person camera is usually a
+/// child of the player body, and its local `Transform` (eye height, no yaw) put it at the
+/// origin looking down -Z whatever the player did (observed on `examples/lab_fps.rs`).
+/// `parent` names that case, because `game/set` on `Transform` writes the *local* value.
 pub(crate) fn cameras_method(_params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
-    let mut cameras = world.query_filtered::<(
+    let mut cameras = world.query::<(
         Entity,
         &bevy::camera::Camera,
-        Option<&Transform>,
+        Option<&GlobalTransform>,
         Option<&Name>,
-        Option<&bevy::camera::visibility::VisibleEntities>,
-    ), ()>();
+        Option<&ChildOf>,
+    )>();
     let mut rows = Vec::new();
-    for (entity, camera, transform, name, _) in cameras.iter(world) {
-        let transform = transform.cloned().unwrap_or_default();
-        let forward = *transform.forward();
+    for (entity, camera, transform, name, parent) in cameras.iter(world) {
+        let transform = transform.copied().unwrap_or_default();
+        let (forward, position) = (*transform.forward(), transform.translation());
         let yaw = forward.z.atan2(forward.x);
-        let pitch = forward.y.asin();
-        rows.push(json!({
+        let pitch = forward.y.clamp(-1.0, 1.0).asin();
+        let mut row = json!({
             "entity": entity,
-            "name": name.map(|name| name.as_str()),
-            "position": [transform.translation.x, transform.translation.y, transform.translation.z],
+            "position": [position.x, position.y, position.z],
             "forward": [forward.x, forward.y, forward.z],
             "yaw": yaw, "pitch": pitch,
+            "order": camera.order,
             "active": camera.is_active,
-        }));
+        });
+        if let Some(name) = name {
+            row["name"] = json!(name.as_str());
+        }
+        if let Some(parent) = parent {
+            row["parent"] = json!(parent.parent());
+        }
+        rows.push(row);
     }
-    Ok(json!({
-        "note": "Camera entities. entity = u64 id usable as game/screenshot's `camera` param. yaw/pitch in radians (forward = +X at yaw 0). Reposition via world.mutate_components (Transform).",
-        "cameras": rows,
-    }))
+    Ok(json!({ "cameras": rows }))
 }
 
 /// Computes screenspace projections for all visible `Aabb` entities, relative to the given
 /// camera. Returns a list of `{entity, name, center, bounding_box, depth}` entries sorted by
-/// depth (nearest first), suitable for embedding in a screenshot response or a standalone
+/// view depth (distance along the camera's forward axis; nearest first), suitable for embedding in a screenshot response or a standalone
 /// `entities_on_screen` method.
 ///
 /// The 2D bounding box is computed by projecting all 8 corners of the world-space AABB
@@ -257,10 +266,12 @@ pub(crate) fn entities_on_screen_data(
             continue;
         }
 
-        // Depth: distance from camera to the AABB's WORLD-space center. (The local `aabb.center`
-        // would report the camera's distance to the origin for any entity whose mesh is
-        // centered at its own origin — breaking the nearest-first sort for translated entities.)
-        let distance = camera_transform.translation().distance(world_center);
+        // Depth: the AABB's WORLD-space center along the camera's view axis — what the depth
+        // buffer orders by. (The local `aabb.center` would report the origin's depth for any
+        // entity whose mesh is centered on it.) Euclidean distance ordered a 2D scene by how
+        // far each sprite sat from the screen center, which says nothing about what draws on
+        // top; view depth orders sprites by z, nearest (drawn on top) first.
+        let distance = (world_center - camera_transform.translation()).dot(*camera_transform.forward());
 
         let mut entry = json!({
             "entity": entity,
@@ -274,7 +285,8 @@ pub(crate) fn entities_on_screen_data(
                 (max_x - min_x).round() as i32,
                 (max_y - min_y).round() as i32,
             ],
-            "depth": (distance * 100.0).round() / 100.0,
+            // `+ 0.0` turns a rounded `-0.0` into `0.0`.
+            "depth": (distance * 100.0).round() / 100.0 + 0.0,
         });
         if let Some(name) = name {
             entry["name"] = json!(name.to_string());

@@ -161,14 +161,44 @@ pub fn spawn_server(brp_port: u16, mcp_port: u16) {
                     config: McpHarnessConfig {
                         brp_port,
                         mcp_port,
+                        state_snapshot: Some(std::sync::Arc::new(served_snapshot)),
                         ..harness_config(&screenshots_dir)
                     },
                 },
             ));
             app.add_systems(Startup, spawn_scene);
+            app.init_resource::<ServedStats>();
+            app.add_systems(Update, count_served_stats);
             app.run();
         })
         .expect("spawning the app thread");
+}
+
+/// What the served app's game logic did, for tests checking a tool's *effect*: presses of the
+/// Play button the classic way (`Changed<Interaction>` reading `Pressed`), and game-clock
+/// seconds spent with W held (zero while paused; exact under `step_frames`).
+#[derive(Resource, Default)]
+struct ServedStats {
+    play_presses: u32,
+    w_held_secs: f64,
+}
+
+#[expect(deprecated, reason = "the classic Interaction button pattern is what is under test")]
+fn count_served_stats(
+    buttons: Query<&Interaction, (With<FuzzButton>, Changed<Interaction>)>,
+    keys: Res<ButtonInput<KeyCode>>,
+    time: Res<Time>,
+    mut stats: ResMut<ServedStats>,
+) {
+    stats.play_presses += buttons.iter().filter(|i| **i == Interaction::Pressed).count() as u32;
+    if keys.pressed(KeyCode::KeyW) {
+        stats.w_held_secs += time.delta_secs_f64();
+    }
+}
+
+fn served_snapshot(world: &mut World) -> serde_json::Value {
+    let stats = world.resource::<ServedStats>();
+    serde_json::json!({"play_presses": stats.play_presses, "w_held_secs": stats.w_held_secs})
 }
 
 impl Default for BrpHarness {
@@ -480,7 +510,8 @@ pub fn pure_target(data: &[u8]) {
         return;
     };
     let mut u = Unstructured::new(rest);
-    let _ = match selector % 9 {
+    let _ = match selector % 10 {
+        9 => check_typing_and_clipping(&mut u),
         0 => check_plan_sequence(&mut u),
         1 => check_plan_wait(&mut u),
         2 => check_expectations(&mut u),
@@ -609,6 +640,40 @@ fn check_click_target(u: &mut Unstructured) -> ArbResult<()> {
     .expect("one selector is valid");
     if let Ok((node, _center)) = find_click_target(&dump, &selector) {
         assert_eq!(node["clickable"], json!(true));
+        // click_node's hover check: over a node only when its own row says so.
+        if crate::mcp::pointer_is_over(&dump, node).is_ok() {
+            assert!(
+                node["pointer_hovered"] == json!(true)
+                    || matches!(node["interaction"].as_str(), Some("Hovered" | "Pressed"))
+                    || nodes_with_entity(&dump, &node["entity"]) > 1,
+                "pointer_is_over accepted a row that isn't hovered: {node}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn nodes_with_entity(dump: &Value, entity: &Value) -> usize {
+    dump["nodes"].as_array().map_or(0, |nodes| nodes.iter().filter(|n| &n["entity"] == entity).count())
+}
+
+/// `game/type`'s character table round-trips through the logical-key table, and the dump's
+/// visible-rect cut stays inside both the node and the frame.
+fn check_typing_and_clipping(u: &mut Unstructured) -> ArbResult<()> {
+    let character: char = u.arbitrary()?;
+    if let Some((key, shift)) = crate::brp::key_for_char(character) {
+        let name = serde_json::to_value(key).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
+        assert_eq!(crate::brp::logical_key_for(key, &name, shift).1, Some(character.to_string()));
+    }
+    let [x, y, w, h, fw, fh]: [f32; 6] = u.arbitrary()?;
+    let layout = bevy::math::Rect::new(x, y, x + w, y + h);
+    let frame = (fw.is_finite() && fh.is_finite()).then(|| UVec2::new(fw.abs() as u32, fh.abs() as u32));
+    if let Some(visible) = crate::brp::visible_rect(layout, None, frame) {
+        assert!(visible.width() >= 1.0 && visible.height() >= 1.0, "{visible:?}");
+        assert!(visible.min.x >= layout.min.x.min(layout.max.x) - 1e-3, "{visible:?} outside {layout:?}");
+        if let Some(frame) = frame {
+            assert!(visible.min.x >= 0.0 && visible.max.x <= frame.x as f32 + 1e-3, "{visible:?} off {frame}");
+        }
     }
     Ok(())
 }
@@ -823,6 +888,11 @@ pub fn ui_filter(params: Option<&Value>) -> Result<(bool, Option<String>), BrpEr
     Ok((filter.clickable_only, filter.text_contains))
 }
 
-pub fn logical_key(key: KeyCode, name: &str) -> (bevy::input::keyboard::Key, Option<String>) {
-    crate::brp::logical_key_for(key, name)
+pub fn logical_key(key: KeyCode, name: &str, shift: bool) -> (bevy::input::keyboard::Key, Option<String>) {
+    crate::brp::logical_key_for(key, name, shift)
+}
+
+/// `game/type`'s character → (key, needs Shift) map.
+pub fn key_for_char(character: char) -> Option<(KeyCode, bool)> {
+    crate::brp::key_for_char(character)
 }

@@ -25,6 +25,25 @@ with the bugs it found.
 
 ### Added
 
+- **Frame stepping and time control** — `game/time` (MCP `time_control`, `step_frames`):
+  pause / resume / speed for `Time<Virtual>`, and `step`: exactly N frames of a fixed length
+  with keys held, then paused again. `step_frames` returns the new `game_state` and
+  optionally a screenshot. Real-time games can now be played deterministically, frame by
+  frame.
+- **World access over MCP** — `game/find`, `game/inspect`, `game/set` (MCP `find_entities`,
+  `inspect`, `set_value`): find entities by name and components, read reflected components
+  and resources, write one field, all by short type names (`Transform`, `Score`).
+- **Typing** — `game/type` (MCP `type_text`): a whole string (up to 2000 characters) as the
+  key presses that type it, Shift included; `\n` Enter, `\t` Tab, `\b` Backspace.
+- `game/ui` reports widget state: `name`, `role` (from the accessibility node), `value` (a
+  text field's contents, a slider's value), `checked`, `focused`, `disabled`. Every
+  `bevy_ui_widgets` widget is `clickable` without a host hook; `text_contains` also matches
+  values.
+- `click_node`'s `text_contains` also matches a node's `value` and `name`.
+- Three demo games — `examples/menu_ui.rs`, `arena_2d.rs`, `fps_3d.rs` — each documented with
+  the agent walkthrough it supports; `tests/demos.rs` plays all three over MCP.
+- `game/cameras` reports `order` and `parent`.
+
 - `examples/headless.rs` has a small static 3D scene: five named primitives (ground, cube,
   sphere, torus, cylinder) with PBR materials, a shadowed directional light, a point light and
   a named `main_camera` — so `entities_on_screen`, the screenshot tables and the `debug_view`
@@ -44,6 +63,33 @@ with the bugs it found.
   image even when unchanged); the MCP `screenshot` tool takes `refresh` [A03, A13].
 
 ### Fixed
+
+- **Classic `Button` + `Interaction` menus never fired on the offscreen target** (upstream
+  `ui_focus_system` only updates `Interaction` for window cameras), while `click_node`
+  reported success. The harness now drives `Interaction` there with upstream's rules, and a
+  click changes it once per press.
+- **A click on a row scrolled out of view landed on whatever was drawn there**: `game/ui`
+  reported layout rects. Rows are now cut to their scroll area / clip (`clipped: true`) and
+  left out when fully hidden.
+- **`click_node` reported `clicked: true` for a node it never reached**. It now checks the
+  pointer is over the target before pressing and fails, naming the covering node, when an
+  overlay is on top.
+- **Shift was ignored**: `ShiftLeft` + `KeyA` typed `"a"`, and punctuation keys typed
+  nothing. Keys now follow a US layout with Shift applied.
+- **Text fields couldn't be focused by clicking on a render-less host** (bevy's
+  click-to-focus needs a primary `Window` entity): the harness spawns an inert one for
+  `OffscreenMode::Owned` hosts that have none. `examples/headless.rs` adds
+  `InputDispatchPlugin`, which delivers key presses to the focused field.
+- **The first screenshot of a 3D scene showed only the UI**: it was taken while the scene's
+  shaders compiled. A capture now waits for compiling pipelines (at most 300 frames).
+- After a failed `click_node`, the agent's next `ui_tree` came back `unchanged` with no
+  nodes: the tool's own UI read counted as seen. Tool-internal reads no longer touch the
+  suppression state (`game/ui` `peek`).
+- `game/cameras` reported a child camera's local transform (a first-person eye sat at the
+  origin whatever the player did); it now reports the world position and angles.
+- `entities_on_screen` sorted by distance to the camera, which in 2D ordered sprites by how
+  far from the screen center they are; it now sorts by depth along the view axis (2D:
+  front-most first, depths may be negative). `-0` depths read `0`.
 
 - `game/entities_on_screen` (and the screenshot `entities` table) on a render-less host: the
   camera's `clip_from_view` stayed identity, so every projection fell outside the frame and
@@ -113,6 +159,14 @@ with the bugs it found.
 
 ### Changed
 
+- MCP tool results are compact JSON (they were pretty-printed: about a third more tokens).
+- A BRP execution error in an MCP tool is a tool result with `isError: true` (the agent sees
+  the game's message) instead of a JSON-RPC error; malformed calls stay JSON-RPC errors.
+  `game/screenshot` in `no_render` is such a result.
+- `game/ui` no longer repeats its long explanatory `note` in every response, and
+  `game/cameras` drops its `note`.
+- The `mouse_input` description says which way the wheel scrolls (negative `y` = down).
+- `bevy`'s `bevy_input_focus` feature is enabled (for `InputFocus` in `game/ui`).
 - A zero-size `crop` (width or height 0 after rounding) is `invalid params`; it used to be
   served as a 1×1 image with a meaningless `coordinate_scale`.
 - BRP methods parse their params into typed structs. A wrongly typed field is now `invalid

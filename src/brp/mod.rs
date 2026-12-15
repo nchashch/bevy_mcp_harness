@@ -6,7 +6,8 @@
 //!
 //! One module per surface: `info` (state, client_info, plan_check, cameras, entities),
 //! `screenshot` (+ `render_debug`), `ui` and `cursor` (the vision aids), `input`
-//! (keyboard, mouse, gamepad). Their items are re-exported here, so every method stays at
+//! (keyboard, mouse, gamepad, type), `world` (find, inspect, set by short names), `time`
+//! (pause, speed, frame stepping). Their items are re-exported here, so every method stays at
 //! `crate::brp::*`; this module keeps the helpers they share.
 
 #[cfg(test)]
@@ -39,14 +40,18 @@ mod input;
 #[cfg(feature = "render_debug")]
 pub(crate) mod render_debug;
 mod screenshot;
+mod time;
 mod ui;
+mod world;
 
 pub(crate) use cursor::*;
 pub(crate) use info::*;
 pub(crate) use input::*;
 pub use screenshot::LastServedCapture;
 pub(crate) use screenshot::*;
+pub(crate) use time::*;
 pub(crate) use ui::*;
+pub(crate) use world::*;
 
 /// A JSON-RPC `invalid params` error (-32602): the caller's mistake, as opposed to
 /// [`BrpError::internal`] (-32603, a server fault). `bevy_remote` has no constructor for it.

@@ -32,13 +32,18 @@ fn the_method_list_is_the_documented_surface() {
             "game/cameras",
             "game/client_info",
             "game/entities_on_screen",
+            "game/find",
             "game/gamepad",
+            "game/inspect",
             "game/keyboard",
             "game/mouse",
             "game/plan_check",
             "game/screenshot",
             "game/screenshot/get",
+            "game/set",
             "game/state",
+            "game/time",
+            "game/type",
             "game/ui",
         ];
         assert_eq!(harness.methods(), expected);

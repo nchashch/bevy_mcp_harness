@@ -394,10 +394,8 @@ pub struct BevyMcpHarnessPlugin {
 impl Plugin for BevyMcpHarnessPlugin {
     /// Wiring that needs the render sub-app, which other plugins' `build` may add after this
     /// one's.
-    #[cfg_attr(not(feature = "render_debug"), allow(unused_variables))]
     fn finish(&self, app: &mut App) {
-        #[cfg(feature = "render_debug")]
-        brp::render_debug::mirror_pending_pipelines(app);
+        brp::mirror_pending_pipelines(app);
     }
 
     fn build(&self, app: &mut App) {
@@ -474,6 +472,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
                         commands.spawn((Camera2d, IsDefaultUiCamera, HeadlessUiCameraBootstrap));
                     },
                 )
+                .add_systems(Startup, headless::ensure_primary_window(size))
                 .add_systems(
                     Update,
                     (
@@ -553,10 +552,21 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
         app.add_systems(Update, brp::render_debug::wireframe_runner);
     }
 
+    // A plain screenshot requested while render pipelines compile waits for them.
+    app.add_systems(Update, brp::plain_capture_runner);
+
     app.insert_resource(config.clone());
     app.init_resource::<brp::LastServedCapture>();
     app.init_resource::<brp::LastUiDump>();
     app.init_resource::<brp::GamePreconditions>();
+    app.init_resource::<brp::FrameStep>();
+    // Classic `Interaction` buttons on the offscreen target (see the system's doc comment).
+    app.init_resource::<headless::OffscreenInteraction>();
+    app.add_systems(
+        PreUpdate,
+        headless::drive_offscreen_interaction.after(bevy::ui::UiSystems::Focus),
+    );
+    app.add_systems(Last, brp::advance_frame_step);
 
     let state_method = app.register_system(brp::game_state_method);
     let screenshot_start = app.register_system(brp::screenshot_start_method);
@@ -569,6 +579,11 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     let cameras_method = app.register_system(brp::cameras_method);
     let entities_on_screen_method = app.register_system(brp::entities_on_screen_method);
     let plan_check_method = app.register_system(brp::plan_check_method);
+    let type_method = app.register_system(brp::type_method);
+    let find_method = app.register_system(brp::find_method);
+    let inspect_method = app.register_system(brp::inspect_method);
+    let set_method = app.register_system(brp::set_method);
+    let time_method = app.register_system(brp::time_method);
     let mut methods = app
         .world_mut()
         .resource_mut::<bevy::remote::RemoteMethods>();
@@ -588,6 +603,11 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     methods.insert(format!("{prefix}/cameras"), instant(cameras_method));
     methods.insert(format!("{prefix}/entities_on_screen"), instant(entities_on_screen_method));
     methods.insert(format!("{prefix}/plan_check"), instant(plan_check_method));
+    methods.insert(format!("{prefix}/type"), instant(type_method));
+    methods.insert(format!("{prefix}/find"), instant(find_method));
+    methods.insert(format!("{prefix}/inspect"), instant(inspect_method));
+    methods.insert(format!("{prefix}/set"), instant(set_method));
+    methods.insert(format!("{prefix}/time"), instant(time_method));
     // The one built-in with a meaningful declared precondition — a screenshot host that
     // can't render (or has no capture target) fails before the agent burns a poll cycle.
     app.world_mut()

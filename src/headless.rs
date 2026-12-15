@@ -7,6 +7,7 @@ use bevy::camera::RenderTarget;
 use bevy::prelude::*;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::ui::IsDefaultUiCamera;
+use bevy::window::PrimaryWindow;
 
 /// The offscreen texture every camera renders to in headless mode — the rendered view the
 /// agent's `game/screenshot` tool reads. Created once at plugin build (see
@@ -296,6 +297,176 @@ pub fn keep_ui_camera_drawn_last(
                 "camera {entity} clear -> {}",
                 if wants_default { "Default" } else { "None" }
             );
+        }
+    }
+}
+
+/// What [`drive_offscreen_interaction`] last wrote per node, and when — so a value it re-writes
+/// unchanged keeps its old change tick (see the system's doc comment).
+#[derive(Resource, Default)]
+pub(crate) struct OffscreenInteraction {
+    #[expect(deprecated, reason = "drives the deprecated Interaction on purpose; see below")]
+    last: bevy::ecs::entity::EntityHashMap<(bevy::ui::Interaction, bevy::ecs::change_detection::Tick)>,
+    /// Pressed and released in one frame: back to `None` next frame (as upstream does).
+    reset_next: Vec<Entity>,
+}
+
+/// Drives `bevy_ui::Interaction` for UI nodes on the offscreen capture target from the mocked
+/// pointer, as `ui_focus_system` does for nodes on a window. Upstream's system only considers
+/// cameras rendering to a window; on an image target it never sees a cursor, so `Interaction`
+/// stayed `None`, and the classic button pattern — `Query<&Interaction, Changed<Interaction>>`
+/// matching `Pressed`, the way most bevy games written before 0.20 handle clicks — never fired:
+/// `click_node` "clicked" and the game did nothing (found playing a test game through the MCP
+/// tools). `Interaction` is deprecated in bevy 0.20, but games still ship it.
+///
+/// Mirrors upstream's rules: the topmost hovered nodes (in `UiStack` order, through
+/// `FocusPolicy::Pass` until a `Block`; a node without a `FocusPolicy` blocks) become `Hovered`,
+/// or `Pressed` on a left-button press; `Pressed` holds until release, even off the node; a
+/// press and release in one frame read `Pressed` for one frame. Hit test = the node's rect and
+/// its `CalculatedClip`, against the agent pointer's position on the target.
+///
+/// Runs after upstream's system (`UiSystems::Focus`), which resets every off-window node to
+/// `None` each frame. Re-writing a value that didn't change restores its previous change tick,
+/// so `Changed<Interaction>` fires on real transitions only — not on every frame of a hover,
+/// which would re-run a game's "on press" logic each frame the button is held.
+#[expect(deprecated, reason = "drives the deprecated Interaction on purpose; see above")]
+pub(crate) fn drive_offscreen_interaction(world: &mut World) {
+    use bevy::ui::{CalculatedClip, ComputedUiTargetCamera, FocusPolicy, Interaction, UiStack};
+    let Some(target) = world.get_resource::<CaptureTarget>().map(|target| target.0.id()) else {
+        return;
+    };
+    let cameras: Vec<Entity> = world
+        .query::<(Entity, &RenderTarget)>()
+        .iter(world)
+        .filter(|(_, render_target)| render_target.as_image().is_some_and(|image| image.id() == target))
+        .map(|(entity, _)| entity)
+        .collect();
+    let pointer = world
+        .query::<(&bevy::picking::pointer::PointerId, &bevy::picking::pointer::PointerLocation)>()
+        .iter(world)
+        .find(|(id, _)| **id == crate::brp::AGENT_POINTER)
+        .and_then(|(_, location)| location.location.as_ref().map(|location| location.position));
+    let (just_pressed, just_released) = world
+        .get_resource::<ButtonInput<MouseButton>>()
+        .map_or((false, false), |mouse| {
+            (mouse.just_pressed(MouseButton::Left), mouse.just_released(MouseButton::Left))
+        });
+    let stack: Vec<Entity> = world
+        .get_resource::<UiStack>()
+        .map(|stack| stack.uinodes.clone())
+        .unwrap_or_default();
+
+    let mut memory = world.remove_resource::<OffscreenInteraction>().unwrap_or_default();
+    let mut desired: bevy::ecs::entity::EntityHashMap<Interaction> = Default::default();
+    let mut hovered: Vec<(Entity, bool, bool)> = Vec::new(); // (entity, has Interaction, blocks)
+    {
+        let mut nodes = world.query::<(
+            &ComputedNode,
+            &UiGlobalTransform,
+            &ComputedUiTargetCamera,
+            Option<&InheritedVisibility>,
+            Option<&CalculatedClip>,
+            Option<&FocusPolicy>,
+            Has<Interaction>,
+        )>();
+        for &entity in stack.iter().rev() {
+            let Ok((node, transform, camera, visibility, clip, policy, has_interaction)) =
+                nodes.get(world, entity)
+            else {
+                continue;
+            };
+            if !camera.get().is_some_and(|camera| cameras.contains(&camera)) {
+                continue;
+            }
+            if has_interaction {
+                let previous = memory.last.get(&entity).map_or(Interaction::None, |(value, _)| *value);
+                let reset = memory.reset_next.contains(&entity) || (just_released && previous == Interaction::Pressed);
+                desired.insert(entity, if reset { Interaction::None } else { previous });
+            }
+            if visibility.is_some_and(|visibility| !visibility.get()) {
+                if has_interaction {
+                    desired.insert(entity, Interaction::None);
+                }
+                continue;
+            }
+            let over = pointer.is_some_and(|point| {
+                node.contains_point(*transform, point) && clip.is_none_or(|clip| clip.contains_point(point))
+            });
+            if over {
+                hovered.push((entity, has_interaction, !matches!(policy, Some(FocusPolicy::Pass))));
+            }
+        }
+    }
+    memory.reset_next.clear();
+    let mut top = Vec::new();
+    for (entity, has_interaction, blocks) in hovered {
+        if has_interaction {
+            top.push(entity);
+        }
+        if blocks {
+            break;
+        }
+    }
+    for (entity, value) in desired.iter_mut() {
+        if top.contains(entity) {
+            if just_pressed {
+                if *value != Interaction::Pressed && just_released {
+                    memory.reset_next.push(*entity);
+                }
+                *value = Interaction::Pressed;
+            } else if *value == Interaction::None {
+                *value = Interaction::Hovered;
+            }
+        } else if *value != Interaction::Pressed {
+            *value = Interaction::None;
+        }
+    }
+
+    let mut interactions = world.query::<&mut Interaction>();
+    let mut last = bevy::ecs::entity::EntityHashMap::default();
+    for (entity, value) in desired {
+        let Ok(mut interaction) = interactions.get_mut(world, entity) else {
+            continue;
+        };
+        match memory.last.get(&entity) {
+            Some(&(previous, tick)) if previous == value => {
+                *interaction.bypass_change_detection() = value;
+                interaction.set_last_changed(tick);
+            }
+            _ if *interaction == value && !memory.last.contains_key(&entity) => {
+                // First sight of a node already holding this value: nothing changed.
+            }
+            _ => *interaction = value,
+        }
+        last.insert(entity, (value, interaction.last_changed()));
+    }
+    memory.last = last;
+    world.insert_resource(memory);
+}
+
+/// A primary `Window` *entity* for a host that has none (render-less hosts usually don't): no
+/// OS window opens — nothing reads it without winit — but two bevy systems do nothing
+/// without one, offscreen target or not. `bevy_input_focus`'s click-to-focus
+/// (`PointerFocusPlugin`) requests focus only with a `PrimaryWindow` present: a click on a
+/// text field focused nothing render-less, so `type_text` typed into nothing (observed on
+/// `examples/menu_ui.rs`). And bevy_picking 0.20's `Location::is_in_viewport` returns `false`
+/// without one, so mesh and sprite picking cast no ray (rendered headless hosts spawn the same
+/// entity for that reason — see `examples/headless.rs`). Sized like the capture target, so
+/// code reading the window size sees the frame the agent sees. Startup-time and guarded: a
+/// host's own primary window (`WindowPlugin { primary_window: Some(..) }` spawns it while the
+/// plugins build) is never replaced.
+pub(crate) fn ensure_primary_window(size: UVec2) -> impl FnMut(Commands, Query<(), With<PrimaryWindow>>) {
+    move |mut commands, windows| {
+        if windows.is_empty() {
+            commands.spawn((
+                Window {
+                    resolution: bevy::window::WindowResolution::new(size.x, size.y),
+                    visible: false,
+                    ..default()
+                },
+                PrimaryWindow,
+            ));
+            info!("no primary window: spawned an inert {}x{} one (see ensure_primary_window)", size.x, size.y);
         }
     }
 }

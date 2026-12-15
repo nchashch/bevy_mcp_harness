@@ -317,10 +317,13 @@ impl ClickSelector {
 
     fn matches(&self, node: &Value) -> bool {
         match self {
-            Self::Text(needle) => node
-                .get("text")
-                .and_then(Value::as_str)
-                .is_some_and(|text| text.to_lowercase().contains(needle)),
+            // The label, a field's contents, or the entity's `Name`: an icon button or an
+            // empty text field has no text, and "name_field" is how the dump calls it.
+            Self::Text(needle) => ["text", "value", "name"].iter().any(|key| {
+                node.get(key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.to_lowercase().contains(needle))
+            }),
             Self::Entity(want) => node.get("entity").and_then(Value::as_u64) == Some(*want),
             // Element-wise numeric equality: the dump's rects are integers and the selector
             // arrives as floats — `json!(560.0) != json!(560)`, so whole-value equality never
@@ -355,7 +358,7 @@ pub(crate) fn find_click_target<'a>(
             ErrorData::internal_error(
                 match selector {
                     ClickSelector::Text(needle) => format!(
-                        "no clickable node with text containing {needle:?} — call ui_tree and pick from the clickable rows (clickable_only:true keeps this read small)"
+                        "no clickable node with text, value or name containing {needle:?} — call ui_tree and pick from the clickable rows (clickable_only:true keeps this read small)"
                     ),
                     _ => "no clickable node matches — call ui_tree and pick from the clickable rows".to_owned(),
                 },
@@ -371,6 +374,113 @@ pub(crate) fn find_click_target<'a>(
         return Err(ErrorData::internal_error("matched node's rect is not [x, y, w, h]", None));
     };
     Ok((node, [x + w / 2.0, y + h / 2.0]))
+}
+
+/// Whether the pointer is over `node`, per a `game/ui` dump taken after moving onto it: the
+/// node's row reads hovered/pressed (its own hover, a hovered descendant's — a button's label
+/// — or its driven `Interaction`). `Err` names what the pointer is over instead.
+pub(crate) fn pointer_is_over(dump: &Value, node: &Value) -> Result<(), String> {
+    let nodes = dump.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
+    let row = nodes.iter().find(|row| row.get("entity") == node.get("entity"));
+    let hovered = row.is_some_and(|row| {
+        row.get("pointer_hovered") == Some(&json!(true))
+            || matches!(row.get("interaction").and_then(Value::as_str), Some("Hovered" | "Pressed"))
+    });
+    if hovered {
+        return Ok(());
+    }
+    let over: Vec<String> = nodes
+        .iter()
+        .filter(|row| row.get("pointer_hovered") == Some(&json!(true)))
+        .map(|row| {
+            let label = row.get("text").or_else(|| row.get("name")).and_then(Value::as_str);
+            match label {
+                Some(label) => format!("{} ({label:?})", row["entity"]),
+                None => row["entity"].to_string(),
+            }
+        })
+        .collect();
+    Err(if row.is_none() {
+        "nothing: the node is no longer on screen".to_owned()
+    } else if over.is_empty() {
+        "no pickable node".to_owned()
+    } else {
+        over.join(", ")
+    })
+}
+
+/// The `type_text` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct TypeTextParams {
+    /// The text to type (at most 2000 characters). `\n` presses Enter, `\t` Tab, `\b`
+    /// Backspace; capitals
+    /// and symbols hold Shift as a person would on a US layout.
+    pub text: String,
+}
+
+/// The `find_entities` tool's parameters — all optional.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct FindEntitiesParams {
+    /// Case-insensitive substring of the entity's `Name`.
+    pub name_contains: Option<String>,
+    /// Component names (short, e.g. `Transform`, `Camera3d`; or full type paths) the entity
+    /// must all have.
+    pub with: Option<Vec<String>>,
+    /// List each match's components by short name.
+    pub components: Option<bool>,
+    /// Most entities to list (default 50, at most 500); `total` counts every match.
+    pub limit: Option<u32>,
+}
+
+/// The `inspect` tool's parameters: an entity, a resource, or neither (list the resources).
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct InspectParams {
+    /// Entity id (from find_entities, ui_tree, cameras, entities_on_screen).
+    pub entity: Option<u64>,
+    /// Only these components of the entity, by short name (default: every reflected one).
+    pub components: Option<Vec<String>>,
+    /// A resource by short name (e.g. `Time<Virtual>`), instead of an entity.
+    pub resource: Option<String>,
+}
+
+/// The `set_value` tool's parameters: entity + component, or resource.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct SetValueParams {
+    /// Entity id whose component to write.
+    pub entity: Option<u64>,
+    /// Component short name, with `entity`.
+    pub component: Option<String>,
+    /// Resource short name, instead of entity + component.
+    pub resource: Option<String>,
+    /// Reflect path of the field (e.g. `.translation.x`); empty or omitted = the whole value.
+    pub path: Option<String>,
+    /// The new value, in the shape inspect shows.
+    pub value: Value,
+}
+
+/// The `time_control` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct TimeControlParams {
+    /// `status` | `pause` | `resume` | `speed`.
+    pub action: String,
+    /// With `speed`: clock speed relative to real time, 0..=100 (0.25 = quarter speed).
+    pub speed: Option<f64>,
+}
+
+/// The `step_frames` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct StepFramesParams {
+    /// Frames to advance (1..=3600, default 1).
+    pub frames: Option<u32>,
+    /// Keys held for exactly these frames (pressed on the first, released after the last),
+    /// by KeyCode name.
+    pub hold_keys: Option<Vec<String>>,
+    /// Game-clock milliseconds per frame (default 16.67 = 60 fps, 1..=1000).
+    pub frame_ms: Option<f64>,
+    /// Also capture a screenshot of the frame the step ends on.
+    pub screenshot: Option<bool>,
+    /// With `screenshot`: downscale the served image's long edge to this many pixels.
+    pub max_dimension: Option<u32>,
 }
 
 /// The `input_sequence` tool's parameters.
@@ -758,9 +868,7 @@ impl HarnessTool {
                 Box::pin(async move {
                     match call(client, args).await {
                         Ok(value) => {
-                            let text = serde_json::to_string_pretty(&value)
-                                .unwrap_or_else(|_| value.to_string());
-                            Ok(CallToolResult::success(vec![ContentBlock::text(text)]).into())
+                            Ok(CallToolResult::success(vec![ContentBlock::text(value.to_string())]).into())
                         }
                         // `isError: true` content, not a protocol-level error: an expected
                         // failure ("no local player connected") is a normal tool outcome the
@@ -980,7 +1088,7 @@ fn screenshot_blocks(debug_view: Option<&str>, mut result: Value) -> Vec<Content
             );
         }
     }
-    let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string());
+    let text = result.to_string();
     let mut blocks = vec![ContentBlock::text(text)];
     if let Some(png) = png {
         blocks.push(ContentBlock::image(png, "image/png"));
@@ -1006,8 +1114,9 @@ impl GameTools {
 
     fn text_result(result: serde_json::Value) -> Result<CallToolResult, ErrorData> {
         Ok(CallToolResult::success(vec![ContentBlock::text(
-            serde_json::to_string_pretty(&result)
-                .map_err(|err| rmcp::ErrorData::internal_error(format!("{err}"), None))?,
+            // Compact: an agent reads tokens, not indentation (pretty-printing tripled the
+            // cost of a ui_tree read — every rect spread over six lines).
+            result.to_string(),
         )]))
     }
 
@@ -1175,7 +1284,7 @@ impl GameTools {
             attempts += 1;
             let fetch_params = match &condition {
                 WaitCondition::UiText(needle) => {
-                    json!({"text_contains": needle, "refresh": true})
+                    json!({"text_contains": needle, "peek": true})
                 }
                 _ => json!({}),
             };
@@ -1205,15 +1314,31 @@ impl GameTools {
         let selector = ClickSelector::from_params(text_contains, entity, rect)?;
         let step_delay = std::time::Duration::from_millis(step_delay_ms.unwrap_or(50).clamp(0, 1000));
 
-        // 1. Fresh full dump (refresh skips the unchanged suppression).
-        let dump = self.brp(&self.method("ui"), json!({"refresh": true})).await?;
+        // 1. Fresh full dump. `peek`: the agent never sees this read, so it must not count as
+        // seen for the unchanged suppression (see `game/ui`'s doc).
+        let dump = self.brp(&self.method("ui"), json!({"peek": true})).await?;
         let (node, [x, y]) = find_click_target(&dump, &selector)?;
         let node = node.clone();
 
-        // 2. Move to the node's center. The rect is already in pointer-pixel space.
+        // 2. Move to the node's center. The rect is already in pointer-pixel space (the
+        // visible part of the node — a scroll area's clip applied).
         let center = json!({"input": "move_to", "x": x, "y": y});
         self.brp(&self.method("mouse"), center).await?;
-        tokio::time::sleep(step_delay).await;
+        tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(50))).await;
+
+        // Verify the pointer is over the node before pressing: something drawn on top (a
+        // modal, an overlapping panel) would take the click, and the tool would report
+        // success on a node it never touched.
+        let hover = self.brp(&self.method("ui"), json!({"peek": true})).await?;
+        if let Err(occluder) = pointer_is_over(&hover, &node) {
+            return Err(ErrorData::internal_error(
+                format!(
+                    "not clicked: the pointer at ({x}, {y}) is over {occluder}, not the target — \
+                     the node is covered or not hit-testable. Target: {node}"
+                ),
+                None,
+            ));
+        }
 
         // 3. Press + release through both mechanisms (ButtonInput and bevy_picking), with a
         // frame between them so click detectors see press and release as separate events.
@@ -1270,10 +1395,7 @@ impl GameTools {
                             "steps": executed,
                             "note": "earlier steps were applied; inputs they pressed are still held — reset or release them",
                         });
-                        return Ok(CallToolResult::error(vec![ContentBlock::text(
-                            serde_json::to_string_pretty(&response)
-                                .unwrap_or_else(|_| response.to_string()),
-                        )]));
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(response.to_string())]));
                     }
                     executed.push(json!({"step": idx, "device": device}));
                 }
@@ -1303,7 +1425,7 @@ impl GameTools {
         let mut payloads = serde_json::Map::new();
         for source in &sources {
             let fetch_params = if *source == "game_ui" {
-                json!({"refresh": true})
+                json!({"peek": true})
             } else {
                 json!({})
             };
@@ -1450,6 +1572,109 @@ impl GameTools {
         let result = self.brp(&self.method("mouse"), params).await?;
         Self::text_result(result)
     }
+
+    /// Types a string as key presses (Shift for capitals and symbols).
+    #[rmcp::tool(description = descriptions::TYPE_TEXT)]
+    async fn type_text(
+        &self,
+        Parameters(TypeTextParams { text }): Parameters<TypeTextParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = self.brp(&self.method("type"), json!({"text": text})).await?;
+        Self::text_result(result)
+    }
+
+    /// Entities by name / components, through the app's type registry.
+    #[rmcp::tool(description = descriptions::FIND_ENTITIES)]
+    async fn find_entities(
+        &self,
+        Parameters(FindEntitiesParams { name_contains, with, components, limit }): Parameters<FindEntitiesParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let params = json!({"name_contains": name_contains, "with": with, "components": components, "limit": limit});
+        let result = self.brp(&self.method("find"), params).await?;
+        Self::text_result(result)
+    }
+
+    /// An entity's components or a resource's value, by short names.
+    #[rmcp::tool(description = descriptions::INSPECT)]
+    async fn inspect(
+        &self,
+        Parameters(InspectParams { entity, components, resource }): Parameters<InspectParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let params = json!({"entity": entity, "components": components, "resource": resource});
+        let result = self.brp(&self.method("inspect"), params).await?;
+        Self::text_result(result)
+    }
+
+    /// Writes one reflected field of a component or resource.
+    #[rmcp::tool(description = descriptions::SET_VALUE)]
+    async fn set_value(
+        &self,
+        Parameters(SetValueParams { entity, component, resource, path, value }): Parameters<SetValueParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let params = json!({
+            "entity": entity, "component": component, "resource": resource,
+            "path": path.unwrap_or_default(), "value": value,
+        });
+        let result = self.brp(&self.method("set"), params).await?;
+        Self::text_result(result)
+    }
+
+    /// Pause / resume / speed / status of the game clock.
+    #[rmcp::tool(description = descriptions::TIME_CONTROL)]
+    async fn time_control(
+        &self,
+        Parameters(TimeControlParams { action, speed }): Parameters<TimeControlParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if !matches!(action.as_str(), "status" | "pause" | "resume" | "speed") {
+            return Err(ErrorData::invalid_params(
+                format!("unknown action {action:?} (status | pause | resume | speed; step_frames steps)"),
+                None,
+            ));
+        }
+        let result = self.brp(&self.method("time"), json!({"action": action, "speed": speed})).await?;
+        Self::text_result(result)
+    }
+
+    /// Advances a paused game exactly N frames, then reports the state (and a screenshot).
+    #[rmcp::tool(description = descriptions::STEP_FRAMES)]
+    async fn step_frames(
+        &self,
+        Parameters(StepFramesParams { frames, hold_keys, frame_ms, screenshot, max_dimension }): Parameters<StepFramesParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let frames = frames.unwrap_or(1);
+        let params = json!({"action": "step", "frames": frames, "hold_keys": hold_keys, "frame_ms": frame_ms});
+        self.brp(&self.method("time"), params).await?;
+        // Frames run at the app's real frame rate (~60 fps), whatever `frame_ms` the game
+        // clock advances by: budget 50 ms a frame, plus slack for a slow first frame.
+        let budget = std::time::Duration::from_millis(5_000 + 50 * u64::from(frames));
+        let started = std::time::Instant::now();
+        let time = loop {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+            let status = self.brp(&self.method("time"), json!({"action": "status"})).await?;
+            if status.get("stepping").and_then(Value::as_u64) == Some(0) {
+                break status;
+            }
+            if started.elapsed() > budget {
+                return Err(ErrorData::internal_error(
+                    format!("step of {frames} frames still running after {budget:?}: {status}"),
+                    None,
+                ));
+            }
+        };
+        let state = self.brp(&self.method("state"), json!({})).await?;
+        let answer = json!({"stepped": frames, "time": time, "state": state});
+        if screenshot != Some(true) {
+            return Self::text_result(answer);
+        }
+        let mut capture_params = json!({"refresh": true});
+        if let Some(max_dimension) = max_dimension {
+            capture_params["max_dimension"] = json!(max_dimension);
+        }
+        let captured = self.capture(capture_params).await?;
+        let mut blocks = vec![ContentBlock::text(answer.to_string())];
+        blocks.extend(screenshot_blocks(None, captured));
+        Ok(CallToolResult::success(blocks))
+    }
 }
 
 // `router = self.router`: the per-instance router includes the host's `extra_tools` (dynamic
@@ -1457,6 +1682,25 @@ impl GameTools {
 // compile-time built-ins.
 #[rmcp::tool_handler(router = self.router)]
 impl rmcp::ServerHandler for GameTools {
+    /// Routes the call, then turns a tool's *execution* failure (`internal error`, -32603 —
+    /// the app answered with an error, a capture timed out, no node matched) into an
+    /// `isError: true` result carrying the message. As a JSON-RPC error, clients render it
+    /// opaquely and the agent never reads why its call failed. Caller mistakes (`invalid
+    /// params`, unknown tool) stay protocol errors.
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        match self.router.call(call).await {
+            Err(error) if error.code == rmcp::model::ErrorCode::INTERNAL_ERROR => {
+                Ok(CallToolResult::error(vec![ContentBlock::text(error.message.to_string())]).into())
+            }
+            other => other,
+        }
+    }
+
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
         info.instructions = Some(descriptions::INSTRUCTIONS.into());
