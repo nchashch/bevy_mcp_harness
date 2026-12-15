@@ -1,5 +1,17 @@
 # bevy_mcp_harness
 
+Let an AI agent play your [Bevy](https://bevyengine.org) game.
+
+`bevy_mcp_harness` is a Bevy plugin that opens your running game to AI agents such as Claude
+Code. Through a set of [MCP](https://modelcontextprotocol.io) tools, an agent can read
+your UI as structured data, click buttons, type into text fields, press keys, move the mouse,
+take screenshots, inspect and edit the game world, and pause the game to step through it one
+frame at a time. It works on a normal windowed game, and also on a headless one with no window
+or GPU at all.
+
+> **For development and QA builds only.** The plugin gives anything on your machine control of
+> the game. Never ship it in a build players get. See [Security](#security).
+
 ![A frame of the quest_3d demo annotated by an AI agent: the hero, two goblins, the Ring of Opening and the castle gate boxed and labelled, a dashed route from the hero to the ring and on to the gate, a caption with the plan, and a stamp naming the model, the commit, the time in UTC and the harness version](./docs/screenshots/quest_3d-annotated.png)
 
 Above: a frame of the `quest_3d` demo game, annotated by an LLM agent (Claude Code) while it
@@ -21,18 +33,6 @@ agent read it with the `logs` tool:
   {"frame": 894, "level": "info", "message": "the hero entered the castle",   "seq": 13, "target": "quest_3d"}
 ], "missed": 0, "next": 13, "omitted": 0}
 ```
-
-Let an AI agent play your [Bevy](https://bevyengine.org) game.
-
-`bevy_mcp_harness` is a Bevy plugin that opens your running game to AI agents such as Claude
-Code. Through a set of [MCP](https://modelcontextprotocol.io) tools, an agent can read
-your UI as structured data, click buttons, type into text fields, press keys, move the mouse,
-take screenshots, inspect and edit the game world, and pause the game to step through it one
-frame at a time. It works on a normal windowed game, and also on a headless one with no window
-or GPU at all.
-
-> **For development and QA builds only.** The plugin gives anything on your machine control of
-> the game. Never ship it in a build players get. See [Security](#security).
 
 ## Why this exists
 
