@@ -7,3 +7,12 @@
 {"ts": "2026-10-28T15:39:23Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/testing/test-strategy.md", "sources": 4}
 {"ts": "2026-10-28T15:39:23Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/testing/defect-register.md", "sources": 3}
 {"ts": "2026-10-28T15:39:23Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/architecture/README.md", "sources": 2}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/architecture/README.md", "sources": 2}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/intake/option-matrix.md", "sources": 6}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/intake/project-intake.md", "sources": 9}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/intake/solution-profile.md", "sources": 4}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/requirements/supplementary-spec.md", "sources": 7}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/requirements/use-cases.md", "sources": 11}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/risks/risk-list.md", "sources": 4}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/testing/defect-register.md", "sources": 3}
+{"ts": "2026-10-28T16:28:19Z", "op": "ingest", "consumer": "sdlc-complete", "page": ".aiwg/testing/test-strategy.md", "sources": 4}

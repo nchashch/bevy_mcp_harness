@@ -4,7 +4,7 @@
 |---|---|
 | Template | `requirements/supplementary-spec-template.md` |
 | Derived from | `AGENTS.md` ("Rules", "Hard-won invariants", "Headless support", "Configuration"), ADRs 0003, 0007, `.github/workflows/ci.yml` |
-| Source state | `de20c66`, 2026-10-28 |
+| Source state | `a33ac6f`, 2026-10-28 |
 
 Numbered, testable statements with what verifies each ("—" = no automated check; "smoke" = the manual example run over BRP/MCP that `AGENTS.md` requires). `AGENTS.md` is authoritative.
 

@@ -1,18 +1,18 @@
 metadata:
   schema_version: "1.0.0"
-  created_at: "2026-10-28T15:39:23Z"
+  created_at: "2026-10-28T16:28:19Z"
   description: "Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)"
 entity:
   id: "urn:aiwg:artifact:.aiwg/intake/option-matrix.md"
   type: "document"
-  created_at: "2026-10-28T15:39:23Z"
-  checksum: "sha256:7b09085cf45f9ff9217aab7ed80c4276246cf78461a9f11b737f0baf4b6640b4"
+  created_at: "2026-10-28T16:28:19Z"
+  checksum: "sha256:bdeb0950e17f3e049e0b60c574da88375bea388a4cc6a27326b23ec15d111c55"
   size_bytes: 1468
 activity:
   id: "urn:aiwg:activity:derivation:option-matrix:1"
   type: "derivation"
-  started_at: "2026-10-28T15:39:23Z"
-  ended_at: "2026-10-28T15:39:23Z"
+  started_at: "2026-10-28T16:28:19Z"
+  ended_at: "2026-10-28T16:28:19Z"
   description: "Derived from the repository records cited in the page"
 agent:
   id: "urn:aiwg:agent:claude-opus-5-5"
@@ -23,7 +23,7 @@ relationships:
   wasGeneratedBy:
     entity: "urn:aiwg:artifact:.aiwg/intake/option-matrix.md"
     activity: "urn:aiwg:activity:derivation:option-matrix:1"
-    time: "2026-10-28T15:39:23Z"
+    time: "2026-10-28T16:28:19Z"
   used:
     - activity: "urn:aiwg:activity:derivation:option-matrix:1"
       entity: "urn:aiwg:artifact:AGENTS.md"

@@ -1,18 +1,18 @@
 metadata:
   schema_version: "1.0.0"
-  created_at: "2026-10-28T15:39:23Z"
+  created_at: "2026-10-28T16:28:19Z"
   description: "Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)"
 entity:
   id: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
   type: "document"
-  created_at: "2026-10-28T15:39:23Z"
-  checksum: "sha256:edc5de76c6fa07b4b6a91e1851e8c13a9d4f3f0f79ad7d5fa6209a60a6bc560a"
-  size_bytes: 2535
+  created_at: "2026-10-28T16:28:19Z"
+  checksum: "sha256:78ba5699cadbf4c1ad584ec7e316a152ecb5367f943403df68b3ec1ecccebbc7"
+  size_bytes: 2599
 activity:
   id: "urn:aiwg:activity:derivation:risk-list:1"
   type: "derivation"
-  started_at: "2026-10-28T15:39:23Z"
-  ended_at: "2026-10-28T15:39:23Z"
+  started_at: "2026-10-28T16:28:19Z"
+  ended_at: "2026-10-28T16:28:19Z"
   description: "Derived from the repository records cited in the page"
 agent:
   id: "urn:aiwg:agent:claude-opus-5-5"
@@ -23,7 +23,7 @@ relationships:
   wasGeneratedBy:
     entity: "urn:aiwg:artifact:.aiwg/risks/risk-list.md"
     activity: "urn:aiwg:activity:derivation:risk-list:1"
-    time: "2026-10-28T15:39:23Z"
+    time: "2026-10-28T16:28:19Z"
   used:
     - activity: "urn:aiwg:activity:derivation:risk-list:1"
       entity: "urn:aiwg:artifact:AGENTS.md"

@@ -4,7 +4,7 @@
 |---|---|
 | Template | `test/test-strategy-template.md` (condensed) |
 | Derived from | `AGENTS.md` ("Rules", "Commands"), `.github/workflows/ci.yml`, `src/*` tests |
-| Source state | `de20c66`, 2026-10-28 |
+| Source state | `a33ac6f`, 2026-10-28 |
 
 ## Context and Objectives
 

@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Derived from | `AGENTS.md`, ADRs 0001–0011, bug_0001, CI workflow |
-| Source state | `de20c66`, 2026-10-28 |
+| Source state | `a33ac6f`, 2026-10-28 |
 
 ## Current Profile
 

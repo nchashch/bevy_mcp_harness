@@ -1,18 +1,18 @@
 metadata:
   schema_version: "1.0.0"
-  created_at: "2026-10-28T15:39:23Z"
+  created_at: "2026-10-28T16:28:19Z"
   description: "Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)"
 entity:
   id: "urn:aiwg:artifact:.aiwg/testing/defect-register.md"
   type: "document"
-  created_at: "2026-10-28T15:39:23Z"
-  checksum: "sha256:dda8b3c6a12b982fd0b78a2b6ffa7285cb819b3cbd501f94d5eb827d14f4008b"
+  created_at: "2026-10-28T16:28:19Z"
+  checksum: "sha256:9088a9b9c16cc27c062a6de9dbe56e30ce7adc11fe88fc59c629bbc0f8cf2e5b"
   size_bytes: 879
 activity:
   id: "urn:aiwg:activity:derivation:defect-register:1"
   type: "derivation"
-  started_at: "2026-10-28T15:39:23Z"
-  ended_at: "2026-10-28T15:39:23Z"
+  started_at: "2026-10-28T16:28:19Z"
+  ended_at: "2026-10-28T16:28:19Z"
   description: "Derived from the repository records cited in the page"
 agent:
   id: "urn:aiwg:agent:claude-opus-5-5"
@@ -23,7 +23,7 @@ relationships:
   wasGeneratedBy:
     entity: "urn:aiwg:artifact:.aiwg/testing/defect-register.md"
     activity: "urn:aiwg:activity:derivation:defect-register:1"
-    time: "2026-10-28T15:39:23Z"
+    time: "2026-10-28T16:28:19Z"
   used:
     - activity: "urn:aiwg:activity:derivation:defect-register:1"
       entity: "urn:aiwg:artifact:docs/agents/api-friction.md"

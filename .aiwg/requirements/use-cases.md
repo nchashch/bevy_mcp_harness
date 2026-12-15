@@ -4,7 +4,7 @@
 |---|---|
 | Template | `requirements/use-case-brief-template.md` (one brief per section) |
 | Derived from | `AGENTS.md` ("What this is", "Extension points", "Configuration", "Commands"), ADRs 0001–0011, `docs/agents/skills/playtest.md` |
-| Source state | `de20c66`, 2026-10-28 |
+| Source state | `a33ac6f`, 2026-10-28 |
 
 Status: **Built** or **Planned**. IDs are stable.
 

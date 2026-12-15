@@ -3,7 +3,7 @@
 | Field | Value |
 |---|---|
 | Derived from | `docs/agents/bug_reports/README.md`, bug_0001 (both uncommitted), `docs/agents/api-friction.md` |
-| Source state | `de20c66`, 2026-10-28 |
+| Source state | `a33ac6f`, 2026-10-28 |
 
 An index; the bug reports are authoritative.
 

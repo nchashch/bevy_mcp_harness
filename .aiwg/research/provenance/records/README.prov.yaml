@@ -1,18 +1,18 @@
 metadata:
   schema_version: "1.0.0"
-  created_at: "2026-10-28T15:39:23Z"
+  created_at: "2026-10-28T16:28:19Z"
   description: "Derived SDLC page (memory-ingest --consumer sdlc-complete via intake-from-codebase)"
 entity:
   id: "urn:aiwg:artifact:.aiwg/architecture/README.md"
   type: "document"
-  created_at: "2026-10-28T15:39:23Z"
+  created_at: "2026-10-28T16:28:19Z"
   checksum: "sha256:da6d146e2dc941ed84dca2d772138e4159a3d61b944b8906d652f806d6fcc885"
   size_bytes: 339
 activity:
   id: "urn:aiwg:activity:derivation:README:1"
   type: "derivation"
-  started_at: "2026-10-28T15:39:23Z"
-  ended_at: "2026-10-28T15:39:23Z"
+  started_at: "2026-10-28T16:28:19Z"
+  ended_at: "2026-10-28T16:28:19Z"
   description: "Derived from the repository records cited in the page"
 agent:
   id: "urn:aiwg:agent:claude-opus-5-5"
@@ -23,7 +23,7 @@ relationships:
   wasGeneratedBy:
     entity: "urn:aiwg:artifact:.aiwg/architecture/README.md"
     activity: "urn:aiwg:activity:derivation:README:1"
-    time: "2026-10-28T15:39:23Z"
+    time: "2026-10-28T16:28:19Z"
   used:
     - activity: "urn:aiwg:activity:derivation:README:1"
       entity: "urn:aiwg:artifact:AGENTS.md"
