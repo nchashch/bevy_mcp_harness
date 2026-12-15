@@ -2,7 +2,7 @@
 
 Guidance for AI coding agents working in this repository. This file describes the **current state**
 of the code only — history and rationale live in the git log and in the load-bearing doc comments
-(`src/headless.rs`, `src/brp.rs`), and in [`docs/agents/adr/`](docs/agents/adr/) (design
+(`src/headless.rs`, `src/brp/`), and in [`docs/agents/adr/`](docs/agents/adr/) (design
 decisions — the extraction from prototype_19, the generalization boundary, headless-rendering
 ownership, the bundled guides, the extension ergonomics, the pre-flight precondition design,
 and the token-efficiency tool set). When a change alters behavior described here, update this
@@ -26,7 +26,7 @@ file in the same change; do not append changelog entries. Release-facing changes
 - **Verify by running.** A compiling change is not a done change: run
   `examples/headless.rs` and exercise the changed surface over BRP/MCP (recipes under
   "Commands"). `cargo test --all-targets --features fuzzing` covers the pure functions,
-  `no_render` scenes (`src/brp_tests.rs`, `src/brp_proptests.rs`) and the robustness suites
+  `no_render` scenes (`src/brp/tests.rs`, `src/brp/proptests.rs`) and the robustness suites
   under `tests/` (hostile input to every handler, the input-mock state machine, the MCP
   validators' properties, fuzz seeds, the real listeners over loopback HTTP — ADR 0012); it
   does not cover the GPU capture pipeline — the example is the live fixture for that.
@@ -57,10 +57,12 @@ Three layers, in one data flow:
    methods are `world.*` (`world.query`, `world.get_components`, `world.spawn_entity`, …);
    custom methods are `game.*`. `RemoteMethods` is looked up per request, so methods can be
    attached any time.
-2. **Custom BRP methods** (`src/brp.rs`): the game tools — `game/state`, `game/client_info`,
+2. **Custom BRP methods** (`src/brp/`): the game tools — `game/state`, `game/client_info`,
    `game/cameras`, `game/entities_on_screen`, `game/screenshot` + `game/screenshot/get`,
    `game/ui`, `game/gamepad`, `game/keyboard`, `game/mouse`, `game/plan_check` (pre-flight
-   for an intended call sequence against declared preconditions). Handlers are plain systems
+   for an intended call sequence against declared preconditions). One module per surface
+   (`info`, `screenshot` + `render_debug`, `ui`, `cursor`, `input`), all re-exported at
+   `crate::brp`; `brp/mod.rs` keeps the shared helpers. Handlers are plain systems
    registered into `RemoteMethods` in `BevyMcpHarnessPlugin::build`.
 3. **MCP server** (`src/mcp.rs`): rmcp Streamable HTTP (session-based: rmcp's default
    `LocalSessionManager`), on `127.0.0.1:15710/mcp`. Tools (`client_info`, `game_state`,
@@ -203,7 +205,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   blind. Added when missing, together with `Assets<Mesh>` /
   `Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>` (its bounds systems validate those
   stores unconditionally and panic without them).
-- The agent cursor overlay (`brp.rs`): spawns only while an offscreen target exists; recolors
+- The agent cursor overlay (`brp/cursor.rs`): spawns only while an offscreen target exists; recolors
   by hover (`CURSOR_HOVER` = `srgb(1.0, 0.85, 0.1)` = `(255, 217, 26)` in captures — verified
   pixel-level) and press state; `Pickable::IGNORE` so it never occludes the UI it mirrors.
 

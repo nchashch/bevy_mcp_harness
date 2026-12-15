@@ -15,7 +15,7 @@ case "$group" in
         tests="--test mcp_properties --test network --lib"
         ;;
     brp)
-        files="-f src/brp.rs -f src/headless.rs -f src/lib.rs"
+        files="-f src/brp/*.rs -f src/headless.rs -f src/lib.rs"
         tests="--test brp_robustness --test input_model --test fuzz_corpus --test arbtest --test network --lib"
         ;;
     all)
@@ -37,5 +37,7 @@ mkdir -p target/mutants-tmp
 export TMPDIR="${MUTANTS_TMPDIR:-$PWD/target/mutants-tmp}"
 test_args=""
 for arg in $tests; do test_args="$test_args --cargo-test-arg=$arg"; done
+# The globs in $files are for cargo-mutants, not the shell.
+set -f
 # shellcheck disable=SC2086 # word lists on purpose
 exec cargo mutants $files $test_args "$@"

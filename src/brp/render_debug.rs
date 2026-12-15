@@ -1,0 +1,290 @@
+//! Render-debug screenshot support — the `debug_view` parameter on `game/screenshot`: the
+//! bevy_dev_tools F1 overlay (depth / normals / motion vectors / deferred buffers) applied
+//! to the capture camera for one capture, then restored. Requires the `render_debug` cargo
+//! feature — `bevy_dev_tools` pulls the render-pipeline crates, so it is not part of the
+//! minimal-bevy default graph.
+//!
+//! Why deferred: the overlay and its prepass pipelines compile on first use — a capture
+//! spawned in the same frame as the overlay insert races the compile and comes back as a
+//! normal render (observed). So the request lands in [`PendingDebugView`], and a runner
+//! system waits [`WARMUP_FRAMES`] before inserting the overlay and spawning the capture; by
+//! then the pipelines are warm and the capture shows the debug view. The restore observer
+//! runs on capture-complete (pipelines stay warm by then, so restoring immediately is safe).
+
+use super::*;
+use bevy_dev_tools::render_debug::{RenderDebugMode, RenderDebugOverlay};
+
+/// Frames between applying the overlay and spawning the capture — enough for the overlay
+/// and prepass pipelines to compile and produce their first pass.
+pub(crate) const WARMUP_FRAMES: u32 = 5;
+
+/// Valid `debug_view` names → modes. `depth_pyramid` additionally needs
+/// `OcclusionCulling` on the camera to produce meaningful data.
+pub(crate) fn parse_mode(name: &str) -> Result<RenderDebugMode, BrpError> {
+    Ok(match name {
+        "depth" => RenderDebugMode::Depth,
+        "normals" => RenderDebugMode::Normal,
+        "motion_vectors" => RenderDebugMode::MotionVectors,
+        "deferred" => RenderDebugMode::Deferred,
+        "deferred_base_color" => RenderDebugMode::DeferredBaseColor,
+        "deferred_emissive" => RenderDebugMode::DeferredEmissive,
+        "deferred_metallic_roughness" => RenderDebugMode::DeferredMetallicRoughness,
+        "depth_pyramid" => RenderDebugMode::DepthPyramid { mip_level: 0 },
+        other => {
+            return Err(invalid_params(format!(
+                "unknown debug_view {other:?} (expected depth | normals | motion_vectors | \
+                 deferred | deferred_base_color | deferred_emissive | \
+                 deferred_metallic_roughness | depth_pyramid)"
+            )));
+        }
+    })
+}
+
+/// The prepass markers the overlay's data source needs for `mode` (matching
+/// bevy_dev_tools' own F1 support rules: `Depth` reads the depth prepass or the deferred
+/// gbuffer, `Normal` the normal prepass or the gbuffer, `MotionVectors` the motion-vector
+/// prepass, the deferred modes the deferred prepass).
+pub(crate) fn required_prepasses(mode: &RenderDebugMode) -> &'static [&'static str] {
+    match mode {
+        RenderDebugMode::Depth => &["DepthPrepass"],
+        RenderDebugMode::Normal => &["NormalPrepass"],
+        RenderDebugMode::MotionVectors => &["MotionVectorPrepass"],
+        RenderDebugMode::Deferred
+        | RenderDebugMode::DeferredBaseColor
+        | RenderDebugMode::DeferredEmissive
+        | RenderDebugMode::DeferredMetallicRoughness => &["DeferredPrepass"],
+        RenderDebugMode::DepthPyramid { .. } => &["DepthPrepass"],
+    }
+}
+
+/// The capture camera for a debug view: the explicitly requested camera, else
+/// [`default_scene_camera`] — the same camera the `entities` table projects through.
+pub(crate) fn resolve_camera(
+    world: &mut World,
+    explicit: Option<Entity>,
+) -> Result<Entity, BrpError> {
+    if let Some(camera) = explicit {
+        return Ok(camera);
+    }
+    default_scene_camera(world).ok_or_else(|| {
+        BrpError::internal(
+            "no active scene camera renders to the capture target (use game/cameras to \
+             list cameras and pass `camera`)",
+        )
+    })
+}
+
+/// A deferred debug-view capture: the overlay is applied and the screenshot entity
+/// spawned [`WARMUP_FRAMES`] frames after the request (see the module docs).
+#[derive(Resource)]
+pub(crate) struct PendingDebugView {
+    pub camera: Entity,
+    pub mode: RenderDebugMode,
+    pub previous_overlay: Option<RenderDebugOverlay>,
+    pub missing_prepasses: Vec<&'static str>,
+    pub capture: Option<EncodedCapture>,
+    pub frames_since_apply: u32,
+    /// Set to `true` once the runner has applied the overlay + prepasses; the counter
+    /// then counts frames until the capture spawns (giving the render app time to
+    /// extract and run the overlay pass).
+    pub overlay_applied: bool,
+}
+
+/// The saved capture request, taken out of [`PendingDebugView`] when the warm-up is done.
+#[derive(Clone)]
+pub(crate) struct EncodedCapture {
+    pub path: PathBuf,
+}
+
+/// The camera state to restore after a debug-view capture: prepass markers the harness
+/// inserted, and the camera's previous overlay (if any).
+#[derive(Resource)]
+pub(crate) struct RenderDebugRestore {
+    pub entity: Entity,
+    pub previous_overlay: Option<RenderDebugOverlay>,
+    pub depth: bool,
+    pub normal: bool,
+    pub motion: bool,
+    pub deferred: bool,
+}
+
+/// Runs every `Update`: applies the pending overlay on the first call, then spawns the
+/// capture a few frames later (once the overlay has been extracted and rendered); with
+/// no pending capture, nothing happens.
+// `drop(pending)` releases the `Mut` borrow early (the field clones above end the
+// resource-guard lifetime so later `world` calls compile) — `PendingDebugView` itself
+// doesn't implement `Drop`, which clippy flags; the drop is deliberate borrow scoping.
+#[allow(clippy::drop_non_drop)]
+pub(crate) fn runner(world: &mut World) {
+    let Some(mut pending) = world.get_resource_mut::<PendingDebugView>() else {
+        return;
+    };
+    if !pending.overlay_applied {
+        // Phase 1: apply the overlay + prepasses. The render app extracts them on the
+        // NEXT frame's render pass — so the capture can't spawn yet.
+        pending.overlay_applied = true;
+        pending.frames_since_apply = 0;
+        let camera = pending.camera;
+        let mode = pending.mode;
+        let missing = pending.missing_prepasses.clone();
+        drop(pending);
+        {
+            // The camera can be despawned between the request and this frame: drop the
+            // capture (the poll times out with ready:false) instead of panicking the app.
+            let Ok(mut entity) = world.get_entity_mut(camera) else {
+                warn!("debug_view capture dropped: camera {camera} was despawned");
+                world.remove_resource::<PendingDebugView>();
+                undo_camera_capture(world);
+                return;
+            };
+            entity.insert(RenderDebugOverlay {
+                enabled: true,
+                mode,
+                opacity: 1.0,
+            });
+            use bevy::core_pipeline::prepass::{
+                DepthPrepass, DeferredPrepass, MotionVectorPrepass, NormalPrepass,
+            };
+            for name in missing.iter().copied() {
+                match name {
+                    "DepthPrepass" => {
+                        entity.insert(DepthPrepass);
+                    }
+                    "NormalPrepass" => {
+                        entity.insert(NormalPrepass);
+                    }
+                    "MotionVectorPrepass" => {
+                        entity.insert(MotionVectorPrepass);
+                    }
+                    "DeferredPrepass" => {
+                        entity.insert(DeferredPrepass);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        return;
+    }
+    // Phase 2: the overlay has been active for a few frames — the render app has
+    // extracted it and the overlay/prepass pipelines are warm. Spawn the capture.
+    pending.frames_since_apply += 1;
+    if pending.frames_since_apply < WARMUP_FRAMES {
+        return;
+    }
+    let Some(capture) = pending.capture.take() else {
+        return;
+    };
+    let camera = pending.camera;
+    let previous_overlay = pending.previous_overlay.clone();
+    let missing = pending.missing_prepasses.clone();
+    drop(pending);
+    world.insert_resource(RenderDebugRestore {
+        entity: camera,
+        previous_overlay,
+        depth: missing.contains(&"DepthPrepass"),
+        normal: missing.contains(&"NormalPrepass"),
+        motion: missing.contains(&"MotionVectorPrepass"),
+        deferred: missing.contains(&"DeferredPrepass"),
+    });
+    world
+        .spawn(capture_screenshot(world))
+        .observe(save_encoded_to_disk(capture.path))
+        .observe(restore_render_debug)
+        .observe(restore_camera_order);
+    world.remove_resource::<PendingDebugView>();
+}
+
+/// Restores the capture camera after a debug-view capture. Runs on `ScreenshotCaptured`
+/// — the image is already transferred to the event, so removing the overlay here cannot
+/// affect the saved file. The overlay/prepass pipelines are warm by capture time (the
+/// capture was deferred past their warm-up), so restoring immediately is safe.
+pub(crate) fn restore_render_debug(
+    _captured: On<ScreenshotCaptured>,
+    restore: Option<Res<RenderDebugRestore>>,
+    mut commands: Commands,
+) {
+    let Some(restore) = restore else {
+        return;
+    };
+    let mut entity = commands.entity(restore.entity);
+    if restore.depth {
+        entity.remove::<bevy::core_pipeline::prepass::DepthPrepass>();
+    }
+    if restore.normal {
+        entity.remove::<bevy::core_pipeline::prepass::NormalPrepass>();
+    }
+    if restore.motion {
+        entity.remove::<bevy::core_pipeline::prepass::MotionVectorPrepass>();
+    }
+    if restore.deferred {
+        entity.remove::<bevy::core_pipeline::prepass::DeferredPrepass>();
+    }
+    match &restore.previous_overlay {
+        Some(previous) => entity.insert(previous.clone()),
+        None => entity.remove::<RenderDebugOverlay>(),
+    };
+    commands.remove_resource::<RenderDebugRestore>();
+}
+
+/// A deferred wireframe capture: `WireframeConfig { global: true }` is inserted at
+/// request time (extracted to the render world on the next frame), and the screenshot
+/// entity spawns [`WARMUP_FRAMES`] frames later (the wireframe pipeline compiles on
+/// first use — same warm-up race as the overlay).
+#[derive(Resource)]
+pub(crate) struct PendingWireframeCapture {
+    pub path: PathBuf,
+    pub previous_config: Option<bevy::pbr::wireframe::WireframeConfig>,
+    pub frames_since_apply: u32,
+}
+
+/// The wireframe config state to restore after a wireframe capture.
+#[derive(Resource)]
+pub(crate) struct WireframeRestore {
+    pub previous_config: Option<bevy::pbr::wireframe::WireframeConfig>,
+}
+
+/// Runs every `Update`: spawns the capture after the wireframe pipeline has warmed up,
+/// then restores the previous config.
+// Same deliberate `Mut`-borrow release as `runner` (see its comment).
+#[allow(clippy::drop_non_drop)]
+pub(crate) fn wireframe_runner(world: &mut World) {
+    let Some(mut pending) = world.get_resource_mut::<PendingWireframeCapture>() else {
+        return;
+    };
+    pending.frames_since_apply += 1;
+    if pending.frames_since_apply < WARMUP_FRAMES {
+        return;
+    }
+    let path = pending.path.clone();
+    let previous_config = pending.previous_config.clone();
+    drop(pending);
+
+    world.insert_resource(WireframeRestore { previous_config });
+    world
+        .spawn(capture_screenshot(world))
+        .observe(save_encoded_to_disk(path))
+        .observe(wireframe_restore)
+        .observe(restore_camera_order);
+    world.remove_resource::<PendingWireframeCapture>();
+}
+
+/// Restores the previous `WireframeConfig` after a wireframe capture. The pipelines are
+/// warm by capture time (the capture was deferred past their warm-up).
+pub(crate) fn wireframe_restore(
+    _captured: On<ScreenshotCaptured>,
+    restore: Option<Res<WireframeRestore>>,
+    mut commands: Commands,
+) {
+    let Some(restore) = restore else {
+        return;
+    };
+    match &restore.previous_config {
+        Some(previous) => {
+            commands.insert_resource(previous.clone());
+        }
+        None => {
+            commands.remove_resource::<bevy::pbr::wireframe::WireframeConfig>();
+        }
+    }
+    commands.remove_resource::<WireframeRestore>();
+}
