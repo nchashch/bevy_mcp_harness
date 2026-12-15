@@ -173,3 +173,85 @@ fn text_overflow_is_reported_per_edge() {
         "{warnings:?}"
     );
 }
+
+/// The warnings of `overlay` (a sanitized body) on a 1280 × 800 capture.
+fn warnings_of(overlay: &str) -> Vec<String> {
+    let body = fuzz::sanitize_svg(overlay).unwrap();
+    fuzz::annotation_warnings(&body, [1280, 800]).unwrap()
+}
+
+const TITLE: &str = "Route: around goblin_1 to the ring, then back up the path to the gate";
+
+/// The README's caption panel: 760 px of panel for a 20 px bold line that needs more.
+#[test]
+fn text_past_the_panel_behind_it_is_reported() {
+    let panel = |width: u32, text_first: bool| {
+        let rect = format!(
+            "<rect x='16' y='704' width='{width}' height='80' fill='#0b0e14' opacity='0.8'/>"
+        );
+        let text = format!(
+            "<text x='32' y='738' font-size='20' font-weight='bold' fill='#fff'>{TITLE}</text>"
+        );
+        if text_first {
+            format!("{text}{rect}")
+        } else {
+            format!("{rect}{text}")
+        }
+    };
+    let warnings = warnings_of(&panel(760, false));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("text \"Route: around goblin_1 to the ring, then…\" runs past the panel behind it on the right by ")
+            && warnings[0].ends_with(" px"),
+        "{warnings:?}"
+    );
+    assert_eq!(
+        warnings_of(&panel(900, false)),
+        Vec::<String>::new(),
+        "a wide enough panel"
+    );
+    // Drawn after the text, the rect is on top of it, not behind it.
+    assert_eq!(warnings_of(&panel(760, true)), Vec::<String>::new());
+    // An outline is not a panel; nor is a small filled shape the label only touches.
+    let outline = format!(
+        "<rect x='16' y='704' width='200' height='80' fill='none' stroke='red'/><text x='32' y='738' font-size='20'>{TITLE}</text>"
+    );
+    assert_eq!(warnings_of(&outline), Vec::<String>::new());
+    let touched = format!(
+        "<circle cx='40' cy='732' r='12' fill='red'/><text x='32' y='738' font-size='20'>{TITLE}</text>"
+    );
+    assert_eq!(warnings_of(&touched), Vec::<String>::new());
+    // The panel is the last filled shape under the text's center, not a backdrop below it.
+    let plate = format!(
+        "<rect width='1280' height='800' fill='#000' opacity='0.2'/><rect x='16' y='704' width='400' height='80' fill='#111'/><text x='32' y='738' font-size='20'>{TITLE}</text>"
+    );
+    let warnings = warnings_of(&plate);
+    assert!(
+        warnings.len() == 1 && warnings[0].contains("on the right by"),
+        "{warnings:?}"
+    );
+}
+
+proptest! {
+    /// The reported amount is the fix: widening the panel by it (plus a pixel of rounding)
+    /// silences the warning; a panel 2 px narrower than that still warns. (The line is
+    /// ≈ 690 px wide from x = 32: a panel under 360 px doesn't reach its center, so isn't
+    /// behind it, and one over ≈ 700 px holds it.)
+    #[test]
+    fn the_reported_overflow_is_what_the_panel_lacks(width in 380u32..680) {
+        let overlay = |width: u32| format!(
+            "<rect x='16' y='704' width='{width}' height='80' fill='#111'/>\
+             <text x='32' y='738' font-size='20'>{TITLE}</text>"
+        );
+        let warnings = warnings_of(&overlay(width));
+        prop_assert_eq!(warnings.len(), 1, "{:?}", warnings);
+        let by: u32 = warnings[0]
+            .split("on the right by ")
+            .nth(1)
+            .and_then(|rest| rest.split(" px").next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or_else(|| panic!("{warnings:?}"));
+        prop_assert_eq!(warnings_of(&overlay(width + by + 1)), Vec::<String>::new());
+        prop_assert_eq!(warnings_of(&overlay(width + by - 2)).len(), 1);
+    }
+}

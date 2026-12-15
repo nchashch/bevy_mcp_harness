@@ -57,7 +57,9 @@ BRP (ADR 0012). bevy_markup's ADR 0038 measured what arbitrary SVG does to usvg 
    ordinary text renders the same everywhere; system fonts are a fallback for scripts DejaVu
    lacks. The font files are not in LFS, since `include_bytes!` would compile an LFS pointer.
 6. **Text overflow is reported.** An agent can't measure text before drawing it, so the
-   render returns `warnings` for text that runs past an edge, with the edge and by how much.
+   render returns `warnings` for text that runs past an edge, with the edge and by how much,
+   and for text that runs past the panel behind it (the last filled shape drawn under the
+   text's center) — the first README showcase shipped with a caption past its box.
 
 ## Consequences
 

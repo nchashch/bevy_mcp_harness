@@ -482,7 +482,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - `annotate` draws a subset of SVG: no gradients, filters, masks, clip paths, patterns,
   images, `<use>`, stylesheets or custom markers (one built-in arrowhead), and no
   scale/skew/matrix transforms. Text is laid out by usvg (no wrapping — one line per
-  `<text>`/`<tspan>`); overflow past the image is reported for text only. The richer
+  `<text>`/`<tspan>`); `warnings` report text that runs past the image or past the filled
+  shape drawn behind it (the last one under the text's center), never shapes. The richer
   HTML/CSS route (bevy_markup) is not built.
 - `aim_at` assumes mouse-look: relative motion turns the camera. A game that aims with a
   gamepad stick or keys needs `step_frames` with a held input instead.

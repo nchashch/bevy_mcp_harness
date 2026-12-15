@@ -35,7 +35,7 @@ with the bugs it found.
   (`<capture>-<label>.png`, plus the drawn `.svg`) and shows the result. Only a checked SVG
   subset is accepted (no references, files, filters or scale transforms; bounded size, depth
   and dash cost), because the overlay is rendered in the game process. Text that runs past an
-  edge is reported. Text renders in the bundled DejaVu Sans (regular and bold), falling back
+  edge, or past the panel drawn behind it, is reported with the amount. Text renders in the bundled DejaVu Sans (regular and bold), falling back
   to system fonts. New dependency: `resvg` 0.50.
 - The screenshot sidecar (`<capture>.json`) also records the frame's `ui` rows and `marks`.
 - **Fewer tools listed, more available**: an MCP session lists 12 core tools plus the host's

@@ -92,7 +92,9 @@ Required fields:
    beside the untouched original, with the caption stating what the marks mean
    and where the coordinates came from. Annotation is the illustration; the exact
    numbers (bounding box, depth, state values) belong in the report prose.
-   Convention and working example: `docs/agents/skills/playtest.md` §6a.
+   Convention and working example: `docs/agents/skills/playtest.md` §6a. A caption
+   or label on a panel must fit inside it: size the panel per §6a, and don't attach
+   an image whose `annotate` result still has `warnings`.
 5. **Root cause** — only what is *confirmed*. Hypotheses go here explicitly
    labeled `Hypothesis (not confirmed)` with the discriminating experiment that
    would confirm them. If you ran an ablation (stash the candidate fix, re-test),

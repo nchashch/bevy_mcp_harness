@@ -967,35 +967,98 @@ fn path_length(path: &tiny_skia::Path) -> f64 {
 /// Most overflow warnings reported.
 const MAX_WARNINGS: usize = 20;
 
-/// Text that runs past the capture's edges — an agent can't measure text before drawing it,
-/// so the render says where it didn't fit: `text "Click to start…" runs past the right edge
-/// by 175 px`. Shapes are not reported (a box cut by the frame is usually deliberate).
+/// Where text didn't fit. An agent can't measure text before drawing it, so the render says:
+/// - text that runs past the capture's edges: `text "Click to start…" runs past the right
+///   edge by 175 px`;
+/// - text that runs past the panel behind it: `text "Route: …" runs past the panel behind
+///   it on the right by 42 px` — the amount is what the panel lacks. The panel is the last filled shape drawn before the text
+///   whose box holds the text's center — a caption box, a label plate. (The center rule keeps
+///   an arrowhead or a marker the label merely touches from counting.)
+///
+/// Shapes are not reported (a box cut by the frame is usually deliberate). The image edges are
+/// checked against the text's outline including its stroke (a halo cut off shows); the panel
+/// against its glyphs only (a halo spilling onto the panel's edge is the usual look).
 pub(crate) fn overflow_warnings(tree: &usvg::Tree, [width, height]: [u32; 2]) -> Vec<String> {
-    fn walk(group: &usvg::Group, size: [f32; 2], out: &mut Vec<String>) {
+    fn label(text: &usvg::Text) -> String {
+        let content: String = text.chunks().iter().map(|chunk| chunk.text()).collect();
+        let mut shown: String = content.chars().take(40).collect();
+        if content.chars().count() > 40 {
+            shown.push('…');
+        }
+        shown
+    }
+    fn sides(inner: usvg::Rect, outer: [f32; 4], names: [&str; 4]) -> Vec<String> {
+        let by = [
+            outer[0] - inner.left(),
+            outer[1] - inner.top(),
+            inner.right() - outer[2],
+            inner.bottom() - outer[3],
+        ];
+        names
+            .iter()
+            .zip(by)
+            .filter(|(_, by)| *by >= 1.0)
+            .map(|(name, by)| format!("{name} by {by:.0} px"))
+            .collect()
+    }
+    fn walk(
+        group: &usvg::Group,
+        size: [f32; 2],
+        panels: &mut Vec<usvg::Rect>,
+        out: &mut Vec<String>,
+    ) {
         for node in group.children() {
             match node {
-                usvg::Node::Group(group) => walk(group, size, out),
+                usvg::Node::Group(group) => walk(group, size, panels, out),
+                usvg::Node::Path(path) => {
+                    let filled = path.fill().is_some_and(|fill| fill.opacity().get() > 0.0);
+                    if filled
+                        && path.is_visible()
+                        && let Some(bounds) = path.abs_bounding_box()
+                    {
+                        panels.push(bounds);
+                    }
+                }
                 usvg::Node::Text(text) => {
-                    let bounds = text.abs_stroke_bounding_box();
-                    let overflow = [
-                        ("left", -bounds.left()),
-                        ("top", -bounds.top()),
-                        ("right", bounds.right() - size[0]),
-                        ("bottom", bounds.bottom() - size[1]),
-                    ];
-                    let edges: Vec<String> = overflow
-                        .iter()
-                        .filter(|(_, by)| *by >= 1.0)
-                        .map(|(edge, by)| format!("the {edge} edge by {by:.0} px"))
-                        .collect();
+                    let edges = sides(
+                        text.abs_stroke_bounding_box(),
+                        [0.0, 0.0, size[0], size[1]],
+                        [
+                            "the left edge",
+                            "the top edge",
+                            "the right edge",
+                            "the bottom edge",
+                        ],
+                    );
                     if !edges.is_empty() && out.len() < MAX_WARNINGS {
-                        let content: String =
-                            text.chunks().iter().map(|chunk| chunk.text()).collect();
-                        let mut shown: String = content.chars().take(40).collect();
-                        if content.chars().count() > 40 {
-                            shown.push('…');
+                        out.push(format!(
+                            "text {:?} runs past {}",
+                            label(text),
+                            edges.join(" and ")
+                        ));
+                    }
+                    let glyphs = text.abs_bounding_box();
+                    let center = (
+                        (glyphs.left() + glyphs.right()) / 2.0,
+                        (glyphs.top() + glyphs.bottom()) / 2.0,
+                    );
+                    let panel = panels.iter().rev().find(|panel| {
+                        (panel.left()..=panel.right()).contains(&center.0)
+                            && (panel.top()..=panel.bottom()).contains(&center.1)
+                    });
+                    if let Some(panel) = panel {
+                        let sides = sides(
+                            glyphs,
+                            [panel.left(), panel.top(), panel.right(), panel.bottom()],
+                            ["the left", "the top", "the right", "the bottom"],
+                        );
+                        if !sides.is_empty() && out.len() < MAX_WARNINGS {
+                            out.push(format!(
+                                "text {:?} runs past the panel behind it on {}",
+                                label(text),
+                                sides.join(" and ")
+                            ));
                         }
-                        out.push(format!("text {shown:?} runs past {}", edges.join(" and ")));
                     }
                 }
                 _ => {}
@@ -1003,7 +1066,12 @@ pub(crate) fn overflow_warnings(tree: &usvg::Tree, [width, height]: [u32; 2]) ->
         }
     }
     let mut out = Vec::new();
-    walk(tree.root(), [width as f32, height as f32], &mut out);
+    walk(
+        tree.root(),
+        [width as f32, height as f32],
+        &mut Vec::new(),
+        &mut out,
+    );
     out
 }
 

@@ -163,7 +163,7 @@ Custom `game/*` methods provided by the harness (the host may register more — 
 | `click_entity` (MCP, group `scene`) | `{"name":"blue_orb"}` or `{"entity":<id>}`, `"button"`, `"skip_hover_check"` | Click a 2D/3D object: finds it in `entities_on_screen`, moves the pointer to its center (then to points around it), and presses only where **bevy_picking hovers that entity** — a UI node in front (a crosshair, a HUD panel) is named in the error, nothing pressed. Needs the game's picking backend (`MeshPickingPlugin`, sprite picking); `skip_hover_check: true` clicks the center regardless. Returns `{clicked, entity, at, state}` |
 | `aim_at` (MCP, group `scene`) | `{"name":"target_1"}` or `{"entity":<id>}`, `"tolerance_px":4`, `"max_moves":10`, `"counts_per_px":[gx,gy]` | Mouse-look aiming, closed loop: relative motion, 3 frames, re-project, correct. Probes the gain (motion counts per pixel) per axis, then corrects by secant; returns `{centered, error_px, moves, counts_per_px, target}` — pass `counts_per_px` back on the next call to skip the probe. Pause first for exact results (it steps frames while paused) |
 | `game/entities_on_screen` (MCP `entities_on_screen`; `game/cameras` is MCP `cameras`) | `{"camera":<id>}` optional | Projects all visible `Aabb` entities through a camera into screenspace (physical pixels, the screenshot's space). Default camera: the topmost active 3D camera on the capture target — never the harness's own UI camera; the screenshot `entities` table uses the same one. Returns `{entity, name, center: [x,y], bounding_box: [x,y,w,h], depth}` per entity, sorted by depth (nearest first). Lets the agent correlate pixels on a screenshot to entity ids without OCR. Also embedded in `game/screenshot/get` responses |
-| `game/annotate` + `game/annotate/get` (MCP `annotate`, group `report`) | `{"svg":"<rect x='{{e:enemy_0.x}}' …/>", "path":<capture>, "label":"annotated"}`; poll `{"path":<result>, "max_dimension", "crop"}` | Draws a checked SVG subset, positioned by anchors into the capture's sidecar tables, onto a copy of a capture: `<capture>-<label>.png` (+ the drawn `.svg`). The poll answers `ready:false` while it renders off-thread, then the image (view-shaped), `size` and `warnings` (text past an edge). See §6a |
+| `game/annotate` + `game/annotate/get` (MCP `annotate`, group `report`) | `{"svg":"<rect x='{{e:enemy_0.x}}' …/>", "path":<capture>, "label":"annotated"}`; poll `{"path":<result>, "max_dimension", "crop"}` | Draws a checked SVG subset, positioned by anchors into the capture's sidecar tables, onto a copy of a capture: `<capture>-<label>.png` (+ the drawn `.svg`). The poll answers `ready:false` while it renders off-thread, then the image (view-shaped), `size` and `warnings` (text past an edge, or past the panel behind it). See §6a |
 | `plan_check` | `{"calls":["game/trigger",{"method":"game/input","params":{...}}]}` | Pre-flight check an intended call sequence: per-call `ok`/`reason` against **declared preconditions** (unknown methods reported with the registered list). Methods without a declared precondition report `ok: true, precondition: "none"` — the harness vouches only for what the host declared. See §10 step 6 |
 | `game_assert` (MCP only) | `{"expectations":[{"source":"game_state","path":"hit_points","op":"eq","value":100},{"source":"game_ui","text_contains":"Paused"}]}` | **Declarative verification — write expectations instead of reading full dumps and reasoning over them.** ops: `eq`/`ne`/`gt`/`gte`/`lt`/`lte` (numeric-lenient) over a `path` into the payload, `exists`, and `text_contains` (game_ui, case-insensitive). Returns `{passed, passed_count, failed_count, failures: [{expectation, actual}], payloads}` — only the mismatches come back with actuals, so verification is one compact call. Pairs with `plan_check` (plan says "this should work"; assert says "it did") and `wait_until` (wait for it, then assert it) |
 
@@ -672,6 +672,22 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
      system's fonts). `stroke` + `paint-order="stroke"` gives an outline that reads on any
      background. Text that runs past the image comes back as a `warnings` entry saying which
      edge and by how much — move it and annotate again (the same `label` overwrites).
+   - **Text on panels** (a caption box, a label plate): nothing measures or wraps text for
+     you — each `<text>` is one line, as wide as its characters make it, and a panel you
+     size by guess is easily too small (the first README showcase shipped a title running
+     42 px past its caption box). So:
+     1. Keep lines short; split a long caption into several `<text>` lines,
+        `1.3 × font-size` apart, rather than one long one.
+     2. Size the panel from the longest line: DejaVu Sans runs about `0.55 × font-size` per
+        character for mixed-case text, bold included — budget `0.6`, and `0.7` for capitals
+        and wide glyphs. Add at least `font-size` of padding on each side. A 20 px line of
+        70 characters needs a panel about `70 × 0.6 × 20 + 2 × 20 = 880` px wide.
+     3. Draw the panel **before** its text: it must be behind the text, and the check below
+        only treats an earlier filled shape as the panel.
+     4. Read `warnings`: text that sticks out of the filled shape behind it is reported as
+        `text "…" runs past the panel behind it on the right by 42 px`. Widen the panel by
+        that amount plus your padding (or shorten the line) and annotate again; a panel
+        warning is never acceptable in a report image.
 3. **Look at what you made.** The tool returns the result (downscaled to `max_dimension`,
    1024 by default) — check that it says what you meant before you put it in a report.
 4. **Naming and provenance**: the result is `<capture>-<label>.png` beside the capture (full

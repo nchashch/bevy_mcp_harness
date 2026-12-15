@@ -113,7 +113,10 @@ pub(super) const ANNOTATE: &str = "\
     {{m:<mark>.<field>}}, {{image.<field>}}; fields x y w h cx cy right bottom, plus an offset \
     (`{{e:enemy_0.y-30}}`). Writes <capture>-<label>.png (full size, beside the capture) and \
     shows it to you; reference that file in your report. Default text: DejaVu Sans 16px — give \
-    text a stroke (paint-order=\"stroke\") to read on any background.";
+    text a stroke (paint-order=\"stroke\") to read on any background. Text is not measured or \
+    wrapped: one line per <text>, about 0.6 × font-size per character; draw a panel before its \
+    text, sized from that plus padding. `warnings` say how far text runs past the image or the \
+    panel behind it — widen and draw again.";
 
 /// `enable_tools`.
 pub(super) const ENABLE_TOOLS: &str = "\
