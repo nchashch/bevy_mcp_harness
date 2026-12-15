@@ -1,6 +1,6 @@
 //! Fuzzing and robustness-test glue (feature `fuzzing`; `#[doc(hidden)]`, **not covered by
 //! semver**). The harness's network surface is two JSON-RPC endpoints: BRP (`game/*` methods,
-//! handlers with `&mut World`) and MCP (tool arguments, validated in `mcp.rs`). Both are
+//! handlers with `&mut World`) and MCP (tool arguments, validated in `mcp/`). Both are
 //! localhost-only, but a page in the developer's browser can reach BRP (README, "Security"),
 //! and a panic in a BRP handler takes the whole app down (`Entity::from_bits` on a caller's
 //! id did). So every input is treated as hostile, and this module is the in-process entry

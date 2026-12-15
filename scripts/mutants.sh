@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 group=${1:-}
 case "$group" in
     mcp)
-        files="-f src/mcp.rs"
+        files="-f src/mcp/*.rs"
         tests="--test mcp_properties --test network --lib"
         ;;
     brp)
