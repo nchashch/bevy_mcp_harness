@@ -7,8 +7,9 @@ decisions — the extraction from prototype_19, the generalization boundary, hea
 ownership, the bundled guides, the extension ergonomics, the pre-flight precondition design,
 the token-efficiency tool set, robustness testing, and playing real games — time control,
 world access, widget state — and the agent-ergonomics set: tool groups, per-session state,
-logs, step scripts, no built-in save states — and annotated screenshots: a checked SVG
-subset rendered on the CPU). When a change alters behavior described here, update this
+logs, step scripts, no built-in save states — annotated screenshots: a checked SVG
+subset rendered on the CPU — and provenance stamps, the monospace annotation font, the
+physics view's return and strict tool arguments). When a change alters behavior described here, update this
 file in the same change; do not append changelog entries. Release-facing changes go in
 [`CHANGELOG.md`](CHANGELOG.md) in the same change.
 

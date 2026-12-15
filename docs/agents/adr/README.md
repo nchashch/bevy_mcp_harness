@@ -39,5 +39,6 @@ everything learned from the first real host adoption (prototype_19 itself).
 | [0013](./0013-playing-real-games-time-control-world-access-widget-state.md) | Playing real games: time control, world access, widget state, and owning `Interaction` offscreen | Accepted |
 | [0014](./0014-agent-ergonomics-tool-groups-per-session-state-play-tools.md) | Agent ergonomics: tool groups, per-session state, and play tools (no built-in save states) | Accepted |
 | [0015](./0015-annotated-screenshots-checked-svg-subset.md) | Annotated screenshots: a checked SVG subset, rendered on the CPU | Accepted |
+| [0016](./0016-provenance-monospace-annotations-physics-view-strict-arguments.md) | Annotation provenance and a monospace font; the physics view's return; strict tool arguments | Accepted |
 
 New records should be added to this index in the same commit that adds the file.
