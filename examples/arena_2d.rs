@@ -94,7 +94,12 @@ fn setup(mut commands: Commands) {
     commands.spawn((
         ScoreText,
         Text::new(""),
-        Node { position_type: PositionType::Absolute, left: px(10), top: px(10), ..default() },
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(10),
+            top: px(10),
+            ..default()
+        },
     ));
 }
 
@@ -108,9 +113,15 @@ fn spawn_level(mut commands: Commands, mut score: ResMut<Score>) {
         Sprite::from_color(Color::srgb(0.2, 0.4, 1.0), Vec2::splat(40.0)),
         Transform::from_xyz(0.0, 0.0, 1.0),
     ));
-    for (i, position) in [(-400.0, 250.0), (380.0, 260.0), (-350.0, -250.0), (420.0, -220.0), (0.0, 300.0)]
-        .into_iter()
-        .enumerate()
+    for (i, position) in [
+        (-400.0, 250.0),
+        (380.0, 260.0),
+        (-350.0, -250.0),
+        (420.0, -220.0),
+        (0.0, 300.0),
+    ]
+    .into_iter()
+    .enumerate()
     {
         commands.spawn((
             scoped.clone(),
@@ -130,7 +141,12 @@ fn spawn_level(mut commands: Commands, mut score: ResMut<Score>) {
         commands.spawn((
             scoped.clone(),
             Name::new(format!("enemy_{i}")),
-            Enemy { origin, axis, range, speed },
+            Enemy {
+                origin,
+                axis,
+                range,
+                speed,
+            },
             Sprite::from_color(Color::srgb(0.9, 0.15, 0.15), Vec2::splat(36.0)),
             Transform::from_translation(origin.extend(0.5)),
         ));
@@ -174,7 +190,12 @@ fn collect(
     mut score: ResMut<Score>,
 ) {
     for (coin, transform) in &coins {
-        if player.translation.truncate().distance(transform.translation.truncate()) < 32.0 {
+        if player
+            .translation
+            .truncate()
+            .distance(transform.translation.truncate())
+            < 32.0
+        {
             commands.entity(coin).despawn();
             score.0 += 1;
         }
@@ -187,23 +208,47 @@ fn hit(
     mut next: ResMut<NextState<Phase>>,
 ) {
     let at = player.translation.truncate();
-    if let Some((name, _)) = enemies.iter().find(|(_, enemy)| at.distance(enemy.translation.truncate()) < 38.0) {
-        warn!("game over: the player was hit by {name} at ({:.0}, {:.0})", at.x, at.y);
+    if let Some((name, _)) = enemies
+        .iter()
+        .find(|(_, enemy)| at.distance(enemy.translation.truncate()) < 38.0)
+    {
+        warn!(
+            "game over: the player was hit by {name} at ({:.0}, {:.0})",
+            at.x, at.y
+        );
         next.set(Phase::GameOver);
     }
 }
 
-fn hud(score: Res<Score>, time: Res<Time>, phase: Res<State<Phase>>, mut text: Single<&mut Text, With<ScoreText>>) {
-    text.0 = format!("Score: {}/5   Time: {:.1}   {:?}", score.0, time.elapsed_secs(), phase.get());
+fn hud(
+    score: Res<Score>,
+    time: Res<Time>,
+    phase: Res<State<Phase>>,
+    mut text: Single<&mut Text, With<ScoreText>>,
+) {
+    text.0 = format!(
+        "Score: {}/5   Time: {:.1}   {:?}",
+        score.0,
+        time.elapsed_secs(),
+        phase.get()
+    );
 }
 
 fn game_over_banner(mut commands: Commands) {
     commands.spawn((
         DespawnOnExit(Phase::GameOver),
         Text::new("GAME OVER - press R"),
-        TextFont { font_size: FontSize::Px(48.0), ..default() },
+        TextFont {
+            font_size: FontSize::Px(48.0),
+            ..default()
+        },
         TextColor(Color::srgb(1.0, 0.3, 0.3)),
-        Node { position_type: PositionType::Absolute, left: px(380), top: px(360), ..default() },
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(380),
+            top: px(360),
+            ..default()
+        },
     ));
 }
 

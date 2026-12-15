@@ -204,35 +204,32 @@ struct PNode {
 }
 
 fn pnode_strategy() -> impl Strategy<Value = PNode> {
-    let leaf = (any::<bool>(), any::<bool>(), any::<bool>())
-        .prop_map(|(clickable, pressed, hovered)| PNode {
-            clickable,
-            pressed,
-            hovered,
-            children: Vec::new(),
+    let leaf =
+        (any::<bool>(), any::<bool>(), any::<bool>()).prop_map(|(clickable, pressed, hovered)| {
+            PNode {
+                clickable,
+                pressed,
+                hovered,
+                children: Vec::new(),
+            }
         });
     // Depth ≤ 4, ≤ ~16 nodes, ≤ 3 children per level: enough combinatorics to hit nested
     // panels, sibling buttons, and mixed states; small enough that the per-case app boot
     // keeps the suite fast.
-    leaf.prop_recursive(
-        4,
-        16,
-        3,
-        |inner| {
-            (
-                any::<bool>(),
-                any::<bool>(),
-                any::<bool>(),
-                proptest::collection::vec(inner, 1..=3),
-            )
-                .prop_map(|(clickable, pressed, hovered, children)| PNode {
-                    clickable,
-                    pressed,
-                    hovered,
-                    children,
-                })
-        },
-    )
+    leaf.prop_recursive(4, 16, 3, |inner| {
+        (
+            any::<bool>(),
+            any::<bool>(),
+            any::<bool>(),
+            proptest::collection::vec(inner, 1..=3),
+        )
+            .prop_map(|(clickable, pressed, hovered, children)| PNode {
+                clickable,
+                pressed,
+                hovered,
+                children,
+            })
+    })
 }
 
 /// Preorder flatten (parents before children). Each entry: label (preorder index), flags, and

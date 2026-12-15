@@ -34,13 +34,23 @@ pub(crate) struct LogsParams {
 pub(crate) fn logs_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     let params: LogsParams = parse_params(params.0)?;
     let client = client_key(params.client)?;
-    let min_level = match params.level.as_deref().unwrap_or("warn").to_lowercase().as_str() {
+    let min_level = match params
+        .level
+        .as_deref()
+        .unwrap_or("warn")
+        .to_lowercase()
+        .as_str()
+    {
         "error" => Level::ERROR,
         "warn" | "warning" => Level::WARN,
         "info" => Level::INFO,
         "debug" => Level::DEBUG,
         "trace" => Level::TRACE,
-        other => return Err(invalid_params(format!("level: unknown {other:?} (error | warn | info | debug | trace)"))),
+        other => {
+            return Err(invalid_params(format!(
+                "level: unknown {other:?} (error | warn | info | debug | trace)"
+            )));
+        }
     };
     let limit = params.limit.unwrap_or(50).clamp(1, MAX_LOG_ENTRIES);
     let Some(buffer) = world.get_resource::<LogBuffer>().cloned() else {
@@ -53,16 +63,30 @@ pub(crate) fn logs_method(params: In<Option<serde_json::Value>>, world: &mut Wor
     let since = params.since.unwrap_or_else(|| *cursors.0.slot(&client));
     let contains = params.contains.map(|needle| needle.to_lowercase());
     let target = params.target.map(|needle| needle.to_lowercase());
-    let ring = buffer.ring.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let oldest = ring.entries.front().map_or(ring.last_seq + 1, |entry| entry.seq);
+    let ring = buffer
+        .ring
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let oldest = ring
+        .entries
+        .front()
+        .map_or(ring.last_seq + 1, |entry| entry.seq);
     let missed = oldest.saturating_sub(since + 1);
     // `Level` orders by verbosity: ERROR < WARN < … < TRACE.
     let matching: Vec<&LogEntry> = ring
         .entries
         .iter()
         .filter(|entry| entry.seq > since && entry.level <= min_level)
-        .filter(|entry| contains.as_ref().is_none_or(|needle| entry.message.to_lowercase().contains(needle)))
-        .filter(|entry| target.as_ref().is_none_or(|needle| entry.target.to_lowercase().contains(needle)))
+        .filter(|entry| {
+            contains
+                .as_ref()
+                .is_none_or(|needle| entry.message.to_lowercase().contains(needle))
+        })
+        .filter(|entry| {
+            target
+                .as_ref()
+                .is_none_or(|needle| entry.target.to_lowercase().contains(needle))
+        })
         .collect();
     let omitted = matching.len().saturating_sub(limit);
     let entries: Vec<serde_json::Value> = matching[omitted..]

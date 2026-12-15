@@ -35,7 +35,8 @@ impl CaptureTarget {
 
 impl OffscreenRenderTarget {
     pub fn new(width: u32, height: u32, images: &mut Assets<Image>) -> Self {
-        let mut image = Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
+        let mut image =
+            Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
         // The screenshot readback copies from this texture; the default render-attachment
         // usage doesn't include COPY_SRC.
         image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
@@ -152,10 +153,7 @@ pub fn retarget_cameras_to_offscreen(
         return;
     };
     for (entity, mut target, mut camera, mut projection) in &mut cameras {
-        if matches!(
-            *target,
-            RenderTarget::Window(_) | RenderTarget::None { .. }
-        ) {
+        if matches!(*target, RenderTarget::Window(_) | RenderTarget::None { .. }) {
             *target = RenderTarget::Image(offscreen.0.clone().into());
             *next_order += 1;
             camera.order = *next_order as isize;
@@ -196,13 +194,7 @@ pub struct HeadlessUiCameraBootstrap;
 /// this system resolves it before `camera_system`/`bevy_ui` do anything observably wrong.
 pub fn maintain_default_ui_camera(
     bootstrap: Query<(Entity, Has<IsDefaultUiCamera>), With<HeadlessUiCameraBootstrap>>,
-    other_holders: Query<
-        Entity,
-        (
-            With<IsDefaultUiCamera>,
-            Without<HeadlessUiCameraBootstrap>,
-        ),
-    >,
+    other_holders: Query<Entity, (With<IsDefaultUiCamera>, Without<HeadlessUiCameraBootstrap>)>,
     mut commands: Commands,
 ) {
     let Ok((bootstrap_entity, bootstrap_has_marker)) = bootstrap.single() else {
@@ -210,7 +202,9 @@ pub fn maintain_default_ui_camera(
     };
     let other_holder_exists = !other_holders.is_empty();
     if other_holder_exists && bootstrap_has_marker {
-        commands.entity(bootstrap_entity).remove::<IsDefaultUiCamera>();
+        commands
+            .entity(bootstrap_entity)
+            .remove::<IsDefaultUiCamera>();
     } else if !other_holder_exists && !bootstrap_has_marker {
         commands.entity(bootstrap_entity).insert(IsDefaultUiCamera);
     }
@@ -225,12 +219,7 @@ pub fn maintain_default_ui_camera(
 /// dereference for write even when the assigned value doesn't change, and this runs every tick.
 pub fn keep_ui_camera_drawn_last(
     offscreen: Option<Res<OffscreenRenderTarget>>,
-    mut cameras: Query<(
-        Entity,
-        &RenderTarget,
-        &mut Camera,
-        Has<IsDefaultUiCamera>,
-    )>,
+    mut cameras: Query<(Entity, &RenderTarget, &mut Camera, Has<IsDefaultUiCamera>)>,
 ) {
     let Some(offscreen) = offscreen else {
         return;
@@ -305,8 +294,14 @@ pub fn keep_ui_camera_drawn_last(
 /// unchanged keeps its old change tick (see the system's doc comment).
 #[derive(Resource, Default)]
 pub(crate) struct OffscreenInteraction {
-    #[expect(deprecated, reason = "drives the deprecated Interaction on purpose; see below")]
-    last: bevy::ecs::entity::EntityHashMap<(bevy::ui::Interaction, bevy::ecs::change_detection::Tick)>,
+    #[expect(
+        deprecated,
+        reason = "drives the deprecated Interaction on purpose; see below"
+    )]
+    last: bevy::ecs::entity::EntityHashMap<(
+        bevy::ui::Interaction,
+        bevy::ecs::change_detection::Tick,
+    )>,
     /// Pressed and released in one frame: back to `None` next frame (as upstream does).
     reset_next: Vec<Entity>,
 }
@@ -329,34 +324,53 @@ pub(crate) struct OffscreenInteraction {
 /// `None` each frame. Re-writing a value that didn't change restores its previous change tick,
 /// so `Changed<Interaction>` fires on real transitions only — not on every frame of a hover,
 /// which would re-run a game's "on press" logic each frame the button is held.
-#[expect(deprecated, reason = "drives the deprecated Interaction on purpose; see above")]
+#[expect(
+    deprecated,
+    reason = "drives the deprecated Interaction on purpose; see above"
+)]
 pub(crate) fn drive_offscreen_interaction(world: &mut World) {
     use bevy::ui::{CalculatedClip, ComputedUiTargetCamera, FocusPolicy, Interaction, UiStack};
-    let Some(target) = world.get_resource::<CaptureTarget>().map(|target| target.0.id()) else {
+    let Some(target) = world
+        .get_resource::<CaptureTarget>()
+        .map(|target| target.0.id())
+    else {
         return;
     };
     let cameras: Vec<Entity> = world
         .query::<(Entity, &RenderTarget)>()
         .iter(world)
-        .filter(|(_, render_target)| render_target.as_image().is_some_and(|image| image.id() == target))
+        .filter(|(_, render_target)| {
+            render_target
+                .as_image()
+                .is_some_and(|image| image.id() == target)
+        })
         .map(|(entity, _)| entity)
         .collect();
     let pointer = world
-        .query::<(&bevy::picking::pointer::PointerId, &bevy::picking::pointer::PointerLocation)>()
+        .query::<(
+            &bevy::picking::pointer::PointerId,
+            &bevy::picking::pointer::PointerLocation,
+        )>()
         .iter(world)
         .find(|(id, _)| **id == crate::brp::AGENT_POINTER)
         .and_then(|(_, location)| location.location.as_ref().map(|location| location.position));
-    let (just_pressed, just_released) = world
-        .get_resource::<ButtonInput<MouseButton>>()
-        .map_or((false, false), |mouse| {
-            (mouse.just_pressed(MouseButton::Left), mouse.just_released(MouseButton::Left))
-        });
+    let (just_pressed, just_released) =
+        world
+            .get_resource::<ButtonInput<MouseButton>>()
+            .map_or((false, false), |mouse| {
+                (
+                    mouse.just_pressed(MouseButton::Left),
+                    mouse.just_released(MouseButton::Left),
+                )
+            });
     let stack: Vec<Entity> = world
         .get_resource::<UiStack>()
         .map(|stack| stack.uinodes.clone())
         .unwrap_or_default();
 
-    let mut memory = world.remove_resource::<OffscreenInteraction>().unwrap_or_default();
+    let mut memory = world
+        .remove_resource::<OffscreenInteraction>()
+        .unwrap_or_default();
     let mut desired: bevy::ecs::entity::EntityHashMap<Interaction> = Default::default();
     let mut hovered: Vec<(Entity, bool, bool)> = Vec::new(); // (entity, has Interaction, blocks)
     {
@@ -379,8 +393,12 @@ pub(crate) fn drive_offscreen_interaction(world: &mut World) {
                 continue;
             }
             if has_interaction {
-                let previous = memory.last.get(&entity).map_or(Interaction::None, |(value, _)| *value);
-                let reset = memory.reset_next.contains(&entity) || (just_released && previous == Interaction::Pressed);
+                let previous = memory
+                    .last
+                    .get(&entity)
+                    .map_or(Interaction::None, |(value, _)| *value);
+                let reset = memory.reset_next.contains(&entity)
+                    || (just_released && previous == Interaction::Pressed);
                 desired.insert(entity, if reset { Interaction::None } else { previous });
             }
             if visibility.is_some_and(|visibility| !visibility.get()) {
@@ -390,10 +408,15 @@ pub(crate) fn drive_offscreen_interaction(world: &mut World) {
                 continue;
             }
             let over = pointer.is_some_and(|point| {
-                node.contains_point(*transform, point) && clip.is_none_or(|clip| clip.contains_point(point))
+                node.contains_point(*transform, point)
+                    && clip.is_none_or(|clip| clip.contains_point(point))
             });
             if over {
-                hovered.push((entity, has_interaction, !matches!(policy, Some(FocusPolicy::Pass))));
+                hovered.push((
+                    entity,
+                    has_interaction,
+                    !matches!(policy, Some(FocusPolicy::Pass)),
+                ));
             }
         }
     }
@@ -455,7 +478,9 @@ pub(crate) fn drive_offscreen_interaction(world: &mut World) {
 /// code reading the window size sees the frame the agent sees. Startup-time and guarded: a
 /// host's own primary window (`WindowPlugin { primary_window: Some(..) }` spawns it while the
 /// plugins build) is never replaced.
-pub(crate) fn ensure_primary_window(size: UVec2) -> impl FnMut(Commands, Query<(), With<PrimaryWindow>>) {
+pub(crate) fn ensure_primary_window(
+    size: UVec2,
+) -> impl FnMut(Commands, Query<(), With<PrimaryWindow>>) {
     move |mut commands, windows| {
         if windows.is_empty() {
             commands.spawn((
@@ -466,7 +491,10 @@ pub(crate) fn ensure_primary_window(size: UVec2) -> impl FnMut(Commands, Query<(
                 },
                 PrimaryWindow,
             ));
-            info!("no primary window: spawned an inert {}x{} one (see ensure_primary_window)", size.x, size.y);
+            info!(
+                "no primary window: spawned an inert {}x{} one (see ensure_primary_window)",
+                size.x, size.y
+            );
         }
     }
 }

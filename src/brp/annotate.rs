@@ -61,7 +61,11 @@ struct AnnotateParams {
 }
 
 /// The capture `path` names, checked: a `.png` directly in the screenshots directory, on disk.
-fn capture_path(world: &World, dir: &Path, requested: Option<PathBuf>) -> Result<PathBuf, BrpError> {
+fn capture_path(
+    world: &World,
+    dir: &Path,
+    requested: Option<PathBuf>,
+) -> Result<PathBuf, BrpError> {
     let path = match requested {
         Some(path) => path,
         None => world
@@ -79,7 +83,10 @@ fn capture_path(world: &World, dir: &Path, requested: Option<PathBuf>) -> Result
         )));
     }
     if !path.is_file() {
-        return Err(invalid_params(format!("no capture at {} (still encoding? poll it first)", path.display())));
+        return Err(invalid_params(format!(
+            "no capture at {} (still encoding? poll it first)",
+            path.display()
+        )));
     }
     Ok(path)
 }
@@ -87,7 +94,10 @@ fn capture_path(world: &World, dir: &Path, requested: Option<PathBuf>) -> Result
 /// `game/annotate` — `{"svg": "<rect x='{{e:enemy_0.x}}' …/>", "path"?: capture, "label"?}` →
 /// `{"path": <annotated png>, "svg_path", "anchors": n, "capture"}`; poll
 /// `game/annotate/get {"path": …}`.
-pub(crate) fn annotate_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn annotate_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     let params: AnnotateParams = parse_params(params.0)?;
     if params.svg.len() > crate::annotate::MAX_SVG_BYTES {
         return Err(invalid_params(format!(
@@ -97,7 +107,9 @@ pub(crate) fn annotate_method(params: In<Option<serde_json::Value>>, world: &mut
         )));
     }
     let Some(dir) = screenshots_dir(world) else {
-        return Err(BrpError::internal("McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)"));
+        return Err(BrpError::internal(
+            "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
+        ));
     };
     let capture = capture_path(world, &dir, params.path)?;
     let mut header = [0u8; 24];
@@ -111,10 +123,15 @@ pub(crate) fn annotate_method(params: In<Option<serde_json::Value>>, world: &mut
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     let anchors = crate::annotate::Anchors::from_sidecar(size, sidecar.as_ref());
-    let (expanded, anchor_count) = crate::annotate::expand_anchors(&params.svg, &anchors).map_err(invalid_params)?;
+    let (expanded, anchor_count) =
+        crate::annotate::expand_anchors(&params.svg, &anchors).map_err(invalid_params)?;
     let body = crate::annotate::sanitize_svg(&expanded).map_err(invalid_params)?;
 
-    let stem = capture.file_stem().and_then(|stem| stem.to_str()).unwrap_or("capture").to_owned();
+    let stem = capture
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("capture")
+        .to_owned();
     let label = sanitize_label(params.label.as_deref().unwrap_or("annotated"));
     let output = dir.join(format!("{stem}-{label}.png"));
     let svg_output = output.with_extension("svg");
@@ -128,7 +145,10 @@ pub(crate) fn annotate_method(params: In<Option<serde_json::Value>>, world: &mut
         )));
     }
     if annotations.pending.iter().any(|(path, _)| *path == output) {
-        return Err(invalid_params(format!("{} is still rendering; poll it or use another label", output.display())));
+        return Err(invalid_params(format!(
+            "{} is still rendering; poll it or use another label",
+            output.display()
+        )));
     }
     annotations.finished.retain(|(path, _)| *path != output);
 
@@ -136,7 +156,8 @@ pub(crate) fn annotate_method(params: In<Option<serde_json::Value>>, world: &mut
     let task_svg = svg_output.clone();
     let task_capture = capture.clone();
     let render = move || -> AnnotationResult {
-        let bytes = std::fs::read(&task_capture).map_err(|err| format!("reading the capture: {err}"))?;
+        let bytes =
+            std::fs::read(&task_capture).map_err(|err| format!("reading the capture: {err}"))?;
         let document = crate::annotate::overlay_document(&body, size);
         let tree = crate::annotate::parse_overlay(&document)?;
         let warnings = crate::annotate::overflow_warnings(&tree, size);
@@ -149,7 +170,9 @@ pub(crate) fn annotate_method(params: In<Option<serde_json::Value>>, world: &mut
         Ok((size, warnings))
     };
     match bevy::tasks::AsyncComputeTaskPool::try_get() {
-        Some(pool) => annotations.pending.push((output.clone(), pool.spawn(async move { render() }))),
+        Some(pool) => annotations
+            .pending
+            .push((output.clone(), pool.spawn(async move { render() }))),
         // No task pools (a bare test world): render in place.
         None => annotations.finished.push_back((output.clone(), render())),
     }
@@ -175,27 +198,50 @@ struct AnnotateGetParams {
 /// `{"ready": true, "path", "size": [w, h], "view_size", "png_base64"}` — the view cropped and
 /// downscaled like a screenshot view, the file untouched. An annotation from an earlier run
 /// (on disk, not in flight) is served too.
-pub(crate) fn annotate_get_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn annotate_get_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     let params: AnnotateGetParams = parse_params(params.0)?;
     if params.crop.is_some_and(|[_, _, w, h]| w == 0 || h == 0) {
         return Err(invalid_params("crop width and height must be at least 1"));
     }
     let Some(dir) = screenshots_dir(world) else {
-        return Err(BrpError::internal("McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)"));
+        return Err(BrpError::internal(
+            "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
+        ));
     };
-    if params.path.parent() != Some(dir.as_path()) || params.path.extension().is_none_or(|ext| ext != "png") {
-        return Err(invalid_params(format!("path {} is not an annotation in {}", params.path.display(), dir.display())));
+    if params.path.parent() != Some(dir.as_path())
+        || params.path.extension().is_none_or(|ext| ext != "png")
+    {
+        return Err(invalid_params(format!(
+            "path {} is not an annotation in {}",
+            params.path.display(),
+            dir.display()
+        )));
     }
     world.init_resource::<Annotations>();
     let mut annotations = world.resource_mut::<Annotations>();
     annotations.collect();
-    if annotations.pending.iter().any(|(path, _)| *path == params.path) {
+    if annotations
+        .pending
+        .iter()
+        .any(|(path, _)| *path == params.path)
+    {
         return Ok(json!({"ready": false, "path": params.path.display().to_string()}));
     }
     let mut warnings = Vec::new();
-    if let Some(index) = annotations.finished.iter().position(|(path, _)| *path == params.path) {
+    if let Some(index) = annotations
+        .finished
+        .iter()
+        .position(|(path, _)| *path == params.path)
+    {
         match annotations.finished.remove(index).map(|(_, result)| result) {
-            Some(Err(err)) => return Err(invalid_params(format!("the overlay could not be drawn: {err}"))),
+            Some(Err(err)) => {
+                return Err(invalid_params(format!(
+                    "the overlay could not be drawn: {err}"
+                )));
+            }
             Some(Ok((_, found))) => warnings = found,
             None => {}
         }

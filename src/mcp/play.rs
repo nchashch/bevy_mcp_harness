@@ -30,16 +30,37 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
         "2D/3D scenes: cameras, entities projected to the screen, clicking and aiming at them",
         &["cameras", "entities_on_screen", "click_entity", "aim_at"],
     ),
-    ("world", "read and write the game's reflected components and resources", &["find_entities", "inspect", "set_value"]),
-    ("time", "pause, slow down, and step the game frame by frame with scripted input", &["time_control", "step_frames"]),
-    ("input", "gamepad, and timed multi-device input scripts", &["gamepad_input", "input_sequence"]),
-    ("checks", "batched assertions and pre-flight checks", &["game_assert", "plan_check"]),
-    ("report", "draw boxes, arrows and text on a screenshot, anchored to entities and UI, for a human", &["annotate"]),
+    (
+        "world",
+        "read and write the game's reflected components and resources",
+        &["find_entities", "inspect", "set_value"],
+    ),
+    (
+        "time",
+        "pause, slow down, and step the game frame by frame with scripted input",
+        &["time_control", "step_frames"],
+    ),
+    (
+        "input",
+        "gamepad, and timed multi-device input scripts",
+        &["gamepad_input", "input_sequence"],
+    ),
+    (
+        "checks",
+        "batched assertions and pre-flight checks",
+        &["game_assert", "plan_check"],
+    ),
+    (
+        "report",
+        "draw boxes, arrows and text on a screenshot, anchored to entities and UI, for a human",
+        &["annotate"],
+    ),
 ];
 
 /// The built-in tools a profile lists (host `extra_tools` are always listed).
 pub(crate) fn profile_tools(profile: &crate::ToolProfile) -> std::collections::HashSet<String> {
-    let mut listed: std::collections::HashSet<String> = CORE_TOOLS.iter().map(|tool| (*tool).to_owned()).collect();
+    let mut listed: std::collections::HashSet<String> =
+        CORE_TOOLS.iter().map(|tool| (*tool).to_owned()).collect();
     let groups: Vec<&str> = match profile {
         crate::ToolProfile::Core => Vec::new(),
         crate::ToolProfile::With(groups) => groups.iter().map(String::as_str).collect(),
@@ -55,7 +76,11 @@ pub(crate) fn profile_tools(profile: &crate::ToolProfile) -> std::collections::H
 
 /// Every built-in tool name (core + groups).
 pub(crate) fn builtin_tools() -> impl Iterator<Item = &'static str> {
-    CORE_TOOLS.iter().copied().chain(TOOL_GROUPS.iter().flat_map(|(_, _, tools)| tools.iter().copied()))
+    CORE_TOOLS.iter().copied().chain(
+        TOOL_GROUPS
+            .iter()
+            .flat_map(|(_, _, tools)| tools.iter().copied()),
+    )
 }
 
 /// The `enable_tools` tool's parameters.
@@ -134,13 +159,21 @@ pub(crate) fn pick_on_screen<'a>(
     entity: Option<u64>,
     name: Option<&str>,
 ) -> Result<&'a Value, String> {
-    let entities = answer.get("entities").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let entities = answer
+        .get("entities")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     let found = match (entity, name.map(str::trim).filter(|name| !name.is_empty())) {
-        (Some(id), None) => entities.iter().find(|row| row.get("entity").and_then(Value::as_u64) == Some(id)),
+        (Some(id), None) => entities
+            .iter()
+            .find(|row| row.get("entity").and_then(Value::as_u64) == Some(id)),
         (None, Some(name)) => {
             let needle = name.to_lowercase();
             entities.iter().find(|row| {
-                row.get("name").and_then(Value::as_str).is_some_and(|n| n.to_lowercase().contains(&needle))
+                row.get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|n| n.to_lowercase().contains(&needle))
             })
         }
         _ => return Err("name the target by entity or name (one of them)".to_owned()),
@@ -160,31 +193,51 @@ pub(crate) fn pick_on_screen<'a>(
 /// viewport (`[x, y, w, h]`); none when the entity is entirely outside it.
 pub(crate) fn click_points(target: &Value, viewport: &Value) -> Vec<[f64; 2]> {
     let numbers = |value: &Value| -> Option<Vec<f64>> {
-        value.as_array()?.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>()
+        value
+            .as_array()?
+            .iter()
+            .map(Value::as_f64)
+            .collect::<Option<Vec<f64>>>()
     };
-    let (Some(center), Some(bbox), Some(view)) =
-        (center_of(target), numbers(&target["bounding_box"]), numbers(viewport))
-    else {
+    let (Some(center), Some(bbox), Some(view)) = (
+        center_of(target),
+        numbers(&target["bounding_box"]),
+        numbers(viewport),
+    ) else {
         return Vec::new();
     };
-    let [bx, by, bw, bh] = bbox[..] else { return Vec::new() };
-    let [vx, vy, vw, vh] = view[..] else { return Vec::new() };
+    let [bx, by, bw, bh] = bbox[..] else {
+        return Vec::new();
+    };
+    let [vx, vy, vw, vh] = view[..] else {
+        return Vec::new();
+    };
     let inside = |[x, y]: [f64; 2]| x >= vx && x < vx + vw && y >= vy && y < vy + vh;
     let mut points = vec![center];
     for (fx, fy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
         points.push([(bx + bw * fx).round(), (by + bh * fy).round()]);
     }
-    points.into_iter().filter(|point| point.iter().all(|v| v.is_finite()) && inside(*point)).collect()
+    points
+        .into_iter()
+        .filter(|point| point.iter().all(|v| v.is_finite()) && inside(*point))
+        .collect()
 }
 
 /// The hovered entities for an error message: a UI row's text/name/rect when the dump has it,
 /// else the bare id.
 fn describe_hovered(dump: &Value, hovered: &[u64]) -> Vec<Value> {
-    let nodes = dump.get("nodes").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let nodes = dump
+        .get("nodes")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     hovered
         .iter()
         .map(|id| {
-            match nodes.iter().find(|node| node.get("entity").and_then(Value::as_u64) == Some(*id)) {
+            match nodes
+                .iter()
+                .find(|node| node.get("entity").and_then(Value::as_u64) == Some(*id))
+            {
                 Some(node) => {
                     let mut row = json!({"entity": id, "ui_rect": node["rect"]});
                     for key in ["text", "name"] {
@@ -228,7 +281,10 @@ impl GameTools {
         let requested = groups.unwrap_or_default();
         let mut added = Vec::new();
         {
-            let mut listed = self.listed.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let mut listed = self
+                .listed
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             for group in &requested {
                 let matching: Vec<_> = TOOL_GROUPS
                     .iter()
@@ -255,7 +311,10 @@ impl GameTools {
             // tools by name — listing is the only thing a group changes.
             let _ = peer.notify_tool_list_changed().await;
         }
-        let listed = self.listed.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let listed = self
+            .listed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let groups: Vec<Value> = TOOL_GROUPS
             .iter()
             .map(|(name, purpose, tools)| {
@@ -274,7 +333,13 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::LOGS)]
     async fn logs(
         &self,
-        Parameters(LogsParams { level, contains, target, since, limit }): Parameters<LogsParams>,
+        Parameters(LogsParams {
+            level,
+            contains,
+            target,
+            since,
+            limit,
+        }): Parameters<LogsParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = json!({
             "level": level, "contains": contains, "target": target, "since": since,
@@ -288,17 +353,29 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::ANNOTATE)]
     async fn annotate(
         &self,
-        Parameters(AnnotateParams { svg, path, label, max_dimension, crop }): Parameters<AnnotateParams>,
+        Parameters(AnnotateParams {
+            svg,
+            path,
+            label,
+            max_dimension,
+            crop,
+        }): Parameters<AnnotateParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let mut view = json!({"max_dimension": max_dimension.unwrap_or(1024).clamp(64, 4096)});
         if let Some(crop) = crop {
             if crop.len() != 4 || crop.iter().any(|v| !v.is_finite() || *v < 0.0) {
-                return Err(ErrorData::invalid_params("crop must be [x, y, w, h]".to_owned(), None));
+                return Err(ErrorData::invalid_params(
+                    "crop must be [x, y, w, h]".to_owned(),
+                    None,
+                ));
             }
             view["crop"] = json!(crop);
         }
         let started = self
-            .brp(&self.method("annotate"), json!({"svg": svg, "path": path, "label": label}))
+            .brp(
+                &self.method("annotate"),
+                json!({"svg": svg, "path": path, "label": label}),
+            )
             .await?;
         view["path"] = started["path"].clone();
         for _ in 0..300 {
@@ -307,7 +384,9 @@ impl GameTools {
             if result["ready"] != json!(true) {
                 continue;
             }
-            let png = result.as_object_mut().and_then(|object| object.remove("png_base64"));
+            let png = result
+                .as_object_mut()
+                .and_then(|object| object.remove("png_base64"));
             if let Some(object) = result.as_object_mut() {
                 object.remove("ready");
                 object.insert("capture".into(), started["capture"].clone());
@@ -319,32 +398,53 @@ impl GameTools {
             }
             return Ok(CallToolResult::success(blocks));
         }
-        Err(ErrorData::internal_error(format!("annotation {} not ready after 30 s", started["path"]), None))
+        Err(ErrorData::internal_error(
+            format!("annotation {} not ready after 30 s", started["path"]),
+            None,
+        ))
     }
 
     /// Clicks a 2D/3D entity: project, point, verify the hover, press and release.
     #[rmcp::tool(description = descriptions::CLICK_ENTITY)]
     async fn click_entity(
         &self,
-        Parameters(ClickEntityParams { entity, name, button, skip_hover_check }): Parameters<ClickEntityParams>,
+        Parameters(ClickEntityParams {
+            entity,
+            name,
+            button,
+            skip_hover_check,
+        }): Parameters<ClickEntityParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let button = button.unwrap_or_else(|| "Left".to_owned());
         if crate::brp::parse_mouse_button(&button).is_none() {
-            return Err(ErrorData::invalid_params(format!("unknown button {button:?} (Left | Right | Middle)"), None));
+            return Err(ErrorData::invalid_params(
+                format!("unknown button {button:?} (Left | Right | Middle)"),
+                None,
+            ));
         }
         if entity.is_some() == name.is_some() {
-            return Err(ErrorData::invalid_params("name the target by entity or name (one of them)", None));
+            return Err(ErrorData::invalid_params(
+                "name the target by entity or name (one of them)",
+                None,
+            ));
         }
-        let projection = self.brp(&self.method("entities_on_screen"), json!({})).await?;
+        let projection = self
+            .brp(&self.method("entities_on_screen"), json!({}))
+            .await?;
         let target = pick_on_screen(&projection, entity, name.as_deref())
             .map_err(|message| ErrorData::internal_error(message, None))?
             .clone();
-        let id = target.get("entity").and_then(Value::as_u64).unwrap_or_default();
+        let id = target
+            .get("entity")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
         let viewport = projection.get("viewport").cloned().unwrap_or_default();
         let points = click_points(&target, &viewport);
         if points.is_empty() {
             return Err(ErrorData::internal_error(
-                format!("entity {id} is projected outside the view — turn toward it first. Target: {target}"),
+                format!(
+                    "entity {id} is projected outside the view — turn toward it first. Target: {target}"
+                ),
                 None,
             ));
         }
@@ -353,14 +453,21 @@ impl GameTools {
         let mut tried = Vec::new();
         let mut clicked_at = None;
         for [x, y] in points {
-            self.brp(&self.method("mouse"), json!({"input": "move_to", "x": x, "y": y})).await?;
+            self.brp(
+                &self.method("mouse"),
+                json!({"input": "move_to", "x": x, "y": y}),
+            )
+            .await?;
             // Picking updates the hover map on the next frames.
             tokio::time::sleep(std::time::Duration::from_millis(80)).await;
             if skip_hover_check == Some(true) {
                 clicked_at = Some([x, y]);
                 break;
             }
-            let dump = self.brp(&self.method("ui"), json!({"peek": true})).await.unwrap_or_default();
+            let dump = self
+                .brp(&self.method("ui"), json!({"peek": true}))
+                .await
+                .unwrap_or_default();
             let hovered: Vec<u64> = dump
                 .get("hovered_entities")
                 .and_then(Value::as_array)
@@ -373,7 +480,9 @@ impl GameTools {
             tried.push(json!({"at": [x, y], "hovered": describe_hovered(&dump, &hovered)}));
         }
         let Some([x, y]) = clicked_at else {
-            let nothing = tried.iter().all(|attempt| attempt["hovered"].as_array().is_some_and(Vec::is_empty));
+            let nothing = tried
+                .iter()
+                .all(|attempt| attempt["hovered"].as_array().is_some_and(Vec::is_empty));
             let reason = if nothing {
                 "nothing is under the pointer for bevy_picking — the game needs a picking backend \
                  (MeshPickingPlugin for meshes, SpritePickingPlugin for sprites) and a primary \
@@ -384,11 +493,15 @@ impl GameTools {
                  Pickable blocks the click for a player too)"
             };
             return Err(ErrorData::internal_error(
-                format!("not clicked: entity {id}: {reason}. Tried: {}. Target: {target}", json!(tried)),
+                format!(
+                    "not clicked: entity {id}: {reason}. Tried: {}. Target: {target}",
+                    json!(tried)
+                ),
                 None,
             ));
         };
-        let press = |pressed: bool| json!({"input": "button", "button": button, "pressed": pressed});
+        let press =
+            |pressed: bool| json!({"input": "button", "button": button, "pressed": pressed});
         self.brp(&self.method("mouse"), press(true)).await?;
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         self.brp(&self.method("mouse"), press(false)).await?;
@@ -401,18 +514,33 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::AIM_AT)]
     async fn aim_at(
         &self,
-        Parameters(AimAtParams { entity, name, camera, tolerance_px, counts_per_px, max_moves }): Parameters<AimAtParams>,
+        Parameters(AimAtParams {
+            entity,
+            name,
+            camera,
+            tolerance_px,
+            counts_per_px,
+            max_moves,
+        }): Parameters<AimAtParams>,
     ) -> Result<CallToolResult, ErrorData> {
         if entity.is_some() == name.is_some() {
-            return Err(ErrorData::invalid_params("name the target by entity or name (one of them)", None));
+            return Err(ErrorData::invalid_params(
+                "name the target by entity or name (one of them)",
+                None,
+            ));
         }
         let tolerance = tolerance_px.unwrap_or(4.0).clamp(0.5, 100.0);
         let max_moves = max_moves.unwrap_or(10).clamp(1, 30);
         let mut gain: [Option<f64>; 2] = match counts_per_px.as_deref() {
             None => [None, None],
-            Some(&[x, y]) if x.is_finite() && y.is_finite() && x != 0.0 && y != 0.0 => [Some(x), Some(y)],
+            Some(&[x, y]) if x.is_finite() && y.is_finite() && x != 0.0 && y != 0.0 => {
+                [Some(x), Some(y)]
+            }
             Some(_) => {
-                return Err(ErrorData::invalid_params("counts_per_px must be [x, y], finite and non-zero", None));
+                return Err(ErrorData::invalid_params(
+                    "counts_per_px must be [x, y], finite and non-zero",
+                    None,
+                ));
             }
         };
         let projection_params = json!({"camera": camera});
@@ -421,20 +549,29 @@ impl GameTools {
             let target = pick_on_screen(&answer, entity, name.as_deref())
                 .map_err(|message| ErrorData::internal_error(message, None))?
                 .clone();
-            let [cx, cy] = center_of(&target)
-                .ok_or_else(|| ErrorData::internal_error(format!("no center for {target}"), None))?;
+            let [cx, cy] = center_of(&target).ok_or_else(|| {
+                ErrorData::internal_error(format!("no center for {target}"), None)
+            })?;
             let viewport: Vec<f64> = answer
                 .get("viewport")
                 .and_then(Value::as_array)
                 .map(|values| values.iter().filter_map(Value::as_f64).collect())
                 .unwrap_or_default();
             let [vx, vy, vw, vh] = viewport[..] else {
-                return Err(ErrorData::internal_error("the camera reports no viewport", None));
+                return Err(ErrorData::internal_error(
+                    "the camera reports no viewport",
+                    None,
+                ));
             };
             Ok(([cx - (vx + vw / 2.0), cy - (vy + vh / 2.0)], target))
         };
-        let (mut error, mut target) =
-            read(self.brp(&self.method("entities_on_screen"), projection_params.clone()).await?)?;
+        let (mut error, mut target) = read(
+            self.brp(
+                &self.method("entities_on_screen"),
+                projection_params.clone(),
+            )
+            .await?,
+        )?;
         let mut moves = 0u32;
         // Per axis: false once a move had no effect on it (the axis doesn't steer the view).
         let mut steers = [true, true];
@@ -456,12 +593,20 @@ impl GameTools {
                 break;
             }
             let frame_before = self.frame().await?;
-            self.brp(&self.method("mouse"), json!({"input": "motion", "dx": counts[0], "dy": counts[1]}))
-                .await?;
+            self.brp(
+                &self.method("mouse"),
+                json!({"input": "motion", "dx": counts[0], "dy": counts[1]}),
+            )
+            .await?;
             // Motion is read next frame and the camera's transform propagates after it.
             self.wait_frames(frame_before, 3).await?;
             moves += 1;
-            let answer = self.brp(&self.method("entities_on_screen"), projection_params.clone()).await?;
+            let answer = self
+                .brp(
+                    &self.method("entities_on_screen"),
+                    projection_params.clone(),
+                )
+                .await?;
             let (next, next_target) = read(answer).map_err(|err| {
                 ErrorData::internal_error(
                     format!(
@@ -508,8 +653,13 @@ impl GameTools {
 impl GameTools {
     /// The app's current frame number (`game/time` status).
     async fn frame(&self) -> Result<u64, ErrorData> {
-        let status = self.brp(&self.method("time"), json!({"action": "status"})).await?;
-        Ok(status.get("frame").and_then(Value::as_u64).unwrap_or_default())
+        let status = self
+            .brp(&self.method("time"), json!({"action": "status"}))
+            .await?;
+        Ok(status
+            .get("frame")
+            .and_then(Value::as_u64)
+            .unwrap_or_default())
     }
 
     /// Waits until `frames` frames have run after `since` (at most 2 s).
@@ -529,7 +679,9 @@ impl GameTools {
         let started = std::time::Instant::now();
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
-            let answer = self.brp(&self.method("time"), json!({"action": "report"})).await?;
+            let answer = self
+                .brp(&self.method("time"), json!({"action": "report"}))
+                .await?;
             let status = answer.get("status").cloned().unwrap_or_default();
             if status.get("stepping").and_then(Value::as_u64) == Some(0) {
                 return Ok((answer.get("report").cloned().unwrap_or_default(), status));
@@ -565,7 +717,12 @@ pub(crate) fn plan_world_wait(
         }
     };
     let op = op.unwrap_or_else(|| "eq".to_owned());
-    let expected = equals.ok_or_else(|| ErrorData::invalid_params("source world needs equals (the value to compare with)", None))?;
+    let expected = equals.ok_or_else(|| {
+        ErrorData::invalid_params(
+            "source world needs equals (the value to compare with)",
+            None,
+        )
+    })?;
     // The op and operand types: an ordering op needs a number to compare with.
     compare_op(&op, &expected, &expected).map_err(|err| ErrorData::invalid_params(err, None))?;
     let mut target = target;
@@ -589,7 +746,8 @@ impl GameTools {
         interval_ms: Option<u64>,
         timeout_ms: Option<u64>,
     ) -> Result<CallToolResult, ErrorData> {
-        let (target, op, expected) = plan_world_wait(entity, component, resource, path, op, equals)?;
+        let (target, op, expected) =
+            plan_world_wait(entity, component, resource, path, op, equals)?;
         if let Some(frames) = max_frames {
             let mut until = target.clone();
             until["op"] = json!(op);
@@ -611,13 +769,15 @@ impl GameTools {
         }
         let interval = std::time::Duration::from_millis(interval_ms.unwrap_or(200).clamp(50, 2000));
         let started = std::time::Instant::now();
-        let deadline = started + std::time::Duration::from_millis(timeout_ms.unwrap_or(10_000).clamp(100, 60_000));
+        let deadline = started
+            + std::time::Duration::from_millis(timeout_ms.unwrap_or(10_000).clamp(100, 60_000));
         let mut attempts = 0u32;
         loop {
             attempts += 1;
             let read = self.brp(&self.method("inspect"), target.clone()).await?;
             let value = read.get("value").cloned().unwrap_or_default();
-            let met = compare_op(&op, &value, &expected).map_err(|err| ErrorData::internal_error(err, None))?;
+            let met = compare_op(&op, &value, &expected)
+                .map_err(|err| ErrorData::internal_error(err, None))?;
             if met || std::time::Instant::now() >= deadline {
                 return Self::text_result(json!({
                     "met": met,

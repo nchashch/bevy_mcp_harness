@@ -107,19 +107,31 @@ impl Anchors {
     /// The anchors of a capture of `size`, from its sidecar (`None`: only `image`). Rows
     /// without an id or a well-formed rect are skipped.
     pub(crate) fn from_sidecar(size: [u32; 2], sidecar: Option<&Value>) -> Self {
-        let mut anchors = Anchors { image: [size[0] as f64, size[1] as f64], ..Default::default() };
+        let mut anchors = Anchors {
+            image: [size[0] as f64, size[1] as f64],
+            ..Default::default()
+        };
         let Some(sidecar) = sidecar else {
             return anchors;
         };
-        let rows = |key: &str| sidecar.get(key).and_then(Value::as_array).cloned().unwrap_or_default();
+        let rows = |key: &str| {
+            sidecar
+                .get(key)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
         for row in rows("entities") {
-            if let (Some(id), Some(rect)) = (row["entity"].as_u64(), rect_of(&row["bounding_box"])) {
+            if let (Some(id), Some(rect)) = (row["entity"].as_u64(), rect_of(&row["bounding_box"]))
+            {
                 anchors.entities.push((id, string_of(&row["name"]), rect));
             }
         }
         for row in rows("ui") {
             if let (Some(id), Some(rect)) = (row["entity"].as_u64(), rect_of(&row["rect"])) {
-                anchors.ui.push((id, string_of(&row["name"]), string_of(&row["text"]), rect));
+                anchors
+                    .ui
+                    .push((id, string_of(&row["name"]), string_of(&row["text"]), rect));
             }
         }
         for row in rows("marks") {
@@ -145,43 +157,78 @@ impl Anchors {
                     .iter()
                     .filter(|(entity, name, _)| Some(*entity) == id || name.as_deref() == Some(key))
                     .collect();
-                pick(reference, &found, |(entity, _, _)| *entity, |(_, _, rect)| *rect, || {
-                    let names: Vec<&str> = self.entities.iter().filter_map(|(_, name, _)| name.as_deref()).take(30).collect();
-                    format!("this capture's entities: {names:?}")
-                })
+                pick(
+                    reference,
+                    &found,
+                    |(entity, _, _)| *entity,
+                    |(_, _, rect)| *rect,
+                    || {
+                        let names: Vec<&str> = self
+                            .entities
+                            .iter()
+                            .filter_map(|(_, name, _)| name.as_deref())
+                            .take(30)
+                            .collect();
+                        format!("this capture's entities: {names:?}")
+                    },
+                )
             }
             "ui" => {
                 let by_id_or_name: Vec<_> = self
                     .ui
                     .iter()
-                    .filter(|(entity, name, _, _)| Some(*entity) == id || name.as_deref() == Some(key))
+                    .filter(|(entity, name, _, _)| {
+                        Some(*entity) == id || name.as_deref() == Some(key)
+                    })
                     .collect();
                 let found = if by_id_or_name.is_empty() {
-                    self.ui.iter().filter(|(_, _, text, _)| text.as_deref().map(str::trim) == Some(key)).collect()
+                    self.ui
+                        .iter()
+                        .filter(|(_, _, text, _)| text.as_deref().map(str::trim) == Some(key))
+                        .collect()
                 } else {
                     by_id_or_name
                 };
-                pick(reference, &found, |(entity, ..)| *entity, |(.., rect)| *rect, || {
-                    let labels: Vec<&str> = self
-                        .ui
-                        .iter()
-                        .filter_map(|(_, name, text, _)| name.as_deref().or(text.as_deref()))
-                        .take(30)
-                        .collect();
-                    format!("this capture's UI names/texts: {labels:?}")
-                })
+                pick(
+                    reference,
+                    &found,
+                    |(entity, ..)| *entity,
+                    |(.., rect)| *rect,
+                    || {
+                        let labels: Vec<&str> = self
+                            .ui
+                            .iter()
+                            .filter_map(|(_, name, text, _)| name.as_deref().or(text.as_deref()))
+                            .take(30)
+                            .collect();
+                        format!("this capture's UI names/texts: {labels:?}")
+                    },
+                )
             }
             "m" => {
-                let found: Vec<_> = self.marks.iter().filter(|(mark, _)| Some(*mark) == id).collect();
-                pick(reference, &found, |(mark, _)| *mark, |(_, rect)| *rect, || {
-                    if self.marks.is_empty() {
-                        "this capture has no marks (take it with screenshot {\"marks\": true})".to_owned()
-                    } else {
-                        format!("marks 1..={}", self.marks.len())
-                    }
-                })
+                let found: Vec<_> = self
+                    .marks
+                    .iter()
+                    .filter(|(mark, _)| Some(*mark) == id)
+                    .collect();
+                pick(
+                    reference,
+                    &found,
+                    |(mark, _)| *mark,
+                    |(_, rect)| *rect,
+                    || {
+                        if self.marks.is_empty() {
+                            "this capture has no marks (take it with screenshot {\"marks\": true})"
+                                .to_owned()
+                        } else {
+                            format!("marks 1..={}", self.marks.len())
+                        }
+                    },
+                )
             }
-            _ => Err(format!("anchor {reference:?}: unknown kind {kind:?} (e, ui, m or image)")),
+            _ => Err(format!(
+                "anchor {reference:?}: unknown kind {kind:?} (e, ui, m or image)"
+            )),
         }
     }
 }
@@ -194,11 +241,17 @@ fn pick<T>(
     available: impl Fn() -> String,
 ) -> Result<[f64; 4], String> {
     match found {
-        [] => Err(format!("anchor {reference:?}: not in this capture; {}", available())),
+        [] => Err(format!(
+            "anchor {reference:?}: not in this capture; {}",
+            available()
+        )),
         [one] => Ok(rect(one)),
         many => {
             let ids: Vec<u64> = many.iter().map(|row| id(row)).take(10).collect();
-            Err(format!("anchor {reference:?}: {} matches (ids {ids:?}); anchor by id instead", many.len()))
+            Err(format!(
+                "anchor {reference:?}: {} matches (ids {ids:?}); anchor by id instead",
+                many.len()
+            ))
         }
     }
 }
@@ -226,7 +279,10 @@ fn parse_field(text: &str) -> Option<(&str, f64)> {
     let offset = if offset.is_empty() {
         0.0
     } else {
-        offset.parse::<f64>().ok().filter(|v| v.is_finite() && v.abs() <= MAX_NUMBER)?
+        offset
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && v.abs() <= MAX_NUMBER)?
     };
     Some((field, offset))
 }
@@ -236,7 +292,12 @@ fn parse_field(text: &str) -> Option<(&str, f64)> {
 /// offsets (`x-4.5`) both work.
 fn resolve_anchor(inner: &str, anchors: &Anchors) -> Result<f64, String> {
     let inner = inner.trim();
-    for (index, _) in inner.match_indices('.').collect::<Vec<_>>().into_iter().rev() {
+    for (index, _) in inner
+        .match_indices('.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
         if let Some((field, offset)) = parse_field(&inner[index + 1..]) {
             let rect = anchors.rect(&inner[..index])?;
             return Ok(field_value(field, rect).unwrap_or_default() + offset);
@@ -250,7 +311,11 @@ fn resolve_anchor(inner: &str, anchors: &Anchors) -> Result<f64, String> {
 /// A number as it goes into the SVG: two decimals at most, never `-0`.
 fn format_number(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;
-    if rounded == 0.0 { "0".to_owned() } else { format!("{rounded}") }
+    if rounded == 0.0 {
+        "0".to_owned()
+    } else {
+        format!("{rounded}")
+    }
 }
 
 /// Replaces every `{{…}}` anchor in `svg` with its number. Returns the expanded text and the
@@ -263,7 +328,9 @@ pub(crate) fn expand_anchors(svg: &str, anchors: &Anchors) -> Result<(String, us
     while let Some(start) = rest.find("{{") {
         out.push_str(&rest[..start]);
         let after = &rest[start + 2..];
-        let end = after.find("}}").ok_or("an anchor `{{` is never closed with `}}`")?;
+        let end = after
+            .find("}}")
+            .ok_or("an anchor `{{` is never closed with `}}`")?;
         let inner = &after[..end];
         if inner.len() > 300 {
             return Err("an anchor is longer than 300 characters (an unclosed `{{`?)".to_owned());
@@ -274,13 +341,17 @@ pub(crate) fn expand_anchors(svg: &str, anchors: &Anchors) -> Result<(String, us
         }
         out.push_str(&format_number(resolve_anchor(inner, anchors)?));
         if out.len() > MAX_EXPANDED_BYTES {
-            return Err(format!("the overlay is over {MAX_EXPANDED_BYTES} bytes with its anchors expanded"));
+            return Err(format!(
+                "the overlay is over {MAX_EXPANDED_BYTES} bytes with its anchors expanded"
+            ));
         }
         rest = &after[end + 2..];
     }
     out.push_str(rest);
     if out.len() > MAX_EXPANDED_BYTES {
-        return Err(format!("the overlay is over {MAX_EXPANDED_BYTES} bytes with its anchors expanded"));
+        return Err(format!(
+            "the overlay is over {MAX_EXPANDED_BYTES} bytes with its anchors expanded"
+        ));
     }
     Ok((out, count))
 }
@@ -291,7 +362,8 @@ pub(crate) fn expand_anchors(svg: &str, anchors: &Anchors) -> Result<(String, us
 
 /// The elements an overlay may contain (`title`/`desc` are accepted and dropped).
 pub(crate) const ELEMENTS: &[&str] = &[
-    "g", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "tspan", "title", "desc",
+    "g", "rect", "circle", "ellipse", "line", "polyline", "polygon", "path", "text", "tspan",
+    "title", "desc",
 ];
 
 #[derive(Clone, Copy)]
@@ -313,8 +385,20 @@ enum Kind {
 }
 
 const BASELINES: &[&str] = &[
-    "auto", "baseline", "middle", "central", "hanging", "alphabetic", "ideographic", "mathematical",
-    "text-before-edge", "text-after-edge", "text-top", "text-bottom", "before-edge", "after-edge",
+    "auto",
+    "baseline",
+    "middle",
+    "central",
+    "hanging",
+    "alphabetic",
+    "ideographic",
+    "mathematical",
+    "text-before-edge",
+    "text-after-edge",
+    "text-top",
+    "text-bottom",
+    "before-edge",
+    "after-edge",
 ];
 
 /// The attributes (and `style` properties) an overlay may set, by value kind.
@@ -352,15 +436,28 @@ fn attribute_kind(name: &str) -> Option<Kind> {
 /// A number token with an optional `px`/`%` unit; `None` if malformed, non-finite or out of
 /// `[min, max]`.
 fn number(token: &str, min: f64, max: f64) -> Option<f64> {
-    let digits = token.strip_suffix("px").or_else(|| token.strip_suffix('%')).unwrap_or(token);
-    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b)) {
+    let digits = token
+        .strip_suffix("px")
+        .or_else(|| token.strip_suffix('%'))
+        .unwrap_or(token);
+    if digits.is_empty()
+        || !digits
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b"+-.eE".contains(&b))
+    {
         return None;
     }
-    digits.parse::<f64>().ok().filter(|v| v.is_finite() && (min..=max).contains(v))
+    digits
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && (min..=max).contains(v))
 }
 
 fn number_list(value: &str) -> Vec<&str> {
-    value.split(|c: char| c == ',' || c.is_ascii_whitespace()).filter(|token| !token.is_empty()).collect()
+    value
+        .split(|c: char| c == ',' || c.is_ascii_whitespace())
+        .filter(|token| !token.is_empty())
+        .collect()
 }
 
 /// Path data: only path commands, numbers and separators; every number within ±`MAX_NUMBER`,
@@ -378,7 +475,9 @@ fn check_path(value: &str) -> Result<(), String> {
         }
         // Arc flags may run together with the next number (`a5 5 0 0110 10`): a token is
         // checked for magnitude only, the way it reads.
-        let parsed = token.parse::<f64>().map_err(|_| format!("bad number {token:?}"))?;
+        let parsed = token
+            .parse::<f64>()
+            .map_err(|_| format!("bad number {token:?}"))?;
         if !parsed.is_finite() || parsed.abs() > MAX_NUMBER {
             return Err(format!("number {token} out of range (±{MAX_NUMBER})"));
         }
@@ -395,7 +494,9 @@ fn check_path(value: &str) -> Result<(), String> {
                 flush(&mut token)?;
                 token.push(c);
             }
-            c if "MmLlHhVvCcSsQqTtAaZz".contains(c) || c == ',' || c.is_ascii_whitespace() => flush(&mut token)?,
+            c if "MmLlHhVvCcSsQqTtAaZz".contains(c) || c == ',' || c.is_ascii_whitespace() => {
+                flush(&mut token)?
+            }
             other => return Err(format!("unexpected {other:?}")),
         }
         previous = c;
@@ -418,9 +519,17 @@ fn check_transform(value: &str) -> Result<(), String> {
         let counts: &[usize] = match name {
             "translate" => &[1, 2],
             "rotate" => &[1, 3],
-            other => return Err(format!("{other:?}: only translate and rotate (no scale, skew or matrix)")),
+            other => {
+                return Err(format!(
+                    "{other:?}: only translate and rotate (no scale, skew or matrix)"
+                ));
+            }
         };
-        if !counts.contains(&args.len()) || args.iter().any(|arg| number(arg, -MAX_NUMBER, MAX_NUMBER).is_none()) {
+        if !counts.contains(&args.len())
+            || args
+                .iter()
+                .any(|arg| number(arg, -MAX_NUMBER, MAX_NUMBER).is_none())
+        {
             return Err(format!("{name}: bad arguments"));
         }
         rest = rest[close + 1..].trim();
@@ -437,7 +546,9 @@ fn check_paint(value: &str) -> bool {
     if let Some((function, args)) = value.split_once('(') {
         return ["rgb", "rgba", "hsl", "hsla"].contains(&function.trim())
             && args.ends_with(')')
-            && args[..args.len() - 1].chars().all(|c| c.is_ascii_digit() || " ,.%/+-deg".contains(c));
+            && args[..args.len() - 1]
+                .chars()
+                .all(|c| c.is_ascii_digit() || " ,.%/+-deg".contains(c));
     }
     !value.is_empty() && value.len() <= 30 && value.bytes().all(|b| b.is_ascii_alphabetic())
 }
@@ -452,10 +563,15 @@ fn check_value(name: &str, kind: Kind, value: &str) -> Result<(), String> {
             if list.is_empty() || list.len() > MAX_LIST_NUMBERS {
                 return bad("expected 1 to 8000 numbers");
             }
-            if list.iter().all(|token| number(token, -MAX_NUMBER, MAX_NUMBER).is_some()) {
+            if list
+                .iter()
+                .all(|token| number(token, -MAX_NUMBER, MAX_NUMBER).is_some())
+            {
                 Ok(())
             } else {
-                bad(&format!("expected numbers within ±{MAX_NUMBER} (px or % unit allowed)"))
+                bad(&format!(
+                    "expected numbers within ±{MAX_NUMBER} (px or % unit allowed)"
+                ))
             }
         }
         Kind::Number(min, max) => match number(value, min, max) {
@@ -468,7 +584,10 @@ fn check_value(name: &str, kind: Kind, value: &str) -> Result<(), String> {
             if list.len() > MAX_LIST_NUMBERS || !list.len().is_multiple_of(2) {
                 return bad("expected an even number of coordinates, at most 8000");
             }
-            if list.iter().all(|token| number(token, -MAX_NUMBER, MAX_NUMBER).is_some()) {
+            if list
+                .iter()
+                .all(|token| number(token, -MAX_NUMBER, MAX_NUMBER).is_some())
+            {
                 Ok(())
             } else {
                 bad("expected numbers")
@@ -491,7 +610,11 @@ fn check_value(name: &str, kind: Kind, value: &str) -> Result<(), String> {
         }
         Kind::PaintOrder => {
             let words: Vec<&str> = value.split_ascii_whitespace().collect();
-            if (1..=3).contains(&words.len()) && words.iter().all(|w| ["normal", "fill", "stroke", "markers"].contains(w)) {
+            if (1..=3).contains(&words.len())
+                && words
+                    .iter()
+                    .all(|w| ["normal", "fill", "stroke", "markers"].contains(w))
+            {
                 Ok(())
             } else {
                 bad("expected normal, or fill/stroke/markers in order")
@@ -500,7 +623,9 @@ fn check_value(name: &str, kind: Kind, value: &str) -> Result<(), String> {
         Kind::FontFamily => {
             if !value.is_empty()
                 && value.len() <= 200
-                && value.chars().all(|c| c.is_alphanumeric() || " ,'\"_-".contains(c))
+                && value
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || " ,'\"_-".contains(c))
             {
                 Ok(())
             } else {
@@ -509,7 +634,11 @@ fn check_value(name: &str, kind: Kind, value: &str) -> Result<(), String> {
         }
         Kind::FontWeight => {
             let keyword = ["normal", "bold", "bolder", "lighter"].contains(&value);
-            if keyword || number(value, 1.0, 1000.0).is_some() && !value.ends_with('%') && !value.ends_with("px") {
+            if keyword
+                || number(value, 1.0, 1000.0).is_some()
+                    && !value.ends_with('%')
+                    && !value.ends_with("px")
+            {
                 Ok(())
             } else {
                 bad("expected normal, bold, bolder, lighter or 1..1000")
@@ -520,7 +649,12 @@ fn check_value(name: &str, kind: Kind, value: &str) -> Result<(), String> {
                 return Ok(());
             }
             let list = number_list(value);
-            if !list.is_empty() && list.len() <= 64 && list.iter().all(|token| number(token, 0.0, MAX_NUMBER).is_some()) {
+            if !list.is_empty()
+                && list.len() <= 64
+                && list
+                    .iter()
+                    .all(|token| number(token, 0.0, MAX_NUMBER).is_some())
+            {
                 Ok(())
             } else {
                 bad("expected none or up to 64 non-negative numbers")
@@ -531,7 +665,9 @@ fn check_value(name: &str, kind: Kind, value: &str) -> Result<(), String> {
             if compact == "none" || compact == "url(#arrow)" {
                 Ok(())
             } else {
-                bad("the one marker is url(#arrow) (a built-in arrowhead in the stroke's colour), or none")
+                bad(
+                    "the one marker is url(#arrow) (a built-in arrowhead in the stroke's colour), or none",
+                )
             }
         }
     }
@@ -560,7 +696,9 @@ impl Sanitizer {
         let tag = node.tag_name();
         let name = tag.name();
         if tag.namespace() != Some(SVG_NS) {
-            return Err(format!("<{name}>: not an SVG element (missing or foreign namespace)"));
+            return Err(format!(
+                "<{name}>: not an SVG element (missing or foreign namespace)"
+            ));
         }
         if !ELEMENTS.contains(&name) {
             return Err(format!(
@@ -577,28 +715,40 @@ impl Sanitizer {
         for attribute in node.attributes() {
             let (attr_name, value) = (attribute.name(), attribute.value());
             match attribute.namespace() {
-                Some(XML_NS) if attr_name == "space" && ["preserve", "default"].contains(&value) => {
+                Some(XML_NS)
+                    if attr_name == "space" && ["preserve", "default"].contains(&value) =>
+                {
                     attributes.push(("xml:space".to_owned(), value.to_owned()));
                     continue;
                 }
-                Some(_) => return Err(format!("<{name}> attribute {attr_name:?}: namespaced attributes (xlink:href, …) are not allowed")),
+                Some(_) => {
+                    return Err(format!(
+                        "<{name}> attribute {attr_name:?}: namespaced attributes (xlink:href, …) are not allowed"
+                    ));
+                }
                 None => {}
             }
             match attr_name {
                 "id" => continue,
-                "class" => return Err(format!("<{name}> class: an overlay has no stylesheet; use attributes or style=\"…\"")),
+                "class" => {
+                    return Err(format!(
+                        "<{name}> class: an overlay has no stylesheet; use attributes or style=\"…\""
+                    ));
+                }
                 "style" => {
                     for declaration in value.split(';') {
                         let declaration = declaration.trim();
                         if declaration.is_empty() {
                             continue;
                         }
-                        let (property, property_value) = declaration
-                            .split_once(':')
-                            .ok_or_else(|| format!("<{name}> style: {declaration:?} is not property: value"))?;
+                        let (property, property_value) =
+                            declaration.split_once(':').ok_or_else(|| {
+                                format!("<{name}> style: {declaration:?} is not property: value")
+                            })?;
                         let property = property.trim().to_ascii_lowercase();
-                        let kind = attribute_kind(&property)
-                            .ok_or_else(|| format!("<{name}> style property {property:?} is not allowed"))?;
+                        let kind = attribute_kind(&property).ok_or_else(|| {
+                            format!("<{name}> style property {property:?} is not allowed")
+                        })?;
                         check_value(&property, kind, property_value)?;
                         attributes.push((property, property_value.trim().to_owned()));
                     }
@@ -612,7 +762,9 @@ impl Sanitizer {
                 }
             }
         }
-        if attributes.iter().any(|(attr, value)| attr == "opacity" && number(value, 0.0, 1.0).is_some_and(|v| v < 1.0)) {
+        if attributes.iter().any(|(attr, value)| {
+            attr == "opacity" && number(value, 0.0, 1.0).is_some_and(|v| v < 1.0)
+        }) {
             self.layers += 1;
             if self.layers > MAX_LAYERS {
                 return Err(format!(
@@ -645,7 +797,10 @@ impl Sanitizer {
                     }
                     escape_into(&mut self.out, text);
                 } else if !text.trim().is_empty() {
-                    return Err(format!("<{name}> contains text {:?}; text goes in <text>", text.trim()));
+                    return Err(format!(
+                        "<{name}> contains text {:?}; text goes in <text>",
+                        text.trim()
+                    ));
                 }
             }
         }
@@ -672,12 +827,19 @@ pub(crate) fn sanitize_svg(svg: &str) -> Result<String, String> {
     } else {
         format!("<svg xmlns=\"{SVG_NS}\">{text}</svg>")
     };
-    let options = usvg::roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: 50_000, ..Default::default() };
+    let options = usvg::roxmltree::ParsingOptions {
+        allow_dtd: false,
+        nodes_limit: 50_000,
+        ..Default::default()
+    };
     let document = usvg::roxmltree::Document::parse_with_options(&document_text, options)
         .map_err(|err| format!("not well-formed XML: {err}"))?;
     let root = document.root_element();
     if root.tag_name().name() != "svg" || root.tag_name().namespace() != Some(SVG_NS) {
-        return Err("the root must be <svg xmlns=\"http://www.w3.org/2000/svg\"> (or send bare elements)".to_owned());
+        return Err(
+            "the root must be <svg xmlns=\"http://www.w3.org/2000/svg\"> (or send bare elements)"
+                .to_owned(),
+        );
     }
     if let Some(attribute) = root.attributes().next() {
         return Err(format!(
@@ -689,7 +851,11 @@ pub(crate) fn sanitize_svg(svg: &str) -> Result<String, String> {
     if elements > MAX_ELEMENTS {
         return Err(format!("{elements} elements; at most {MAX_ELEMENTS}"));
     }
-    let mut sanitizer = Sanitizer { out: String::with_capacity(document_text.len()), text_chars: 0, layers: 0 };
+    let mut sanitizer = Sanitizer {
+        out: String::with_capacity(document_text.len()),
+        text_chars: 0,
+        layers: 0,
+    };
     for child in root.children() {
         if child.is_element() {
             sanitizer.element(child, 1)?;
@@ -765,7 +931,9 @@ fn dash_segments(group: &usvg::Group) -> f64 {
 }
 
 fn path_length(path: &tiny_skia::Path) -> f64 {
-    let distance = |a: tiny_skia::Point, b: tiny_skia::Point| (((a.x - b.x) as f64).powi(2) + ((a.y - b.y) as f64).powi(2)).sqrt();
+    let distance = |a: tiny_skia::Point, b: tiny_skia::Point| {
+        (((a.x - b.x) as f64).powi(2) + ((a.y - b.y) as f64).powi(2)).sqrt()
+    };
     let mut length = 0.0;
     let mut current = tiny_skia::Point::zero();
     let mut start = current;
@@ -821,7 +989,8 @@ pub(crate) fn overflow_warnings(tree: &usvg::Tree, [width, height]: [u32; 2]) ->
                         .map(|(edge, by)| format!("the {edge} edge by {by:.0} px"))
                         .collect();
                     if !edges.is_empty() && out.len() < MAX_WARNINGS {
-                        let content: String = text.chunks().iter().map(|chunk| chunk.text()).collect();
+                        let content: String =
+                            text.chunks().iter().map(|chunk| chunk.text()).collect();
                         let mut shown: String = content.chars().take(40).collect();
                         if content.chars().count() > 40 {
                             shown.push('…');
@@ -865,12 +1034,19 @@ pub(crate) fn parse_overlay(document: &str) -> Result<usvg::Tree, String> {
 /// Draws `tree` over the PNG `capture` and encodes the result: `(png, [w, h])`. The capture's
 /// pixels are premultiplied into a pixmap, the overlay is drawn source-over, and the result
 /// goes back out as opaque RGB (captures are opaque).
-pub(crate) fn render_onto(capture: &[u8], tree: &usvg::Tree) -> Result<(Vec<u8>, [u32; 2]), String> {
+pub(crate) fn render_onto(
+    capture: &[u8],
+    tree: &usvg::Tree,
+) -> Result<(Vec<u8>, [u32; 2]), String> {
     let [width, height] = crate::brp::png_dimensions(capture).ok_or("the capture is not a PNG")?;
     if width > MAX_CAPTURE_SIDE || height > MAX_CAPTURE_SIDE {
-        return Err(format!("the capture is {width}×{height}; at most {MAX_CAPTURE_SIDE} a side"));
+        return Err(format!(
+            "the capture is {width}×{height}; at most {MAX_CAPTURE_SIDE} a side"
+        ));
     }
-    let image = image::load_from_memory(capture).map_err(|err| format!("the capture: {err}"))?.to_rgba8();
+    let image = image::load_from_memory(capture)
+        .map_err(|err| format!("the capture: {err}"))?
+        .to_rgba8();
     let (width, height) = image.dimensions();
     let mut data = image.into_raw();
     for pixel in data.as_chunks_mut::<4>().0 {
@@ -898,7 +1074,10 @@ pub(crate) fn render_onto(capture: &[u8], tree: &usvg::Tree) -> Result<(Vec<u8>,
 /// The whole pipeline after the anchors: sanitize, wrap, parse, render. What the
 /// `game/annotate` task runs; the fuzz target's oracle.
 #[cfg(feature = "fuzzing")]
-pub(crate) fn annotate(capture: &[u8], expanded_svg: &str) -> Result<(Vec<u8>, [u32; 2], String), String> {
+pub(crate) fn annotate(
+    capture: &[u8],
+    expanded_svg: &str,
+) -> Result<(Vec<u8>, [u32; 2], String), String> {
     let size = crate::brp::png_dimensions(capture).ok_or("the capture is not a PNG")?;
     let body = sanitize_svg(expanded_svg)?;
     let document = overlay_document(&body, size);

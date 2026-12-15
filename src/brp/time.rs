@@ -120,7 +120,9 @@ pub(crate) struct TimeParams {
 pub(crate) fn time_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     let params: TimeParams = parse_params(params.0)?;
     if !world.contains_resource::<Time<Virtual>>() {
-        return Err(BrpError::internal("this host has no TimePlugin: there is no game clock"));
+        return Err(BrpError::internal(
+            "this host has no TimePlugin: there is no game clock",
+        ));
     }
     match params.action.as_deref().unwrap_or("status") {
         "status" => {}
@@ -133,16 +135,22 @@ pub(crate) fn time_method(params: In<Option<serde_json::Value>>, world: &mut Wor
             world.resource_mut::<Time<Virtual>>().unpause();
         }
         "speed" => {
-            let speed = params.speed.ok_or_else(|| invalid_params("speed: missing (0..=100)"))?;
+            let speed = params
+                .speed
+                .ok_or_else(|| invalid_params("speed: missing (0..=100)"))?;
             // `set_relative_speed_f64` panics on a negative or non-finite speed.
             if !(speed.is_finite() && (0.0..=100.0).contains(&speed)) {
                 return Err(invalid_params(format!("speed: {speed} is not in 0..=100")));
             }
-            world.resource_mut::<Time<Virtual>>().set_relative_speed_f64(speed);
+            world
+                .resource_mut::<Time<Virtual>>()
+                .set_relative_speed_f64(speed);
         }
         "step" => start_step(world, params)?,
         "report" => {
-            let report = world.get_resource::<FrameStep>().and_then(|step| step.report.clone());
+            let report = world
+                .get_resource::<FrameStep>()
+                .and_then(|step| step.report.clone());
             return Ok(json!({"report": report, "status": time_status(world)}));
         }
         other => {
@@ -156,16 +164,25 @@ pub(crate) fn time_method(params: In<Option<serde_json::Value>>, world: &mut Wor
 
 fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
     use bevy::input::keyboard::KeyboardInput;
-    if world.get_resource::<FrameStep>().is_some_and(|step| step.remaining > 0) {
-        return Err(invalid_params("a step is already running; poll status until stepping is 0"));
+    if world
+        .get_resource::<FrameStep>()
+        .is_some_and(|step| step.remaining > 0)
+    {
+        return Err(invalid_params(
+            "a step is already running; poll status until stepping is 0",
+        ));
     }
     let frames = params.frames.unwrap_or(1);
     if !(1..=MAX_STEP_FRAMES).contains(&frames) {
-        return Err(invalid_params(format!("frames: {frames} is not in 1..={MAX_STEP_FRAMES}")));
+        return Err(invalid_params(format!(
+            "frames: {frames} is not in 1..={MAX_STEP_FRAMES}"
+        )));
     }
     let frame_ms = params.frame_ms.unwrap_or(1000.0 / 60.0);
     if !(frame_ms.is_finite() && (1.0..=1000.0).contains(&frame_ms)) {
-        return Err(invalid_params(format!("frame_ms: {frame_ms} is not in 1..=1000")));
+        return Err(invalid_params(format!(
+            "frame_ms: {frame_ms} is not in 1..=1000"
+        )));
     }
     let keys: Vec<(KeyCode, String)> = params
         .hold_keys
@@ -183,7 +200,9 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
     let mut script = parse_script(params.inputs.unwrap_or_default(), frames)?;
     let record = params.record.unwrap_or_default();
     if record.len() > MAX_RECORDED {
-        return Err(invalid_params(format!("record: at most {MAX_RECORDED} values")));
+        return Err(invalid_params(format!(
+            "record: at most {MAX_RECORDED} values"
+        )));
     }
     let record = record
         .iter()
@@ -201,11 +220,18 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
             // Checks the op and the operand types now, on the current value.
             let current = value.read(world).map_err(invalid_params)?;
             crate::compare::compare_op(&op, &current, &until.value).map_err(invalid_params)?;
-            Ok::<_, BrpError>(StepCondition { value, op, expected: until.value })
+            Ok::<_, BrpError>(StepCondition {
+                value,
+                op,
+                expected: until.value,
+            })
         })
         .transpose()?;
     let window = input_window(world);
-    let shift = shift_held(world) || keys.iter().any(|(key, _)| matches!(key, KeyCode::ShiftLeft | KeyCode::ShiftRight));
+    let shift = shift_held(world)
+        || keys
+            .iter()
+            .any(|(key, _)| matches!(key, KeyCode::ShiftLeft | KeyCode::ShiftRight));
     for (key, name) in &keys {
         world.write_message(keyboard_message(*key, name, true, shift, window));
     }
@@ -218,9 +244,9 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
     }
     // `TimeUpdateStrategy` isn't `Clone`: take it out, put it back in `end_step`.
     let previous = world.remove_resource::<TimeUpdateStrategy>();
-    world.insert_resource(TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(
-        frame_ms / 1000.0,
-    )));
+    world.insert_resource(TimeUpdateStrategy::ManualDuration(
+        std::time::Duration::from_secs_f64(frame_ms / 1000.0),
+    ));
     world.resource_mut::<Time<Virtual>>().unpause();
     world.insert_resource(FrameStep {
         remaining: frames,
@@ -239,9 +265,14 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
 /// Parses and validates a step's input script: `{"frame": n, "<device>": {params}}` entries,
 /// `n < frames`, one device each, every call checked like the method would. Sorted by frame
 /// (stable: entries for one frame keep their order).
-fn parse_script(entries: Vec<serde_json::Value>, frames: u32) -> Result<std::collections::VecDeque<ScriptedCall>, BrpError> {
+fn parse_script(
+    entries: Vec<serde_json::Value>,
+    frames: u32,
+) -> Result<std::collections::VecDeque<ScriptedCall>, BrpError> {
     if entries.len() > MAX_SCRIPT_ENTRIES {
-        return Err(invalid_params(format!("inputs: at most {MAX_SCRIPT_ENTRIES} entries")));
+        return Err(invalid_params(format!(
+            "inputs: at most {MAX_SCRIPT_ENTRIES} entries"
+        )));
     }
     let mut script = Vec::with_capacity(entries.len());
     for (index, entry) in entries.into_iter().enumerate() {
@@ -253,7 +284,9 @@ fn parse_script(entries: Vec<serde_json::Value>, frames: u32) -> Result<std::col
             .and_then(|frame| frame.as_u64())
             .ok_or_else(|| invalid_params(format!("inputs[{index}]: missing frame (0-based)")))?;
         if frame >= u64::from(frames) {
-            return Err(invalid_params(format!("inputs[{index}]: frame {frame} is past the step's {frames} frames")));
+            return Err(invalid_params(format!(
+                "inputs[{index}]: frame {frame} is past the step's {frames} frames"
+            )));
         }
         let mut devices = ["keyboard", "mouse", "gamepad"]
             .into_iter()
@@ -264,11 +297,17 @@ fn parse_script(entries: Vec<serde_json::Value>, frames: u32) -> Result<std::col
             )));
         };
         if let Some(extra) = entry.keys().next() {
-            return Err(invalid_params(format!("inputs[{index}]: unknown field {extra:?}")));
+            return Err(invalid_params(format!(
+                "inputs[{index}]: unknown field {extra:?}"
+            )));
         }
         validate_device_call(device, &params)
             .map_err(|err| invalid_params(format!("inputs[{index}].{device}: {}", err.message)))?;
-        script.push(ScriptedCall { frame: frame as u32, device, params });
+        script.push(ScriptedCall {
+            frame: frame as u32,
+            device,
+            params,
+        });
     }
     script.sort_by_key(|call| call.frame);
     Ok(script.into())
@@ -336,13 +375,15 @@ pub(crate) fn advance_frame_step(world: &mut World) {
     }
     let frame = step.total - step.remaining;
     // Read before mutating: the reads borrow the world immutably.
-    let readings: Vec<Result<serde_json::Value, String>> =
-        step.record.iter().map(|(value, _)| value.read(world)).collect();
+    let readings: Vec<Result<serde_json::Value, String>> = step
+        .record
+        .iter()
+        .map(|(value, _)| value.read(world))
+        .collect();
     let until_met = step.until.as_ref().map(|condition| {
-        condition
-            .value
-            .read(world)
-            .and_then(|current| crate::compare::compare_op(&condition.op, &current, &condition.expected))
+        condition.value.read(world).and_then(|current| {
+            crate::compare::compare_op(&condition.op, &current, &condition.expected)
+        })
     });
     let mut step = world.resource_mut::<FrameStep>();
     let step = &mut *step;
@@ -351,7 +392,8 @@ pub(crate) fn advance_frame_step(world: &mut World) {
             Ok(reading) => values.push(reading),
             Err(err) => {
                 values.push(serde_json::Value::Null);
-                step.errors.push(format!("frame {frame}: {}: {err}", value.label));
+                step.errors
+                    .push(format!("frame {frame}: {}: {err}", value.label));
             }
         }
     }

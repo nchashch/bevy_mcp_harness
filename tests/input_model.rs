@@ -175,8 +175,16 @@ fn check_buttons<T: Copy + Eq + std::hash::Hash + Send + Sync + std::fmt::Debug 
     let just_pressed: HashSet<T> = input.get_just_pressed().copied().collect();
     let just_released: HashSet<T> = input.get_just_released().copied().collect();
     assert_eq!(pressed, set(&mut held.iter()), "{what}: held");
-    assert_eq!(just_pressed, set(&mut held.difference(prev)), "{what}: just_pressed");
-    assert_eq!(just_released, set(&mut prev.difference(held)), "{what}: just_released");
+    assert_eq!(
+        just_pressed,
+        set(&mut held.difference(prev)),
+        "{what}: just_pressed"
+    );
+    assert_eq!(
+        just_released,
+        set(&mut prev.difference(held)),
+        "{what}: just_released"
+    );
 }
 
 impl StateMachineTest for InputMocks {
@@ -190,9 +198,11 @@ impl StateMachineTest for InputMocks {
     fn apply((): (), model: &Model, op: Op) {
         with_harness(|harness| {
             let response = match op {
-                Op::Key(key, pressed) => {
-                    call(harness, "game/keyboard", json!({"key": key, "pressed": pressed}))
-                }
+                Op::Key(key, pressed) => call(
+                    harness,
+                    "game/keyboard",
+                    json!({"key": key, "pressed": pressed}),
+                ),
                 Op::KeyReset => call(harness, "game/keyboard", json!({"reset": true})),
                 Op::Mouse(button, pressed) => call(
                     harness,
@@ -240,14 +250,28 @@ impl StateMachineTest for InputMocks {
             );
             let mut pads = world.query::<&Gamepad>();
             if let Some(pad) = pads.iter(world).next() {
-                check_buttons("gamepad", pad.digital(), &model.pad, &model.prev_pad, pad_button);
+                check_buttons(
+                    "gamepad",
+                    pad.digital(),
+                    &model.pad,
+                    &model.prev_pad,
+                    pad_button,
+                );
                 for name in PAD_BUTTONS {
                     let expected = if model.pad.contains(name) { 1.0 } else { 0.0 };
-                    assert_eq!(pad.get(pad_button(name)), Some(expected), "gamepad {name} analog");
+                    assert_eq!(
+                        pad.get(pad_button(name)),
+                        Some(expected),
+                        "gamepad {name} analog"
+                    );
                 }
                 for name in PAD_AXES {
                     let expected = f32::from(model.axes.get(name).copied().unwrap_or(0));
-                    assert_eq!(pad.get(pad_axis(name)), Some(expected), "gamepad axis {name}");
+                    assert_eq!(
+                        pad.get(pad_axis(name)),
+                        Some(expected),
+                        "gamepad axis {name}"
+                    );
                 }
             } else {
                 assert!(

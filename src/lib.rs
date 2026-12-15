@@ -124,11 +124,11 @@
 mod annotate;
 pub mod brp;
 mod compare;
-mod logs;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzz;
 pub mod headless;
+mod logs;
 pub mod mcp;
 
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
@@ -180,7 +180,8 @@ pub type ClickableFn = Arc<dyn Fn(&World, Entity) -> bool + Send + Sync>;
 ///
 /// Declared preconditions are **advisory**: `plan_check` reports them, but calling the method
 /// still runs its own checks (the handler's own errors remain the source of truth).
-pub type PreconditionFn = Arc<dyn Fn(&World, Option<&serde_json::Value>) -> Result<(), String> + Send + Sync>;
+pub type PreconditionFn =
+    Arc<dyn Fn(&World, Option<&serde_json::Value>) -> Result<(), String> + Send + Sync>;
 
 /// Harness configuration, inserted as a resource at plugin build. `Default` is the plain
 /// windowed setup (tool surfaces on the default ports, screenshots into
@@ -392,9 +393,15 @@ where
 {
     let name = name.into();
     let id = app.register_system(system);
-    match app.world_mut().get_resource_mut::<bevy::remote::RemoteMethods>() {
+    match app
+        .world_mut()
+        .get_resource_mut::<bevy::remote::RemoteMethods>()
+    {
         Some(mut methods) => {
-            methods.insert(name.clone(), bevy::remote::RemoteMethodSystemId::Instant(id));
+            methods.insert(
+                name.clone(),
+                bevy::remote::RemoteMethodSystemId::Instant(id),
+            );
         }
         None => error!(
             "register_game_method({name}): no RemoteMethods resource — add BevyMcpHarnessPlugin (or RemotePlugin) first"
@@ -416,7 +423,6 @@ where
 pub struct BevyMcpHarnessPlugin {
     pub config: McpHarnessConfig,
 }
-
 
 impl Plugin for BevyMcpHarnessPlugin {
     /// Wiring that needs the render sub-app, which other plugins' `build` may add after this
@@ -476,7 +482,10 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
                 // exists).
                 .add_systems(
                     Update,
-                    (brp::spawn_agent_cursor_if_headless, brp::update_agent_cursor),
+                    (
+                        brp::spawn_agent_cursor_if_headless,
+                        brp::update_agent_cursor,
+                    ),
                 );
         }
         OffscreenMode::Owned(size) => {
@@ -494,12 +503,9 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
                 // `HeadlessUiCameraBootstrap` marks it so `maintain_default_ui_camera` can hand
                 // the `IsDefaultUiCamera` marker back and forth between it and later cameras
                 // instead of letting both hold it at once.
-                .add_systems(
-                    Startup,
-                    |mut commands: Commands| {
-                        commands.spawn((Camera2d, IsDefaultUiCamera, HeadlessUiCameraBootstrap));
-                    },
-                )
+                .add_systems(Startup, |mut commands: Commands| {
+                    commands.spawn((Camera2d, IsDefaultUiCamera, HeadlessUiCameraBootstrap));
+                })
                 .add_systems(Startup, headless::ensure_primary_window(size))
                 .add_systems(
                     Update,
@@ -513,7 +519,10 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
                 // The agent cursor overlay (spawns only while an offscreen target exists).
                 .add_systems(
                     Update,
-                    (brp::spawn_agent_cursor_if_headless, brp::update_agent_cursor),
+                    (
+                        brp::spawn_agent_cursor_if_headless,
+                        brp::update_agent_cursor,
+                    ),
                 );
         }
         OffscreenMode::Windowed => {}
@@ -625,17 +634,17 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     let prefix = config.method_prefix.clone();
     methods.insert(format!("{prefix}/state"), instant(state_method));
     methods.insert(format!("{prefix}/screenshot"), instant(screenshot_start));
-    methods.insert(
-        format!("{prefix}/screenshot/get"),
-        instant(screenshot_get),
-    );
+    methods.insert(format!("{prefix}/screenshot/get"), instant(screenshot_get));
     methods.insert(format!("{prefix}/gamepad"), instant(gamepad_method_id));
     methods.insert(format!("{prefix}/keyboard"), instant(keyboard_method_id));
     methods.insert(format!("{prefix}/mouse"), instant(mouse_method_id));
     methods.insert(format!("{prefix}/ui"), instant(ui_method));
     methods.insert(format!("{prefix}/client_info"), instant(client_info_method));
     methods.insert(format!("{prefix}/cameras"), instant(cameras_method));
-    methods.insert(format!("{prefix}/entities_on_screen"), instant(entities_on_screen_method));
+    methods.insert(
+        format!("{prefix}/entities_on_screen"),
+        instant(entities_on_screen_method),
+    );
     methods.insert(format!("{prefix}/plan_check"), instant(plan_check_method));
     methods.insert(format!("{prefix}/type"), instant(type_method));
     methods.insert(format!("{prefix}/find"), instant(find_method));
@@ -644,12 +653,16 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     methods.insert(format!("{prefix}/time"), instant(time_method));
     methods.insert(format!("{prefix}/logs"), instant(logs_method));
     methods.insert(format!("{prefix}/annotate"), instant(annotate_method));
-    methods.insert(format!("{prefix}/annotate/get"), instant(annotate_get_method));
+    methods.insert(
+        format!("{prefix}/annotate/get"),
+        instant(annotate_get_method),
+    );
     // The one built-in with a meaningful declared precondition — a screenshot host that
     // can't render (or has no capture target) fails before the agent burns a poll cycle.
     app.world_mut()
         .resource_mut::<brp::GamePreconditions>()
-        .0.insert(
+        .0
+        .insert(
             format!("{prefix}/screenshot"),
             Arc::new(brp::screenshot_precondition),
         );

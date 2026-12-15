@@ -118,7 +118,10 @@ impl UiFilter {
 ///   node_count, …}` when that is smaller than the full list (see [`ui_diff`]): an agent that
 ///   toggled one checkbox reads one row, not the menu.
 /// - Otherwise, or with `refresh` → the full dump.
-pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn ui_dump_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     if !world.contains_resource::<UiStack>() {
         return Err(BrpError::internal(
             "no UI on this host (bevy_ui's UiPlugin is not added): game/ui has nothing to dump",
@@ -132,7 +135,10 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
 
     let mut dump = ui_dump_snapshot(world, &filter);
 
-    let node_count = dump["nodes"].as_array().map(|nodes| nodes.len()).unwrap_or(0);
+    let node_count = dump["nodes"]
+        .as_array()
+        .map(|nodes| nodes.len())
+        .unwrap_or(0);
     let hash = hash_value(&dump["nodes"]);
     let slot = format!(
         "{client}\u{0}{}\u{0}{}",
@@ -141,7 +147,11 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
     );
     let rows: Vec<serde_json::Value> = dump["nodes"].as_array().cloned().unwrap_or_default();
     let mut answer = None;
-    if !refresh && let Some(seen) = world.get_resource::<LastUiDump>().and_then(|last| last.0.get(&slot)) {
+    if !refresh
+        && let Some(seen) = world
+            .get_resource::<LastUiDump>()
+            .and_then(|last| last.0.get(&slot))
+    {
         if seen.hash == Some(hash) {
             answer = Some(json!({"unchanged": true}));
         } else if seen.hash.is_some()
@@ -153,7 +163,10 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
         }
     }
     if !peek && let Some(mut last) = world.get_resource_mut::<LastUiDump>() {
-        *last.0.slot(&slot) = SeenUi { hash: Some(hash), rows };
+        *last.0.slot(&slot) = SeenUi {
+            hash: Some(hash),
+            rows,
+        };
     }
     if let Some(serde_json::Value::Object(mut payload)) = answer {
         // The agent already holds (most of) this dump; add the cheap, changing fields.
@@ -176,7 +189,10 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
 /// that both lists hold appearing in another order. Applying it reproduces the new list
 /// exactly: drop `removed`, replace `changed` by entity, then insert each `added` row (in
 /// order) after its `after`.
-pub(crate) fn ui_diff(previous: &[serde_json::Value], next: &[serde_json::Value]) -> Option<serde_json::Value> {
+pub(crate) fn ui_diff(
+    previous: &[serde_json::Value],
+    next: &[serde_json::Value],
+) -> Option<serde_json::Value> {
     fn keyed(rows: &[serde_json::Value]) -> Option<HashMap<u64, &serde_json::Value>> {
         let mut map = HashMap::with_capacity(rows.len());
         for row in rows {
@@ -188,8 +204,14 @@ pub(crate) fn ui_diff(previous: &[serde_json::Value], next: &[serde_json::Value]
     }
     let before = keyed(previous)?;
     let after = keyed(next)?;
-    let common_before = previous.iter().filter_map(|row| row["entity"].as_u64()).filter(|id| after.contains_key(id));
-    let common_after = next.iter().filter_map(|row| row["entity"].as_u64()).filter(|id| before.contains_key(id));
+    let common_before = previous
+        .iter()
+        .filter_map(|row| row["entity"].as_u64())
+        .filter(|id| after.contains_key(id));
+    let common_after = next
+        .iter()
+        .filter_map(|row| row["entity"].as_u64())
+        .filter(|id| before.contains_key(id));
     if !common_before.eq(common_after) {
         return None;
     }
@@ -238,8 +260,10 @@ pub(crate) fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_js
     lift_states_to_clickable(&mut rows, &mut ancestors);
     fold_into_clickable_ancestors(&mut rows, &mut ancestors);
 
-    let nodes: Vec<serde_json::Value> =
-        rows.iter().map(|row| row.to_json(&scope.hovered_entities)).collect();
+    let nodes: Vec<serde_json::Value> = rows
+        .iter()
+        .map(|row| row.to_json(&scope.hovered_entities))
+        .collect();
     json!({
         "target_size": scope.target_size.map(|size| json!([size.x, size.y])),
         "pointer": scope.pointer.map(|location| {
@@ -273,12 +297,18 @@ struct DumpScope {
 
 impl DumpScope {
     fn read(world: &mut World) -> Self {
-        let offscreen = world.get_resource::<CaptureTarget>().map(|target| target.0.clone());
+        let offscreen = world
+            .get_resource::<CaptureTarget>()
+            .map(|target| target.0.clone());
         let target_cameras = match &offscreen {
             Some(handle) => world
                 .query::<(Entity, &RenderTarget)>()
                 .iter(world)
-                .filter(|(_, target)| target.as_image().is_some_and(|image| image.id() == handle.id()))
+                .filter(|(_, target)| {
+                    target
+                        .as_image()
+                        .is_some_and(|image| image.id() == handle.id())
+                })
                 .map(|(entity, _)| entity)
                 .collect(),
             None => Vec::new(),
@@ -295,16 +325,29 @@ impl DumpScope {
             .and_then(|map| map.0.get(&AGENT_POINTER))
             .map(|hits| hits.keys().copied().collect())
             .unwrap_or_default();
-        let stack: Vec<Entity> =
-            world.get_resource::<UiStack>().map(|stack| stack.uinodes.clone()).unwrap_or_default();
+        let stack: Vec<Entity> = world
+            .get_resource::<UiStack>()
+            .map(|stack| stack.uinodes.clone())
+            .unwrap_or_default();
         let extra_clickable = match world
             .get_resource::<McpHarnessConfig>()
             .and_then(|config| config.clickable.clone())
         {
-            Some(clickable) => stack.iter().copied().filter(|&entity| clickable(world, entity)).collect(),
+            Some(clickable) => stack
+                .iter()
+                .copied()
+                .filter(|&entity| clickable(world, entity))
+                .collect(),
             None => HashSet::new(),
         };
-        Self { target_cameras, target_size, pointer, hovered_entities, stack, extra_clickable }
+        Self {
+            target_cameras,
+            target_size,
+            pointer,
+            hovered_entities,
+            stack,
+            extra_clickable,
+        }
     }
 }
 
@@ -339,15 +382,46 @@ struct Widget {
 /// types into. `bevy_ui_widgets` gives every widget one, so its buttons, checkboxes, sliders and
 /// text inputs are clickable rows without a host hook.
 const INTERACTIVE_ROLES: &[&str] = &[
-    "Button", "CheckBox", "Switch", "RadioButton", "Slider", "SpinButton", "TextInput",
-    "MultilineTextInput", "SearchInput", "EmailInput", "NumberInput", "PasswordInput",
-    "PhoneNumberInput", "UrlInput", "DateInput", "DateTimeInput", "TimeInput", "WeekInput",
-    "MonthInput", "ComboBox", "EditableComboBox", "Link", "MenuItem", "MenuItemCheckBox",
-    "MenuItemRadio", "Tab", "ListBoxOption", "TreeItem", "DisclosureTriangle", "ColorWell",
+    "Button",
+    "CheckBox",
+    "Switch",
+    "RadioButton",
+    "Slider",
+    "SpinButton",
+    "TextInput",
+    "MultilineTextInput",
+    "SearchInput",
+    "EmailInput",
+    "NumberInput",
+    "PasswordInput",
+    "PhoneNumberInput",
+    "UrlInput",
+    "DateInput",
+    "DateTimeInput",
+    "TimeInput",
+    "WeekInput",
+    "MonthInput",
+    "ComboBox",
+    "EditableComboBox",
+    "Link",
+    "MenuItem",
+    "MenuItemCheckBox",
+    "MenuItemRadio",
+    "Tab",
+    "ListBoxOption",
+    "TreeItem",
+    "DisclosureTriangle",
+    "ColorWell",
 ];
 
 /// Roles too generic to be worth a field on every row.
-const QUIET_ROLES: &[&str] = &["Unknown", "GenericContainer", "Label", "TextRun", "Paragraph"];
+const QUIET_ROLES: &[&str] = &[
+    "Unknown",
+    "GenericContainer",
+    "Label",
+    "TextRun",
+    "Paragraph",
+];
 
 /// A row's `interaction`, weakest first: where states combine, the strongest wins.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -423,10 +497,7 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
         Option<&bevy::ui::Interaction>,
         Option<&bevy::ui::Pressed>,
         Option<&PickHovered>,
-    ), (
-        Without<AgentCursorRoot>,
-        Without<AgentCursorBar>,
-    )>();
+    ), (Without<AgentCursorRoot>, Without<AgentCursorBar>)>();
     let mut texts = world.query::<&Text>();
     let mut spans = world.query::<&TextSpan>();
     let mut children = world.query::<&Children>();
@@ -455,7 +526,9 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
             continue;
         }
         if !scope.target_cameras.is_empty()
-            && !target.get().is_some_and(|camera| scope.target_cameras.contains(&camera))
+            && !target
+                .get()
+                .is_some_and(|camera| scope.target_cameras.contains(&camera))
         {
             continue;
         }
@@ -473,19 +546,22 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
             continue;
         };
         let widget = read_widget(world, &mut widgets, entity, focus);
-        let interactive_role =
-            widget.role.as_deref().is_some_and(|role| INTERACTIVE_ROLES.contains(&role));
+        let interactive_role = widget
+            .role
+            .as_deref()
+            .is_some_and(|role| INTERACTIVE_ROLES.contains(&role));
         let clickable =
             interaction.is_some() || interactive_role || scope.extra_clickable.contains(&entity);
-        let state = if matches!(interaction, Some(bevy::ui::Interaction::Pressed)) || pressed.is_some() {
-            Some(RowState::Pressed)
-        } else if matches!(interaction, Some(bevy::ui::Interaction::Hovered))
-            || hovered.is_some_and(|hovered| hovered.0)
-        {
-            Some(RowState::Hovered)
-        } else {
-            clickable.then_some(RowState::Idle)
-        };
+        let state =
+            if matches!(interaction, Some(bevy::ui::Interaction::Pressed)) || pressed.is_some() {
+                Some(RowState::Pressed)
+            } else if matches!(interaction, Some(bevy::ui::Interaction::Hovered))
+                || hovered.is_some_and(|hovered| hovered.0)
+            {
+                Some(RowState::Hovered)
+            } else {
+                clickable.then_some(RowState::Idle)
+            };
         // Interactive rows aggregate their subtree text (that's the button's label); plain
         // nodes show only their own text (a `Text` block with its `TextSpan` runs) — otherwise
         // the root panel row would repeat every label on screen.
@@ -500,8 +576,17 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
             visible.width().round() as i32,
             visible.height().round() as i32,
         ];
-        let clipped = (visible.min - layout.min).length() > 0.5 || (visible.max - layout.max).length() > 0.5;
-        rows.push(Row { entity, rect, clipped, clickable, state, text, widget });
+        let clipped =
+            (visible.min - layout.min).length() > 0.5 || (visible.max - layout.max).length() > 0.5;
+        rows.push(Row {
+            entity,
+            rect,
+            clipped,
+            clickable,
+            state,
+            text,
+            widget,
+        });
     }
     rows
 }
@@ -528,7 +613,12 @@ pub(crate) fn visible_rect(
             // dropping the clip. (Rotated nodes are skipped before this.)
             let to_world = clip_rect.world_to_clip_local.inverse();
             let (scale, offset) = (to_world.matrix2, to_world.translation);
-            let map = |p: Vec2| Vec2::new(p.x * scale.x_axis.x + offset.x, p.y * scale.y_axis.y + offset.y);
+            let map = |p: Vec2| {
+                Vec2::new(
+                    p.x * scale.x_axis.x + offset.x,
+                    p.y * scale.y_axis.y + offset.y,
+                )
+            };
             let [a, b] = [clip_rect.rect.min, clip_rect.rect.max].map(map);
             visible = visible.intersect(Rect::from_corners(a, b));
         }
@@ -552,8 +642,14 @@ type WidgetQuery<'a> = QueryState<(
 /// accessibility node's numeric value (`bevy_ui_widgets` sliders keep it in step with
 /// `SliderValue`), a text field's `EditableText`, `Checkable`/`Checked`, `InteractionDisabled`,
 /// and `InputFocus` for keyboard focus.
-fn read_widget(world: &World, widgets: &mut WidgetQuery, entity: Entity, focus: Option<Entity>) -> Widget {
-    let Ok((name, access, editable, checkable, checked, disabled)) = widgets.get(world, entity) else {
+fn read_widget(
+    world: &World,
+    widgets: &mut WidgetQuery,
+    entity: Entity,
+    focus: Option<Entity>,
+) -> Widget {
+    let Ok((name, access, editable, checkable, checked, disabled)) = widgets.get(world, entity)
+    else {
         return Widget::default();
     };
     let role = access
@@ -561,7 +657,11 @@ fn read_widget(world: &World, widgets: &mut WidgetQuery, entity: Entity, focus: 
         .filter(|role| !QUIET_ROLES.contains(&role.as_str()));
     let value = editable
         .map(|text| json!(text.value().to_string()))
-        .or_else(|| access.and_then(|node| node.numeric_value()).map(|value| json!(value)));
+        .or_else(|| {
+            access
+                .and_then(|node| node.numeric_value())
+                .map(|value| json!(value))
+        });
     Widget {
         name: name.map(|name| name.as_str().to_owned()),
         role,
@@ -595,8 +695,11 @@ fn mark_hover_chains(
     hovered_entities: &[Entity],
     ancestors: &mut impl FnMut(Entity) -> Vec<Entity>,
 ) {
-    let row_by_entity: HashMap<Entity, usize> =
-        rows.iter().enumerate().map(|(idx, row)| (row.entity, idx)).collect();
+    let row_by_entity: HashMap<Entity, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(idx, row)| (row.entity, idx))
+        .collect();
     for &hovered in hovered_entities {
         for entity in std::iter::once(hovered).chain(ancestors(hovered)).take(16) {
             if let Some(&idx) = row_by_entity.get(&entity) {
@@ -613,14 +716,20 @@ fn mark_hover_chains(
 /// widget components (`Hovered`/`Pressed` land on whatever the pick hit), the kept row must
 /// inherit the strongest descendant state or a hovered button reads `Idle`.
 fn lift_states_to_clickable(rows: &mut [Row], ancestors: &mut impl FnMut(Entity) -> Vec<Entity>) {
-    let clickable: HashSet<Entity> =
-        rows.iter().filter(|row| row.clickable).map(|row| row.entity).collect();
+    let clickable: HashSet<Entity> = rows
+        .iter()
+        .filter(|row| row.clickable)
+        .map(|row| row.entity)
+        .collect();
     let mut lifted: HashMap<Entity, RowState> = HashMap::new();
     for row in rows.iter().filter(|row| !row.clickable) {
         let Some(state) = row.state else {
             continue;
         };
-        if let Some(owner) = ancestors(row.entity).into_iter().find(|a| clickable.contains(a)) {
+        if let Some(owner) = ancestors(row.entity)
+            .into_iter()
+            .find(|a| clickable.contains(a))
+        {
             let entry = lifted.entry(owner).or_insert(state);
             *entry = (*entry).max(state);
         }
@@ -638,8 +747,11 @@ fn fold_into_clickable_ancestors(
     rows: &mut Vec<Row>,
     ancestors: &mut impl FnMut(Entity) -> Vec<Entity>,
 ) {
-    let clickable: HashSet<Entity> =
-        rows.iter().filter(|row| row.clickable).map(|row| row.entity).collect();
+    let clickable: HashSet<Entity> = rows
+        .iter()
+        .filter(|row| row.clickable)
+        .map(|row| row.entity)
+        .collect();
     rows.retain(|row| {
         row.clickable || !ancestors(row.entity).iter().any(|a| clickable.contains(a))
     });

@@ -15,7 +15,10 @@ use bevy_mcp_harness::{BevyMcpHarnessPlugin, DEFAULT_OFFSCREEN_SIZE, McpHarnessC
 /// Bevy's log plugin with the harness's capture layer: the agent's `logs` tool reads what the
 /// game logs.
 fn log_plugin() -> bevy::log::LogPlugin {
-    bevy::log::LogPlugin { custom_layer: bevy_mcp_harness::log_capture_layer, ..default() }
+    bevy::log::LogPlugin {
+        custom_layer: bevy_mcp_harness::log_capture_layer,
+        ..default()
+    }
 }
 
 /// The app with the harness added; `customize` sets the game's hooks (`state_snapshot`, …).
@@ -62,11 +65,16 @@ pub fn host_app(customize: impl FnOnce(&mut McpHarnessConfig)) -> App {
             bevy::picking::InteractionPlugin,
         ));
         // Routes key presses to the focused widget: a text field types nothing without it.
-        app.add_plugins((bevy::input_focus::InputDispatchPlugin, bevy::state::app::StatesPlugin));
+        app.add_plugins((
+            bevy::input_focus::InputDispatchPlugin,
+            bevy::state::app::StatesPlugin,
+        ));
         // UiPlugin's image-node systems read it; a render plugin normally registers it.
         app.init_asset::<bevy::image::TextureAtlasLayout>();
     }
-    app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 60.0)));
+    app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
+        1.0 / 60.0,
+    )));
     let mut config = McpHarnessConfig {
         offscreen: bevy_mcp_harness::OffscreenMode::Owned(DEFAULT_OFFSCREEN_SIZE),
         no_render: !render,

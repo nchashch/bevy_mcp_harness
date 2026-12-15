@@ -32,7 +32,9 @@ fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
     if frames < MAX_WARMUP_FRAMES {
         return true;
     }
-    warn!("{what} capture: {compiling} pipelines still compiling after {frames} frames; capturing anyway");
+    warn!(
+        "{what} capture: {compiling} pipelines still compiling after {frames} frames; capturing anyway"
+    );
     false
 }
 
@@ -111,8 +113,11 @@ pub(crate) fn begin_overlay_capture(
         "DeferredPrepass" => world.get::<DeferredPrepass>(camera).is_some(),
         _ => false,
     };
-    let missing_prepasses =
-        required_prepasses(&mode).iter().copied().filter(|name| !has(name)).collect();
+    let missing_prepasses = required_prepasses(&mode)
+        .iter()
+        .copied()
+        .filter(|name| !has(name))
+        .collect();
     let previous_overlay = world.get::<RenderDebugOverlay>(camera).cloned();
     world.insert_resource(PendingDebugView {
         camera,
@@ -136,7 +141,11 @@ pub(crate) fn begin_wireframe_capture(world: &mut World, path: PathBuf) {
         default_color: Color::srgb(0.0, 1.0, 0.5),
         ..Default::default()
     });
-    world.insert_resource(PendingWireframeCapture { path, previous_config, frames_since_apply: 0 });
+    world.insert_resource(PendingWireframeCapture {
+        path,
+        previous_config,
+        frames_since_apply: 0,
+    });
 }
 
 /// A deferred debug-view capture: the overlay is applied and the screenshot entity
@@ -208,7 +217,7 @@ pub(crate) fn runner(world: &mut World) {
                 opacity: 1.0,
             });
             use bevy::core_pipeline::prepass::{
-                DepthPrepass, DeferredPrepass, MotionVectorPrepass, NormalPrepass,
+                DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
             };
             for name in missing.iter().copied() {
                 match name {

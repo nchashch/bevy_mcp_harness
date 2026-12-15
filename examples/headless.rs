@@ -152,7 +152,10 @@ fn register_game_methods(app: &mut App) {
 }
 /// `game/demo_button` — reads this game's own components straight out of the `World` (impossible
 /// from the MCP thread; this is why the tool layer proxies over BRP).
-fn demo_button_method(_params: In<Option<serde_json::Value>>, world: &mut World) -> bevy::remote::BrpResult {
+fn demo_button_method(
+    _params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> bevy::remote::BrpResult {
     use bevy::remote::BrpError;
     let Ok((entity, node, transform, hovered, pressed)) = world
         .query_filtered::<(
@@ -164,7 +167,9 @@ fn demo_button_method(_params: In<Option<serde_json::Value>>, world: &mut World)
         ), With<DemoButton>>()
         .single(world)
     else {
-        return Err(BrpError::internal("demo button not found (not laid out yet?)"));
+        return Err(BrpError::internal(
+            "demo button not found (not laid out yet?)",
+        ));
     };
     let (_, _, translation) = transform.to_scale_angle_translation();
     let interaction = if pressed.is_some() {
@@ -198,7 +203,9 @@ fn describe_button_tool() -> HarnessTool {
         "demo_button",
         "This game's demo button: entity id, rect in screenshot pixel space, and interaction state.",
         |client: BrpClient, args: DescribeButtonArgs| async move {
-            let mut result = client.call("game/demo_button", serde_json::json!({})).await?;
+            let mut result = client
+                .call("game/demo_button", serde_json::json!({}))
+                .await?;
             if args.include_ui_dump {
                 result["ui"] = client.call("game/ui", serde_json::json!({})).await?;
             }
@@ -379,5 +386,8 @@ fn exit_after_warmup(frame: Res<FrameCount>, mut exit: MessageWriter<AppExit>) {
 /// Bevy's log plugin with the harness's capture layer (`LogPlugin` installs the global
 /// subscriber, so the layer has to be handed to it): the `logs` tool reads what the app logs.
 fn log_plugin() -> bevy::log::LogPlugin {
-    bevy::log::LogPlugin { custom_layer: bevy_mcp_harness::log_capture_layer, ..default() }
+    bevy::log::LogPlugin {
+        custom_layer: bevy_mcp_harness::log_capture_layer,
+        ..default()
+    }
 }

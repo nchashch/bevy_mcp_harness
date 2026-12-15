@@ -6,7 +6,10 @@ use super::*;
 /// `game/state` — the host-registered snapshot (see [`crate::StateSnapshotFn`]); without a
 /// hook, the harness's default one ([`default_state_snapshot`]: `State<T>` values and the
 /// game's reflected resources). Params are ignored.
-pub(crate) fn game_state_method(_params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn game_state_method(
+    _params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     Ok(game_state_snapshot(world))
 }
 
@@ -31,7 +34,10 @@ pub(crate) fn game_state_snapshot(world: &mut World) -> serde_json::Value {
 /// `game/client_info` — reports this harness's launch configuration (mode flags + surface
 /// ports). Call first on a fresh session: it tells you whether screenshots exist at all,
 /// where captures land, and which port each surface is on.
-pub(crate) fn client_info_method(_params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn client_info_method(
+    _params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     let Some(config) = world.get_resource::<McpHarnessConfig>() else {
         return Err(BrpError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
@@ -109,9 +115,7 @@ pub(crate) fn plan_check_method(
                 "unknown method (registered: {:?})",
                 methods.methods()
             ));
-        } else if let Some(precondition) =
-            preconditions.0.get(&name).cloned()
-        {
+        } else if let Some(precondition) = preconditions.0.get(&name).cloned() {
             match precondition(world, intended_params.as_ref()) {
                 Ok(()) => {
                     entry["ok"] = json!(true);
@@ -147,7 +151,10 @@ struct PlanCheckParams {
 /// child of the player body, and its local `Transform` (eye height, no yaw) put it at the
 /// origin looking down -Z whatever the player did (observed on `examples/lab_fps.rs`).
 /// `parent` names that case, because `game/set` on `Transform` writes the *local* value.
-pub(crate) fn cameras_method(_params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn cameras_method(
+    _params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     let mut cameras = world.query::<(
         Entity,
         &bevy::camera::Camera,
@@ -272,7 +279,8 @@ pub(crate) fn entities_on_screen_data(
         // entity whose mesh is centered on it.) Euclidean distance ordered a 2D scene by how
         // far each sprite sat from the screen center, which says nothing about what draws on
         // top; view depth orders sprites by z, nearest (drawn on top) first.
-        let distance = (world_center - camera_transform.translation()).dot(*camera_transform.forward());
+        let distance =
+            (world_center - camera_transform.translation()).dot(*camera_transform.forward());
 
         let mut entry = json!({
             "entity": entity,
@@ -302,7 +310,10 @@ pub(crate) fn entities_on_screen_data(
 /// `{prefix}/entities_on_screen` — projects all visible `Aabb` entities through the capture
 /// camera into screenspace rects, sorted by depth (nearest first), plus the camera's
 /// `viewport`. Lets the agent correlate pixels on a screenshot to entity ids without OCR.
-pub(crate) fn entities_on_screen_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn entities_on_screen_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     #[derive(serde::Deserialize)]
     struct EntitiesOnScreenParams {
         camera: Option<EntityParam>,
@@ -343,7 +354,9 @@ pub(crate) fn entities_on_screen_method(params: In<Option<serde_json::Value>>, w
 /// - a `Camera3d` beats a 2D camera (a 3D game's UI overlay is usually a 2D camera drawn on
 ///   top), then the highest order wins (the camera drawn last is the one on top).
 pub(crate) fn default_scene_camera(world: &mut World) -> Option<Entity> {
-    let capture = world.get_resource::<CaptureTarget>().map(|target| target.0.id());
+    let capture = world
+        .get_resource::<CaptureTarget>()
+        .map(|target| target.0.id());
     let mut query = world.query_filtered::<(
         Entity,
         &Camera,

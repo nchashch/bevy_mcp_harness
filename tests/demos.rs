@@ -65,13 +65,21 @@ fn example_binary(name: &str) -> std::path::PathBuf {
             })
             .collect()
     });
-    built.get(name).unwrap_or_else(|| panic!("cargo reported no executable for {name}")).clone()
+    built
+        .get(name)
+        .unwrap_or_else(|| panic!("cargo reported no executable for {name}"))
+        .clone()
 }
 
 async fn launch(name: &str) -> Demo {
     let (brp, mcp) = (free_port(), free_port());
     let child = Command::new(example_binary(name))
-        .args(["--brp-port", &brp.to_string(), "--mcp-port", &mcp.to_string()])
+        .args([
+            "--brp-port",
+            &brp.to_string(),
+            "--mcp-port",
+            &mcp.to_string(),
+        ])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -79,10 +87,16 @@ async fn launch(name: &str) -> Demo {
     let url = format!("http://127.0.0.1:{mcp}/mcp");
     let deadline = Instant::now() + Duration::from_secs(120);
     while std::net::TcpStream::connect(("127.0.0.1", mcp)).is_err() {
-        assert!(Instant::now() < deadline, "{name}: MCP never listened on {mcp}");
+        assert!(
+            Instant::now() < deadline,
+            "{name}: MCP never listened on {mcp}"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let mut demo = Demo { child, mcp: Mcp::connect(&url).await };
+    let mut demo = Demo {
+        child,
+        mcp: Mcp::connect(&url).await,
+    };
     // The startup systems have spawned the first screen once the UI has nodes.
     while demo.ui().await.is_empty() {
         assert!(Instant::now() < deadline, "{name}: no UI after startup");
@@ -96,7 +110,11 @@ impl Demo {
     async fn call(&mut self, name: &str, arguments: Value) -> Value {
         let message = self.mcp.request(name, &arguments).await;
         let result = &message["result"];
-        assert_eq!(result["isError"], json!(false), "{name} {arguments}: {message}");
+        assert_eq!(
+            result["isError"],
+            json!(false),
+            "{name} {arguments}: {message}"
+        );
         let text = result["content"][0]["text"].as_str().expect("a text block");
         serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
     }
@@ -108,7 +126,9 @@ impl Demo {
             .as_str()
             .filter(|_| message["result"]["isError"] == json!(true))
             .or_else(|| message["error"]["message"].as_str());
-        error.unwrap_or_else(|| panic!("{name} {arguments} should fail: {message}")).to_owned()
+        error
+            .unwrap_or_else(|| panic!("{name} {arguments} should fail: {message}"))
+            .to_owned()
     }
 
     async fn ui(&mut self) -> Vec<Value> {
@@ -129,7 +149,11 @@ impl Demo {
         let found = self
             .call("wait_until", json!({"source": "game_state", "path": path, "equals": expected, "timeout_ms": 5000}))
             .await;
-        assert_eq!(found["met"], json!(true), "{path} never became {expected}: {found}");
+        assert_eq!(
+            found["met"],
+            json!(true),
+            "{path} never became {expected}: {found}"
+        );
     }
 }
 
@@ -138,7 +162,10 @@ fn row<'a>(rows: &'a [Value], key: &str, value: &str) -> Option<&'a Value> {
 }
 
 fn runtime() -> tokio::runtime::Runtime {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime")
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("tokio runtime")
 }
 
 #[test]
@@ -146,57 +173,97 @@ fn menu_ui_walkthrough() {
     runtime().block_on(async {
         let mut demo = launch("menu_ui").await;
         // A classic `Interaction` button, driven on the offscreen target.
-        demo.call("click_node", json!({"text_contains": "New Game"})).await;
+        demo.call("click_node", json!({"text_contains": "New Game"}))
+            .await;
         demo.expect_state("screen", json!("Playing")).await;
         demo.press("Escape").await;
         demo.expect_state("screen", json!("Paused")).await;
-        demo.call("click_node", json!({"text_contains": "Main Menu"})).await;
+        demo.call("click_node", json!({"text_contains": "Main Menu"}))
+            .await;
         demo.expect_state("screen", json!("MainMenu")).await;
-        demo.call("click_node", json!({"text_contains": "Settings"})).await;
+        demo.call("click_node", json!({"text_contains": "Settings"}))
+            .await;
         demo.expect_state("screen", json!("Settings")).await;
 
         // Widget state is in the dump.
         let rows = demo.ui().await;
         let field = row(&rows, "name", "name_field").expect("the name field");
-        assert_eq!((&field["role"], &field["value"]), (&json!("TextInput"), &json!("Player")));
+        assert_eq!(
+            (&field["role"], &field["value"]),
+            (&json!("TextInput"), &json!("Player"))
+        );
         let slider = row(&rows, "name", "volume_slider").expect("the slider");
-        assert_eq!((&slider["role"], &slider["value"]), (&json!("Slider"), &json!(50.0)));
+        assert_eq!(
+            (&slider["role"], &slider["value"]),
+            (&json!("Slider"), &json!(50.0))
+        );
         let checkbox = row(&rows, "name", "fullscreen_checkbox").expect("the checkbox");
-        assert_eq!((&checkbox["role"], &checkbox["checked"]), (&json!("CheckBox"), &json!(false)));
+        assert_eq!(
+            (&checkbox["role"], &checkbox["checked"]),
+            (&json!("CheckBox"), &json!(false))
+        );
         // The level list shows five rows; the rest are scrolled out and not on screen.
         assert!(row(&rows, "text", "Level 5").is_some() && row(&rows, "text", "Level 7").is_none());
-        let error = demo.call_err("click_node", json!({"text_contains": "Level 7"})).await;
+        let error = demo
+            .call_err("click_node", json!({"text_contains": "Level 7"}))
+            .await;
         assert!(error.contains("no clickable node"), "{error}");
 
         // Typing: focus the field, clear it with Backspace, type with Shift + punctuation.
         // `text_contains` also matches a node's `name` (and a field's value).
-        demo.call("click_node", json!({"text_contains": "name_field"})).await;
-        let typed = demo.call("type_text", json!({"text": "\u{8}".repeat(6) + "Bob 7!"})).await;
+        demo.call("click_node", json!({"text_contains": "name_field"}))
+            .await;
+        let typed = demo
+            .call("type_text", json!({"text": "\u{8}".repeat(6) + "Bob 7!"}))
+            .await;
         assert_eq!(typed["typed"], json!(12));
         demo.expect_state("player_name", json!("Bob 7!")).await;
 
-        demo.call("click_node", json!({"text_contains": "Fullscreen"})).await;
+        demo.call("click_node", json!({"text_contains": "Fullscreen"}))
+            .await;
         demo.expect_state("fullscreen", json!(true)).await;
         let rows = demo.ui().await;
-        assert_eq!(row(&rows, "name", "fullscreen_checkbox").unwrap()["checked"], json!(true));
+        assert_eq!(
+            row(&rows, "name", "fullscreen_checkbox").unwrap()["checked"],
+            json!(true)
+        );
         // A re-read after a change is a diff: the toggled checkbox, not the whole menu.
-        demo.call("ui_tree", json!({"clickable_only": true, "refresh": true})).await;
-        demo.call("click_node", json!({"text_contains": "Fullscreen"})).await;
+        demo.call("ui_tree", json!({"clickable_only": true, "refresh": true}))
+            .await;
+        demo.call("click_node", json!({"text_contains": "Fullscreen"}))
+            .await;
         demo.expect_state("fullscreen", json!(false)).await;
         let reread = demo.call("ui_tree", json!({"clickable_only": true})).await;
-        let changed = reread["diff"]["changed"].as_array().unwrap_or_else(|| panic!("a diff: {reread}"));
-        let checkbox = row(changed, "name", "fullscreen_checkbox").unwrap_or_else(|| panic!("{reread}"));
+        let changed = reread["diff"]["changed"]
+            .as_array()
+            .unwrap_or_else(|| panic!("a diff: {reread}"));
+        let checkbox =
+            row(changed, "name", "fullscreen_checkbox").unwrap_or_else(|| panic!("{reread}"));
         assert_eq!(checkbox["checked"], json!(false), "{reread}");
-        demo.call("click_node", json!({"text_contains": "Fullscreen"})).await;
+        demo.call("click_node", json!({"text_contains": "Fullscreen"}))
+            .await;
         demo.expect_state("fullscreen", json!(true)).await;
 
         // Scroll the list (negative y = down), then the revealed row takes the click.
         let list = row(&rows, "name", "level_list").expect("the list")["rect"].clone();
         let center = |i: usize| list[i].as_f64().unwrap() + list[i + 2].as_f64().unwrap() / 2.0;
-        demo.call("mouse_input", json!({"input": "move_to", "x": center(0), "y": center(1)})).await;
-        demo.call("mouse_input", json!({"input": "wheel", "y": -1.0, "unit": "Line"})).await;
-        demo.call("wait_until", json!({"source": "game_ui", "text_contains": "Level 7", "timeout_ms": 5000})).await;
-        demo.call("click_node", json!({"text_contains": "Level 7"})).await;
+        demo.call(
+            "mouse_input",
+            json!({"input": "move_to", "x": center(0), "y": center(1)}),
+        )
+        .await;
+        demo.call(
+            "mouse_input",
+            json!({"input": "wheel", "y": -1.0, "unit": "Line"}),
+        )
+        .await;
+        demo.call(
+            "wait_until",
+            json!({"source": "game_ui", "text_contains": "Level 7", "timeout_ms": 5000}),
+        )
+        .await;
+        demo.call("click_node", json!({"text_contains": "Level 7"}))
+            .await;
         demo.expect_state("level", json!(7)).await;
     });
 }
@@ -302,7 +369,11 @@ fn fps_3d_walkthrough() {
             .and_then(|cameras| cameras.iter().find(|c| c["name"] == json!("eye_camera")))
             .expect("the eye camera")
             .clone();
-        assert_eq!(eye["position"], json!([0.0, 1.7000000476837158, 6.0]), "world position: {eye}");
+        assert_eq!(
+            eye["position"],
+            json!([0.0, 1.7000000476837158, 6.0]),
+            "world position: {eye}"
+        );
         assert!(eye["parent"].is_u64(), "a child of the player body: {eye}");
 
         // The blue orb (visible from the start) reacts to cursor picking. Aimed at, its center
@@ -310,13 +381,21 @@ fn fps_3d_walkthrough() {
         // another point of it, as a player would.
         demo.call("aim_at", json!({"name": "blue_orb"})).await;
         let clicked = demo.call("click_entity", json!({"name": "blue_orb"})).await;
-        assert_ne!(clicked["at"], json!([640.0, 400.0]), "the covered center was skipped: {clicked}");
+        assert_ne!(
+            clicked["at"],
+            json!([640.0, 400.0]),
+            "the covered center was skipped: {clicked}"
+        );
         demo.expect_state("targets_hit", json!(1)).await;
-        let error = demo.call_err("click_entity", json!({"name": "no_such_thing"})).await;
+        let error = demo
+            .call_err("click_entity", json!({"name": "no_such_thing"}))
+            .await;
         assert!(error.contains("not on screen"), "{error}");
 
         demo.call("time_control", json!({"action": "pause"})).await;
-        let walked = demo.call("step_frames", json!({"frames": 30, "hold_keys": ["KeyW"]})).await;
+        let walked = demo
+            .call("step_frames", json!({"frames": 30, "hold_keys": ["KeyW"]}))
+            .await;
         // Forward is the view's (turned toward the orb): 2 m along the ground from (0, 6).
         let at = |i: usize| walked["state"]["player_position"][i].as_f64().unwrap();
         let walked_m = (at(0).powi(2) + (at(2) - 6.0).powi(2)).sqrt();
@@ -329,14 +408,16 @@ fn fps_3d_walkthrough() {
         let gain = aimed["counts_per_px"][0].as_f64().unwrap();
         assert!((gain - 1.0 / (965.7 * 0.003)).abs() < 0.03, "{aimed}");
         let center = &aimed["target"]["center"];
-        assert!((center[0].as_f64().unwrap() - 640.0).abs() <= 4.0 && (center[1].as_f64().unwrap() - 400.0).abs() <= 4.0);
+        assert!(
+            (center[0].as_f64().unwrap() - 640.0).abs() <= 4.0
+                && (center[1].as_f64().unwrap() - 400.0).abs() <= 4.0
+        );
         let click = json!([
             {"mouse": {"input": "button", "button": "Left", "pressed": true}},
             {"mouse": {"input": "button", "button": "Left", "pressed": false}},
         ]);
         demo.call("input_sequence", json!({"steps": click})).await;
         demo.expect_state("targets_hit", json!(2)).await;
-
     });
 }
 
@@ -361,15 +442,20 @@ fn message_of(content_type: &str, body: &str) -> Option<Value> {
 
 impl Mcp {
     async fn connect(url: &str) -> Self {
-        let client = reqwest::Client::builder().timeout(Duration::from_secs(60)).build().expect("http client");
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(60))
+            .build()
+            .expect("http client");
         let response = client
             .post(url)
             .header("Accept", "application/json, text/event-stream")
-            .json(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "demos-test", "version": "0"},
-            }}))
+            .json(
+                &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "demos-test", "version": "0"},
+                }}),
+            )
             .send()
             .await
             .expect("initialize");
@@ -379,8 +465,14 @@ impl Mcp {
             .and_then(|v| v.to_str().ok())
             .expect("a session id")
             .to_owned();
-        let mcp = Self { client, url: url.to_owned(), session, next_id: 1 };
-        mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+        let mcp = Self {
+            client,
+            url: url.to_owned(),
+            session,
+            next_id: 1,
+        };
+        mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await;
         mcp
     }
 
@@ -400,10 +492,17 @@ impl Mcp {
         let id = self.next_id;
         self.next_id += 1;
         let params = json!({"name": name, "arguments": arguments});
-        let response = self.post(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params})).await;
-        let content_type =
-            response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_owned();
+        let response = self
+            .post(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}))
+            .await;
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_owned();
         let body = response.text().await.expect("a body");
-        message_of(&content_type, &body).unwrap_or_else(|| panic!("{name}: no JSON-RPC message in {body:?}"))
+        message_of(&content_type, &body)
+            .unwrap_or_else(|| panic!("{name}: no JSON-RPC message in {body:?}"))
     }
 }

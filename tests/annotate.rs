@@ -29,7 +29,8 @@ fn rect() -> impl Strategy<Value = [i32; 4]> {
 
 /// Names with dots and spaces, unique per table.
 fn names() -> impl Strategy<Value = Vec<String>> {
-    prop::collection::btree_set("[a-z]{1,4}(\\.[0-9]{1,2})?( [a-z]{1,3})?", 1..6).prop_map(|set| set.into_iter().collect())
+    prop::collection::btree_set("[a-z]{1,4}(\\.[0-9]{1,2})?( [a-z]{1,3})?", 1..6)
+        .prop_map(|set| set.into_iter().collect())
 }
 
 proptest! {
@@ -129,21 +130,46 @@ fn anchors_name_what_is_wrong() {
         "ui": [{"entity": 3, "text": " Play ", "rect": [5, 6, 7, 8]}],
     });
     let expand = |svg: &str| fuzz::expand_anchors(svg, [100, 50], Some(&sidecar));
-    assert_eq!(expand("{{image.right-10}} {{ui:Play.y}} {{ m:1.x }}").unwrap_err(),
-        "anchor \"m:1\": not in this capture; this capture has no marks (take it with screenshot {\"marks\": true})");
-    assert_eq!(expand("{{image.right-10}},{{ui:Play.y}},{{e:1.cx}}").unwrap(), ("90,6,0.5".to_owned(), 3));
-    assert!(expand("{{e:twin.x}}").unwrap_err().contains("2 matches (ids [1, 2])"));
+    assert_eq!(
+        expand("{{image.right-10}} {{ui:Play.y}} {{ m:1.x }}").unwrap_err(),
+        "anchor \"m:1\": not in this capture; this capture has no marks (take it with screenshot {\"marks\": true})"
+    );
+    assert_eq!(
+        expand("{{image.right-10}},{{ui:Play.y}},{{e:1.cx}}").unwrap(),
+        ("90,6,0.5".to_owned(), 3)
+    );
+    assert!(
+        expand("{{e:twin.x}}")
+            .unwrap_err()
+            .contains("2 matches (ids [1, 2])")
+    );
     assert!(expand("{{q:twin.x}}").unwrap_err().contains("unknown kind"));
-    assert!(expand("{{image}}").unwrap_err().contains("expected <ref>.<field>"));
+    assert!(
+        expand("{{image}}")
+            .unwrap_err()
+            .contains("expected <ref>.<field>")
+    );
     assert!(expand("{{image.x").unwrap_err().contains("never closed"));
-    assert_eq!(expand("no anchors {here}").unwrap(), ("no anchors {here}".to_owned(), 0));
+    assert_eq!(
+        expand("no anchors {here}").unwrap(),
+        ("no anchors {here}".to_owned(), 0)
+    );
 }
 
 #[test]
 fn text_overflow_is_reported_per_edge() {
-    let body = fuzz::sanitize_svg("<text x='-20' y='40' font-size='30'>left and down</text><text x='5' y='20'>fits</text>").unwrap();
+    let body = fuzz::sanitize_svg(
+        "<text x='-20' y='40' font-size='30'>left and down</text><text x='5' y='20'>fits</text>",
+    )
+    .unwrap();
     let warnings = fuzz::annotation_warnings(&body, [400, 30]).unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].starts_with("text \"left and down\" runs past the left edge by"), "{warnings:?}");
-    assert!(warnings[0].contains("and the bottom edge by"), "{warnings:?}");
+    assert!(
+        warnings[0].starts_with("text \"left and down\" runs past the left edge by"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings[0].contains("and the bottom edge by"),
+        "{warnings:?}"
+    );
 }

@@ -32,7 +32,9 @@ pub(crate) fn mirror_pending_pipelines(app: &mut App) {
         Render,
         |cache: Res<PipelineCache>, pending: Res<PendingPipelines>| {
             let waiting = cache.waiting_pipelines().count();
-            pending.0.store(waiting, std::sync::atomic::Ordering::Relaxed);
+            pending
+                .0
+                .store(waiting, std::sync::atomic::Ordering::Relaxed);
         },
     );
     app.insert_resource(pending);
@@ -42,7 +44,9 @@ pub(crate) fn mirror_pending_pipelines(app: &mut App) {
 pub(crate) fn pipelines_compiling(world: &World) -> usize {
     world
         .get_resource::<PendingPipelines>()
-        .map_or(0, |pending| pending.0.load(std::sync::atomic::Ordering::Relaxed))
+        .map_or(0, |pending| {
+            pending.0.load(std::sync::atomic::Ordering::Relaxed)
+        })
 }
 
 /// A plain capture requested while pipelines were compiling: spawned by
@@ -56,7 +60,10 @@ pub(crate) struct PendingPlainCapture {
 /// Spawns the plain capture entity with its encode and restore observers.
 fn spawn_plain_capture(world: &mut World, path: PathBuf) {
     let capture = capture_screenshot(world);
-    world.spawn(capture).observe(save_encoded_to_disk(path)).observe(restore_camera_order);
+    world
+        .spawn(capture)
+        .observe(save_encoded_to_disk(path))
+        .observe(restore_camera_order);
 }
 
 /// Spawns a [`PendingPlainCapture`] when the pipelines are warm (or the wait ran out).
@@ -71,9 +78,13 @@ pub(crate) fn plain_capture_runner(world: &mut World) {
         return;
     }
     if compiling > 0 {
-        warn!("screenshot: {compiling} pipelines still compiling after {frames} frames; capturing anyway");
+        warn!(
+            "screenshot: {compiling} pipelines still compiling after {frames} frames; capturing anyway"
+        );
     }
-    let pending = world.remove_resource::<PendingPlainCapture>().expect("checked above");
+    let pending = world
+        .remove_resource::<PendingPlainCapture>()
+        .expect("checked above");
     spawn_plain_capture(world, pending.path);
 }
 
@@ -137,9 +148,19 @@ pub(crate) fn sanitize_label(label: &str) -> String {
     let clean: String = label
         .chars()
         .take(64)
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
-    if clean.is_empty() { "capture".to_owned() } else { clean }
+    if clean.is_empty() {
+        "capture".to_owned()
+    } else {
+        clean
+    }
 }
 
 /// The newest capture currently on disk (what `game/screenshot/get` reports). The filenames are
@@ -173,7 +194,10 @@ pub(crate) fn newest_screenshot(dir: &Path) -> Option<PathBuf> {
 /// camera's draw order so the capture is its view. `{"marks": true}` numbers every on-screen
 /// entity and clickable UI row on the served view and adds a `marks` table to the poll (see
 /// [`super::marks`]).
-pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn screenshot_start_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     if world.get_resource::<NoRenderMode>().is_some() {
         return Err(BrpError::internal(
             "no rendering enabled (McpHarnessConfig::no_render): screenshots are unavailable; use \
@@ -184,8 +208,10 @@ pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, wor
     let params: ScreenshotParams = parse_params(params.0)?;
     let (crop, max_dimension) = params.view();
     let debug_view = DebugView::parse(params.debug_view.as_deref())?;
-    let capture_camera =
-        params.camera.map(|EntityParam(entity)| require_camera(world, entity)).transpose()?;
+    let capture_camera = params
+        .camera
+        .map(|EntityParam(entity)| require_camera(world, entity))
+        .transpose()?;
     let Some(dir) = screenshots_dir(world) else {
         return Err(BrpError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
@@ -280,7 +306,10 @@ impl ScreenshotParams {
     /// preserved; clamped 64..=4096). The capture itself stays full-resolution; the crop is
     /// applied first, then the resize, so a cropped region keeps full effective resolution.
     pub(crate) fn view(&self) -> (Option<[u32; 4]>, Option<u32>) {
-        (self.crop, self.max_dimension.map(|max| max.clamp(64, 4096) as u32))
+        (
+            self.crop,
+            self.max_dimension.map(|max| max.clamp(64, 4096) as u32),
+        )
     }
 }
 
@@ -305,7 +334,10 @@ enum DebugView {
     Wireframe,
     /// A bevy_dev_tools F1 overlay (depth / normals / motion vectors / deferred buffers).
     #[cfg(feature = "render_debug")]
-    Overlay { name: String, mode: bevy_dev_tools::render_debug::RenderDebugMode },
+    Overlay {
+        name: String,
+        mode: bevy_dev_tools::render_debug::RenderDebugMode,
+    },
 }
 
 impl DebugView {
@@ -328,7 +360,10 @@ impl DebugView {
     fn parse_render_debug(name: &str) -> Result<Self, BrpError> {
         Ok(match name {
             "wireframe" => Self::Wireframe,
-            other => Self::Overlay { name: other.to_owned(), mode: render_debug::parse_mode(other)? },
+            other => Self::Overlay {
+                name: other.to_owned(),
+                mode: render_debug::parse_mode(other)?,
+            },
         })
     }
 
@@ -379,14 +414,20 @@ fn begin_camera_capture(world: &mut World, camera_entity: Entity) {
     let original_order = camera.order;
     let original_clear = camera.clear_color;
     let requested_target = world.get::<RenderTarget>(camera_entity).cloned();
-    let mut others =
-        world.query::<(Entity, &Camera, &RenderTarget, Has<bevy::ui::IsDefaultUiCamera>)>();
+    let mut others = world.query::<(
+        Entity,
+        &Camera,
+        &RenderTarget,
+        Has<bevy::ui::IsDefaultUiCamera>,
+    )>();
     let mut deactivated = Vec::new();
     let mut ui_camera = None;
     for (entity, camera, target, is_ui) in others.iter(world) {
         if entity == camera_entity
             || !camera.is_active
-            || !requested_target.as_ref().is_some_and(|wanted| same_render_target(wanted, target))
+            || !requested_target
+                .as_ref()
+                .is_some_and(|wanted| same_render_target(wanted, target))
         {
             continue;
         }
@@ -721,7 +762,10 @@ pub(crate) fn screenshot_get_entities(world: &mut World) -> serde_json::Value {
 /// annotation source (the entity table can't be re-derived post-hoc — `entities_on_screen`
 /// projects the current frame, not the captured one). The file is NOT consumed — captures
 /// persist for human review.
-pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn screenshot_get_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     #[derive(serde::Deserialize)]
     struct ScreenshotGetParams {
         path: Option<PathBuf>,
@@ -746,10 +790,22 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
 
     // The request's crop/downscale, from [`LastCaptureParams`] — matched by path, so a stale
     // entry can't shape the wrong capture.
-    let view: (Option<[u32; 4]>, Option<u32>, Vec<Mark>, Option<serde_json::Value>) = world
+    let view: (
+        Option<[u32; 4]>,
+        Option<u32>,
+        Vec<Mark>,
+        Option<serde_json::Value>,
+    ) = world
         .get_resource::<LastCaptureParams>()
         .filter(|last| last.path == path)
-        .map(|last| (last.crop, last.max_dimension, last.marks.clone(), last.marks_table.clone()))
+        .map(|last| {
+            (
+                last.crop,
+                last.max_dimension,
+                last.marks.clone(),
+                last.marks_table.clone(),
+            )
+        })
         .unwrap_or_default();
     let (crop, max_dimension, marks, marks_table) = view;
     let (view_bytes, view_size) = served_view(&bytes, crop, max_dimension, &marks);
@@ -760,7 +816,14 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
     let alignment = screenshot_get_alignment(world, &bytes, view_size, crop, max_dimension);
     if !path.with_extension("json").exists() {
         let ui = sidecar_ui_table(world);
-        write_sidecar(&path, &state, &entities, &alignment, &ui, marks_table.as_ref());
+        write_sidecar(
+            &path,
+            &state,
+            &entities,
+            &alignment,
+            &ui,
+            marks_table.as_ref(),
+        );
     }
 
     // Unchanged-view suppression: hash the bytes actually *served* (the view), not the file —
@@ -808,8 +871,11 @@ fn capture_to_serve(
     dir: &Path,
     requested: Option<PathBuf>,
 ) -> Result<Option<PathBuf>, BrpError> {
-    let requested =
-        requested.or_else(|| world.get_resource::<LastCaptureParams>().map(|last| last.path.clone()));
+    let requested = requested.or_else(|| {
+        world
+            .get_resource::<LastCaptureParams>()
+            .map(|last| last.path.clone())
+    });
     match requested {
         Some(path) if path.parent() != Some(dir) => Err(invalid_params(format!(
             "path {} is not a capture in {}",
@@ -937,14 +1003,12 @@ pub(crate) fn screenshot_get_alignment(
 ) -> serde_json::Value {
     // Every capture is PNG (`save_encoded_to_disk`).
     let png_size = png_dimensions(bytes);
-    let capture_size = world
-        .get_resource::<CaptureTarget>()
-        .and_then(|target| {
-            world
-                .get_resource::<Assets<Image>>()
-                .and_then(|images| images.get(&target.0))
-                .map(|image| [image.size().x, image.size().y])
-        });
+    let capture_size = world.get_resource::<CaptureTarget>().and_then(|target| {
+        world
+            .get_resource::<Assets<Image>>()
+            .and_then(|images| images.get(&target.0))
+            .map(|image| [image.size().x, image.size().y])
+    });
     let full_width = crop
         .map(|crop| crop[2])
         .filter(|&w| w > 0)

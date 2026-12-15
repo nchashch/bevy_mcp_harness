@@ -76,7 +76,10 @@ fn entity_ids_from_the_network_never_panic() {
                 Ok(value) => panic!("camera {camera} is not a camera, got {value}"),
                 Err(err) => {
                     assert!(
-                        matches!(err.code, error_codes::INVALID_PARAMS | error_codes::INTERNAL_ERROR),
+                        matches!(
+                            err.code,
+                            error_codes::INVALID_PARAMS | error_codes::INTERNAL_ERROR
+                        ),
                         "camera {camera}: {} {}",
                         err.code,
                         err.message
@@ -86,8 +89,12 @@ fn entity_ids_from_the_network_never_panic() {
             harness.update();
         }
         // An explicit `null` is "not given" (as for every optional param): the default camera.
-        let default = harness.call("game/entities_on_screen", Some(json!({}))).unwrap();
-        let null = harness.call("game/entities_on_screen", Some(json!({"camera": null}))).unwrap();
+        let default = harness
+            .call("game/entities_on_screen", Some(json!({})))
+            .unwrap();
+        let null = harness
+            .call("game/entities_on_screen", Some(json!({"camera": null})))
+            .unwrap();
         assert_eq!(null["camera_entity"], default["camera_entity"]);
     });
 }
@@ -120,7 +127,10 @@ fn caller_mistakes_are_invalid_params() {
             ("game/mouse", json!({"input": "teleport"})),
             ("game/mouse", json!({"input": "button", "button": "Thumb"})),
             ("game/gamepad", json!({"input": "button", "button": "Nope"})),
-            ("game/gamepad", json!({"input": "axis", "axis": "Nope", "value": 0.5})),
+            (
+                "game/gamepad",
+                json!({"input": "axis", "axis": "Nope", "value": 0.5}),
+            ),
             ("game/screenshot/get", json!({"path": "../outside.png"})),
             ("game/screenshot/get", json!({"path": "/etc/passwd"})),
             ("game/screenshot/get", json!({"path": fuzz::SEED_CAPTURE})),
@@ -128,36 +138,105 @@ fn caller_mistakes_are_invalid_params() {
             ("game/logs", json!({"level": "loud"})),
             ("game/annotate", json!({})),
             ("game/annotate", json!({"svg": 7})),
-            ("game/annotate", json!({"svg": "<rect/>", "path": "/etc/passwd"})),
-            ("game/annotate", json!({"svg": "<rect/>", "path": "../outside.png"})),
-            ("game/annotate", json!({"svg": "<use href='#x'/>", "path": fuzz::SEED_CAPTURE})),
-            ("game/annotate", json!({"svg": "<rect x='{{e:nobody.x}}'/>", "path": fuzz::SEED_CAPTURE})),
-            ("game/annotate", json!({"svg": "<g>".repeat(20_000), "path": fuzz::SEED_CAPTURE})),
-            ("game/annotate", json!({"svg": "<rect/>", "path": fuzz::SEED_CAPTURE, "extra": 1})),
+            (
+                "game/annotate",
+                json!({"svg": "<rect/>", "path": "/etc/passwd"}),
+            ),
+            (
+                "game/annotate",
+                json!({"svg": "<rect/>", "path": "../outside.png"}),
+            ),
+            (
+                "game/annotate",
+                json!({"svg": "<use href='#x'/>", "path": fuzz::SEED_CAPTURE}),
+            ),
+            (
+                "game/annotate",
+                json!({"svg": "<rect x='{{e:nobody.x}}'/>", "path": fuzz::SEED_CAPTURE}),
+            ),
+            (
+                "game/annotate",
+                json!({"svg": "<g>".repeat(20_000), "path": fuzz::SEED_CAPTURE}),
+            ),
+            (
+                "game/annotate",
+                json!({"svg": "<rect/>", "path": fuzz::SEED_CAPTURE, "extra": 1}),
+            ),
             ("game/annotate/get", json!({})),
             ("game/annotate/get", json!({"path": "/etc/passwd"})),
-            ("game/annotate/get", json!({"path": "nope.png", "crop": [0, 0, 0, 5]})),
+            (
+                "game/annotate/get",
+                json!({"path": "nope.png", "crop": [0, 0, 0, 5]}),
+            ),
             ("game/logs", json!({"client": "k".repeat(65)})),
             ("game/ui", json!({"client": "k".repeat(65)})),
             ("game/screenshot/get", json!({"client": 7})),
-            ("game/inspect", json!({"resource": "Time<Virtual>", "path": ".no_such_field"})),
-            ("game/inspect", json!({"resource": "Time<Virtual>", "path": ".context", "components": ["A", "B"]})),
+            (
+                "game/inspect",
+                json!({"resource": "Time<Virtual>", "path": ".no_such_field"}),
+            ),
+            (
+                "game/inspect",
+                json!({"resource": "Time<Virtual>", "path": ".context", "components": ["A", "B"]}),
+            ),
             ("game/inspect", json!({"path": ".x"})),
-            ("game/time", json!({"action": "step", "inputs": [{"frame": 0}]})),
-            ("game/time", json!({"action": "step", "inputs": [{"keyboard": {"key": "KeyW"}}]})),
-            ("game/time", json!({"action": "step", "frames": 5, "inputs": [{"frame": 5, "keyboard": {"key": "KeyW"}}]})),
-            ("game/time", json!({"action": "step", "inputs": [{"frame": 0, "keyboard": {"key": "KeyW"}, "mouse": {"input": "reset"}}]})),
-            ("game/time", json!({"action": "step", "inputs": [{"frame": 0, "keyboard": {"key": "KeyQQ"}}]})),
-            ("game/time", json!({"action": "step", "inputs": [{"frame": 0, "gamepad": {"input": "axis", "axis": "LeftStickX"}}]})),
-            ("game/time", json!({"action": "step", "inputs": [{"frame": 0, "mouse": {"input": "move_to", "x": 1}}]})),
-            ("game/time", json!({"action": "step", "inputs": [{"frame": 0, "keyboard": {"key": "KeyW"}, "extra": 1}]})),
+            (
+                "game/time",
+                json!({"action": "step", "inputs": [{"frame": 0}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "inputs": [{"keyboard": {"key": "KeyW"}}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "frames": 5, "inputs": [{"frame": 5, "keyboard": {"key": "KeyW"}}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "inputs": [{"frame": 0, "keyboard": {"key": "KeyW"}, "mouse": {"input": "reset"}}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "inputs": [{"frame": 0, "keyboard": {"key": "KeyQQ"}}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "inputs": [{"frame": 0, "gamepad": {"input": "axis", "axis": "LeftStickX"}}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "inputs": [{"frame": 0, "mouse": {"input": "move_to", "x": 1}}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "inputs": [{"frame": 0, "keyboard": {"key": "KeyW"}, "extra": 1}]}),
+            ),
             ("game/time", json!({"action": "step", "inputs": [7]})),
-            ("game/time", json!({"action": "step", "record": [{"resource": "NoSuchResource"}]})),
-            ("game/time", json!({"action": "step", "record": [{"component": "Transform"}]})),
-            ("game/time", json!({"action": "step", "record": [{"resource": "Time<Virtual>", "path": ".nope"}]})),
-            ("game/time", json!({"action": "step", "until": {"resource": "Time<Virtual>", "path": ".context.paused", "op": "gt", "value": 1}})),
-            ("game/time", json!({"action": "step", "until": {"resource": "Time<Virtual>", "op": "zz", "value": 1}})),
-            ("game/time", json!({"action": "step", "until": {"resource": "Time<Virtual>"}})),
+            (
+                "game/time",
+                json!({"action": "step", "record": [{"resource": "NoSuchResource"}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "record": [{"component": "Transform"}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "record": [{"resource": "Time<Virtual>", "path": ".nope"}]}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "until": {"resource": "Time<Virtual>", "path": ".context.paused", "op": "gt", "value": 1}}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "until": {"resource": "Time<Virtual>", "op": "zz", "value": 1}}),
+            ),
+            (
+                "game/time",
+                json!({"action": "step", "until": {"resource": "Time<Virtual>"}}),
+            ),
         ];
         for (method, params) in mistakes {
             let err = call_err(harness, method, params.clone());
@@ -192,22 +271,44 @@ fn screenshot_get_crops_and_downscales_the_seeded_capture() {
                 .unwrap_or_else(|err| panic!("crop {crop}: {}", err.message));
             let view = call_ok(harness, "game/screenshot/get", json!({"path": seed}));
             assert!(view["png_base64"].is_string(), "crop {crop}: {view}");
-            assert_eq!(view["alignment"]["view"]["size"], json!(size), "crop {crop}: {view}");
+            assert_eq!(
+                view["alignment"]["view"]["size"],
+                json!(size),
+                "crop {crop}: {view}"
+            );
         }
         // A crop wholly outside the frame degrades to the corner pixel (the documented
         // intersection rule), never a panic.
-        harness.stage_capture(Some(&json!({"crop": [64, 48, 10, 10]}))).unwrap();
+        harness
+            .stage_capture(Some(&json!({"crop": [64, 48, 10, 10]})))
+            .unwrap();
         let view = call_ok(harness, "game/screenshot/get", json!({"path": seed}));
         assert_eq!(view["alignment"]["view"]["size"], json!([1, 1]), "{view}");
         // max_dimension is clamped to at least 64, so the 64x48 seed is served whole.
-        harness.stage_capture(Some(&json!({"max_dimension": 1}))).unwrap();
-        let view = call_ok(harness, "game/screenshot/get", json!({"path": seed, "refresh": true}));
+        harness
+            .stage_capture(Some(&json!({"max_dimension": 1})))
+            .unwrap();
+        let view = call_ok(
+            harness,
+            "game/screenshot/get",
+            json!({"path": seed, "refresh": true}),
+        );
         assert_eq!(view["alignment"]["view"]["size"], json!([64, 48]), "{view}");
-        for zero_size in [json!([0, 0, 0, 0]), json!([10, 10, 0, 5]), json!([1, 1, 4, 0.4])] {
-            let err = harness.stage_capture(Some(&json!({"crop": zero_size}))).unwrap_err();
+        for zero_size in [
+            json!([0, 0, 0, 0]),
+            json!([10, 10, 0, 5]),
+            json!([1, 1, 4, 0.4]),
+        ] {
+            let err = harness
+                .stage_capture(Some(&json!({"crop": zero_size})))
+                .unwrap_err();
             assert_eq!(err.code, error_codes::INVALID_PARAMS, "crop {zero_size}");
         }
-        assert!(harness.stage_capture(Some(&json!({"max_dimension": -1}))).is_err());
+        assert!(
+            harness
+                .stage_capture(Some(&json!({"max_dimension": -1})))
+                .is_err()
+        );
     });
 }
 
@@ -259,7 +360,9 @@ fn the_app_survives_a_long_random_session() {
         }
         let mut u = Unstructured::new(&bytes);
         for _ in 0..10 {
-            let Ok(method) = u.choose(harness.methods()).cloned() else { break };
+            let Ok(method) = u.choose(harness.methods()).cloned() else {
+                break;
+            };
             let params = fuzz::arbitrary_params(&mut u).unwrap_or(None);
             if let Err(err) = harness.call(&method, params) {
                 fuzz::assert_wellformed_error(&method, &err);
@@ -268,7 +371,11 @@ fn the_app_survives_a_long_random_session() {
         }
     }
     harness.reset();
-    let ui = call_ok(&mut harness, "game/ui", json!({"refresh": true, "text_contains": "play"}));
+    let ui = call_ok(
+        &mut harness,
+        "game/ui",
+        json!({"refresh": true, "text_contains": "play"}),
+    );
     assert_eq!(ui["nodes"].as_array().map(Vec::len), Some(1), "{ui}");
 }
 
@@ -279,9 +386,21 @@ fn the_app_survives_a_long_random_session() {
 fn a_reset_releases_presses_from_the_same_frame() {
     let mut harness = BrpHarness::new();
     for (method, press, reset) in [
-        ("game/keyboard", json!({"key": "KeyW"}), json!({"reset": true})),
-        ("game/mouse", json!({"input": "button", "button": "Left", "pressed": true}), json!({"input": "reset"})),
-        ("game/gamepad", json!({"input": "button", "button": "South", "pressed": true}), json!({"input": "reset"})),
+        (
+            "game/keyboard",
+            json!({"key": "KeyW"}),
+            json!({"reset": true}),
+        ),
+        (
+            "game/mouse",
+            json!({"input": "button", "button": "Left", "pressed": true}),
+            json!({"input": "reset"}),
+        ),
+        (
+            "game/gamepad",
+            json!({"input": "button", "button": "South", "pressed": true}),
+            json!({"input": "reset"}),
+        ),
     ] {
         call_ok(&mut harness, method, press);
         let answer = call_ok(&mut harness, method, reset);
@@ -289,8 +408,22 @@ fn a_reset_releases_presses_from_the_same_frame() {
         harness.update();
         harness.update();
         let world = harness.world_mut();
-        assert_eq!(world.resource::<ButtonInput<KeyCode>>().get_pressed().count(), 0, "{method}");
-        assert_eq!(world.resource::<ButtonInput<MouseButton>>().get_pressed().count(), 0, "{method}");
+        assert_eq!(
+            world
+                .resource::<ButtonInput<KeyCode>>()
+                .get_pressed()
+                .count(),
+            0,
+            "{method}"
+        );
+        assert_eq!(
+            world
+                .resource::<ButtonInput<MouseButton>>()
+                .get_pressed()
+                .count(),
+            0,
+            "{method}"
+        );
         let mut pads = world.query::<&bevy::input::gamepad::Gamepad>();
         for pad in pads.iter(world) {
             assert_eq!(pad.digital().get_pressed().count(), 0, "{method}");
@@ -309,16 +442,37 @@ fn wrongly_typed_fields_are_named() {
             ("game/ui", json!({"text_contains": 3}), "text_contains"),
             ("game/screenshot/get", json!({"refresh": 1}), "refresh"),
             ("game/screenshot/get", json!({"path": false}), "path"),
-            ("game/entities_on_screen", json!({"camera": "main"}), "camera"),
-            ("game/keyboard", json!({"key": "KeyW", "pressed": "no"}), "pressed"),
+            (
+                "game/entities_on_screen",
+                json!({"camera": "main"}),
+                "camera",
+            ),
+            (
+                "game/keyboard",
+                json!({"key": "KeyW", "pressed": "no"}),
+                "pressed",
+            ),
             ("game/mouse", json!({"input": "motion", "dx": "a"}), "dx"),
-            ("game/mouse", json!({"input": "wheel", "unit": "Furlong"}), "unit"),
-            ("game/gamepad", json!({"input": "axis", "axis": "LeftStickX", "value": "max"}), "value"),
+            (
+                "game/mouse",
+                json!({"input": "wheel", "unit": "Furlong"}),
+                "unit",
+            ),
+            (
+                "game/gamepad",
+                json!({"input": "axis", "axis": "LeftStickX", "value": "max"}),
+                "value",
+            ),
             ("game/plan_check", json!({"calls": "game/ui"}), "calls"),
         ];
         for (method, params, field) in cases {
             let err = harness.call(method, Some(params.clone())).unwrap_err();
-            assert_eq!(err.code, error_codes::INVALID_PARAMS, "{method} {params}: {}", err.message);
+            assert_eq!(
+                err.code,
+                error_codes::INVALID_PARAMS,
+                "{method} {params}: {}",
+                err.message
+            );
             assert!(
                 err.message.contains(field),
                 "{method} {params}: the error names {field}: {}",
@@ -327,7 +481,9 @@ fn wrongly_typed_fields_are_named() {
             harness.update();
         }
         // A missing variant tag and an unknown one list what is accepted.
-        let err = harness.call("game/mouse", Some(json!({"input": "teleport"}))).unwrap_err();
+        let err = harness
+            .call("game/mouse", Some(json!({"input": "teleport"})))
+            .unwrap_err();
         assert!(err.message.contains("move_to"), "{}", err.message);
         let err = harness.call("game/gamepad", Some(json!({}))).unwrap_err();
         assert!(err.message.contains("input"), "{}", err.message);
@@ -342,12 +498,17 @@ fn wrongly_typed_fields_are_named() {
 #[test]
 fn render_less_scene_projection_works() {
     let mut harness = BrpHarness::new();
-    let mesh = harness.world_mut().resource_mut::<Assets<Mesh>>().add(Cuboid::default());
+    let mesh = harness
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::default());
     // Right of the cube at the origin the camera looks at; off-center is what the all-zero
     // frustum culled.
-    harness
-        .world_mut()
-        .spawn((Name::new("right_cube"), Mesh3d(mesh), Transform::from_xyz(2.0, 0.0, 0.0)));
+    harness.world_mut().spawn((
+        Name::new("right_cube"),
+        Mesh3d(mesh),
+        Transform::from_xyz(2.0, 0.0, 0.0),
+    ));
     for _ in 0..3 {
         harness.update();
     }
@@ -359,11 +520,16 @@ fn render_less_scene_projection_works() {
         .find(|(name, _)| name.as_str() == "fuzz_camera")
         .expect("the scene camera has a Frustum");
     assert!(
-        frustum.half_spaces.iter().all(|half| half.normal_d() != Vec4::ZERO),
+        frustum
+            .half_spaces
+            .iter()
+            .all(|half| half.normal_d() != Vec4::ZERO),
         "the frustum is computed, not all zeros"
     );
 
-    let result = harness.call("game/entities_on_screen", Some(json!({}))).unwrap();
+    let result = harness
+        .call("game/entities_on_screen", Some(json!({})))
+        .unwrap();
     let center = |name: &str| -> Vec<f64> {
         let entry = result["entities"]
             .as_array()
@@ -374,6 +540,12 @@ fn render_less_scene_projection_works() {
         serde_json::from_value(entry["center"].clone()).unwrap()
     };
     let (origin, right) = (center("fuzz_cube"), center("right_cube"));
-    assert!((origin[0] - 640.0).abs() < 2.0 && (origin[1] - 400.0).abs() < 2.0, "{origin:?}");
-    assert!(right[0] > origin[0] + 100.0, "x = 2 projects right of center: {right:?}");
+    assert!(
+        (origin[0] - 640.0).abs() < 2.0 && (origin[1] - 400.0).abs() < 2.0,
+        "{origin:?}"
+    );
+    assert!(
+        right[0] > origin[0] + 100.0,
+        "x = 2 projects right of center: {right:?}"
+    );
 }

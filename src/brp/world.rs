@@ -52,13 +52,18 @@ pub(crate) fn resolve_type<'r>(
     name: &str,
     kind: TypeKind,
 ) -> Result<&'r TypeRegistration, BrpError> {
-    let candidates = || registry.iter().filter(move |registration| kind.matches(registration));
+    let candidates = || {
+        registry
+            .iter()
+            .filter(move |registration| kind.matches(registration))
+    };
     if let Some(exact) = candidates().find(|r| r.type_info().type_path() == name) {
         return Ok(exact);
     }
     let wanted = name.trim().to_lowercase();
-    let matches: Vec<&TypeRegistration> =
-        candidates().filter(|r| short_name(r).to_lowercase() == wanted).collect();
+    let matches: Vec<&TypeRegistration> = candidates()
+        .filter(|r| short_name(r).to_lowercase() == wanted)
+        .collect();
     match matches.as_slice() {
         [one] => Ok(one),
         [] => {
@@ -74,13 +79,19 @@ pub(crate) fn resolve_type<'r>(
             Err(invalid_params(format!(
                 "no registered {} named {name:?}{} (only reflected, registered types are visible)",
                 kind.noun(),
-                if close.is_empty() { String::new() } else { format!("; similar: {close:?}") },
+                if close.is_empty() {
+                    String::new()
+                } else {
+                    format!("; similar: {close:?}")
+                },
             )))
         }
         many => Err(invalid_params(format!(
             "{name:?} names several {}s; pass one full path: {:?}",
             kind.noun(),
-            many.iter().map(|r| r.type_info().type_path()).collect::<Vec<_>>()
+            many.iter()
+                .map(|r| r.type_info().type_path())
+                .collect::<Vec<_>>()
         ))),
     }
 }
@@ -102,7 +113,10 @@ pub(crate) struct FindParams {
 pub(crate) fn find_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     let params: FindParams = parse_params(params.0)?;
     let limit = params.limit.unwrap_or(50).min(MAX_FIND);
-    let needle = params.name_contains.as_deref().map(|n| n.trim().to_lowercase());
+    let needle = params
+        .name_contains
+        .as_deref()
+        .map(|n| n.trim().to_lowercase());
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
     let required: Vec<std::any::TypeId> = params
@@ -120,13 +134,20 @@ pub(crate) fn find_method(params: In<Option<serde_json::Value>>, world: &mut Wor
         let Ok(entity_ref) = world.get_entity(entity) else {
             continue;
         };
-        let name = entity_ref.get::<Name>().map(|name| name.as_str().to_owned());
+        let name = entity_ref
+            .get::<Name>()
+            .map(|name| name.as_str().to_owned());
         if let Some(needle) = &needle
-            && !name.as_deref().is_some_and(|name| name.to_lowercase().contains(needle))
+            && !name
+                .as_deref()
+                .is_some_and(|name| name.to_lowercase().contains(needle))
         {
             continue;
         }
-        if !required.iter().all(|&type_id| entity_ref.contains_type_id(type_id)) {
+        if !required
+            .iter()
+            .all(|&type_id| entity_ref.contains_type_id(type_id))
+        {
             continue;
         }
         total += 1;
@@ -141,7 +162,9 @@ pub(crate) fn find_method(params: In<Option<serde_json::Value>>, world: &mut Wor
         if params.components == Some(true) {
             let mut names: Vec<&str> = registry
                 .iter()
-                .filter(|r| TypeKind::Component.matches(r) && entity_ref.contains_type_id(r.type_id()))
+                .filter(|r| {
+                    TypeKind::Component.matches(r) && entity_ref.contains_type_id(r.type_id())
+                })
                 .map(short_name)
                 .collect();
             names.sort_unstable();
@@ -170,7 +193,10 @@ pub(crate) struct InspectParams {
 /// `.translation.x`) it answers just that value: `{entity, component, path, value}` (the
 /// component named by `component`, or the one entry of `components`) or `{resource, path,
 /// value}` — a small read for polling one number.
-pub(crate) fn inspect_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn inspect_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     let params: InspectParams = parse_params(params.0)?;
     if let Some(path) = params.path {
         let component = match (params.component, params.components) {
@@ -179,8 +205,13 @@ pub(crate) fn inspect_method(params: In<Option<serde_json::Value>>, world: &mut 
             (None, None) => None,
             _ => return Err(invalid_params("with path, name exactly one component")),
         };
-        let resolved = ValueRef { entity: params.entity, component, resource: params.resource, path }
-            .resolve(world)?;
+        let resolved = ValueRef {
+            entity: params.entity,
+            component,
+            resource: params.resource,
+            path,
+        }
+        .resolve(world)?;
         let value = resolved.read(world).map_err(invalid_params)?;
         let mut answer = resolved.label;
         answer["value"] = value;
@@ -191,12 +222,18 @@ pub(crate) fn inspect_method(params: In<Option<serde_json::Value>>, world: &mut 
         (None, list) => list,
         (Some(_), Some(_)) => return Err(invalid_params("pass component or components, not both")),
     };
-    let params = InspectParams { components, component: None, ..params };
+    let params = InspectParams {
+        components,
+        component: None,
+        ..params
+    };
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
     match (params.entity, params.resource) {
         (Some(_), Some(_)) => Err(invalid_params("pass entity or resource, not both")),
-        (Some(EntityParam(entity)), None) => inspect_entity(world, &registry, entity, params.components),
+        (Some(EntityParam(entity)), None) => {
+            inspect_entity(world, &registry, entity, params.components)
+        }
         (None, Some(name)) => {
             let registration = resolve_type(&registry, &name, TypeKind::Resource)?;
             let path = registration.type_info().type_path().to_owned();
@@ -248,7 +285,10 @@ fn inspect_entity(
         if !entity_ref.contains_type_id(registration.type_id()) {
             continue;
         }
-        if wanted.as_ref().is_some_and(|wanted| !wanted.contains(&registration.type_id())) {
+        if wanted
+            .as_ref()
+            .is_some_and(|wanted| !wanted.contains(&registration.type_id()))
+        {
             continue;
         }
         let Some(reflected) = registration
@@ -257,8 +297,10 @@ fn inspect_entity(
         else {
             continue;
         };
-        let serializer =
-            bevy::reflect::serde::TypedReflectSerializer::new(reflected.as_partial_reflect(), registry);
+        let serializer = bevy::reflect::serde::TypedReflectSerializer::new(
+            reflected.as_partial_reflect(),
+            registry,
+        );
         let value = serde_json::to_value(&serializer)
             .unwrap_or_else(|err| json!(format!("<not serializable: {err}>")));
         components.insert(short_name(registration).to_owned(), value);
@@ -273,7 +315,9 @@ fn inspect_entity(
             .filter(|r| !entity_ref.contains_type_id(r.type_id()))
             .map(short_name)
             .collect();
-        return Err(invalid_params(format!("entity {entity} has no {missing:?}")));
+        return Err(invalid_params(format!(
+            "entity {entity} has no {missing:?}"
+        )));
     }
     let total = entity_ref.archetype().component_count();
     let mut answer = json!({"entity": entity, "components": components});
@@ -314,12 +358,17 @@ pub(crate) fn set_method(params: In<Option<serde_json::Value>>, world: &mut Worl
                 .get_entity(entity)
                 .map_err(|_| invalid_params(format!("no entity {entity}")))?;
             if !entity_ref.contains_type_id(registration.type_id()) {
-                return Err(invalid_params(format!("entity {entity} has no {}", short_name(registration))));
+                return Err(invalid_params(format!(
+                    "entity {entity} has no {}",
+                    short_name(registration)
+                )));
             }
             let path = registration.type_info().type_path().to_owned();
             drop(registry);
             builtin::process_remote_mutate_components_request(
-                In(Some(json!({"entity": entity, "component": path, "path": params.path, "value": params.value}))),
+                In(Some(
+                    json!({"entity": entity, "component": path, "path": params.path, "value": params.value}),
+                )),
                 world,
             )?;
         }
@@ -328,7 +377,9 @@ pub(crate) fn set_method(params: In<Option<serde_json::Value>>, world: &mut Worl
             let path = registration.type_info().type_path().to_owned();
             drop(registry);
             builtin::process_remote_mutate_resources_request(
-                In(Some(json!({"resource": path, "path": params.path, "value": params.value}))),
+                In(Some(
+                    json!({"resource": path, "path": params.path, "value": params.value}),
+                )),
                 world,
             )?;
         }
@@ -382,7 +433,11 @@ impl ValueRef {
             }
             (None, None, Some(resource)) => {
                 let registration = resolve_type(&registry, resource, TypeKind::Resource)?;
-                (None, registration, json!({"resource": short_name(registration), "path": self.path}))
+                (
+                    None,
+                    registration,
+                    json!({"resource": short_name(registration), "path": self.path}),
+                )
             }
             _ => {
                 return Err(invalid_params(
@@ -405,13 +460,22 @@ impl ValueRef {
 impl ResolvedValue {
     /// The value now, as JSON. `Err` when the entity, the component or the path is gone.
     pub(crate) fn read(&self, world: &World) -> Result<serde_json::Value, String> {
-        let registry = world.get_resource::<AppTypeRegistry>().ok_or("no type registry")?.read();
+        let registry = world
+            .get_resource::<AppTypeRegistry>()
+            .ok_or("no type registry")?
+            .read();
         self.read_with(world, &registry)
     }
 
     /// [`Self::read`] with the registry already locked.
-    fn read_with(&self, world: &World, registry: &TypeRegistry) -> Result<serde_json::Value, String> {
-        let registration = registry.get(self.type_id).ok_or("type no longer registered")?;
+    fn read_with(
+        &self,
+        world: &World,
+        registry: &TypeRegistry,
+    ) -> Result<serde_json::Value, String> {
+        let registration = registry
+            .get(self.type_id)
+            .ok_or("type no longer registered")?;
         let name = short_name(registration);
         let holder = match self.entity {
             Some(entity) => entity,
@@ -437,7 +501,8 @@ impl ResolvedValue {
                 .map_err(|err| format!("{name} has no path {:?}: {err}", self.path))?
         };
         let serializer = bevy::reflect::serde::TypedReflectSerializer::new(value, registry);
-        serde_json::to_value(&serializer).map_err(|err| format!("{name}{} is not serializable: {err}", self.path))
+        serde_json::to_value(&serializer)
+            .map_err(|err| format!("{name}{} is not serializable: {err}", self.path))
     }
 }
 
@@ -446,15 +511,55 @@ impl ResolvedValue {
 /// test). A crate bevy adds later shows up in the snapshot until it is listed here —
 /// harmless, the snapshot is capped.
 const ENGINE_CRATES: &[&str] = &[
-    "bevy", "bevy_a11y", "bevy_animation", "bevy_anti_alias", "bevy_app", "bevy_asset",
-    "bevy_audio", "bevy_camera", "bevy_clipboard", "bevy_color", "bevy_core_pipeline",
-    "bevy_dev_tools", "bevy_diagnostic", "bevy_ecs", "bevy_feathers", "bevy_gilrs",
-    "bevy_gizmos", "bevy_gizmos_render", "bevy_gltf", "bevy_image", "bevy_input",
-    "bevy_input_focus", "bevy_light", "bevy_log", "bevy_material", "bevy_math", "bevy_mesh",
-    "bevy_pbr", "bevy_picking", "bevy_post_process", "bevy_reflect", "bevy_remote",
-    "bevy_render", "bevy_scene", "bevy_shader", "bevy_sprite", "bevy_sprite_render",
-    "bevy_state", "bevy_text", "bevy_time", "bevy_transform", "bevy_ui", "bevy_ui_render",
-    "bevy_ui_widgets", "bevy_window", "bevy_winit", "core", "alloc", "std",
+    "bevy",
+    "bevy_a11y",
+    "bevy_animation",
+    "bevy_anti_alias",
+    "bevy_app",
+    "bevy_asset",
+    "bevy_audio",
+    "bevy_camera",
+    "bevy_clipboard",
+    "bevy_color",
+    "bevy_core_pipeline",
+    "bevy_dev_tools",
+    "bevy_diagnostic",
+    "bevy_ecs",
+    "bevy_feathers",
+    "bevy_gilrs",
+    "bevy_gizmos",
+    "bevy_gizmos_render",
+    "bevy_gltf",
+    "bevy_image",
+    "bevy_input",
+    "bevy_input_focus",
+    "bevy_light",
+    "bevy_log",
+    "bevy_material",
+    "bevy_math",
+    "bevy_mesh",
+    "bevy_pbr",
+    "bevy_picking",
+    "bevy_post_process",
+    "bevy_reflect",
+    "bevy_remote",
+    "bevy_render",
+    "bevy_scene",
+    "bevy_shader",
+    "bevy_sprite",
+    "bevy_sprite_render",
+    "bevy_state",
+    "bevy_text",
+    "bevy_time",
+    "bevy_transform",
+    "bevy_ui",
+    "bevy_ui_render",
+    "bevy_ui_widgets",
+    "bevy_window",
+    "bevy_winit",
+    "core",
+    "alloc",
+    "std",
 ];
 
 /// The most resources the default `game/state` snapshot reports.
@@ -497,15 +602,22 @@ pub(crate) fn default_state_snapshot(world: &World) -> serde_json::Value {
             label: serde_json::Value::Null,
         };
         // Absent (not inserted) or unserializable: nothing to report.
-        let Ok(value) = resolved.read_with(world, &registry) else { continue };
+        let Ok(value) = resolved.read_with(world, &registry) else {
+            continue;
+        };
         let name = short_name(registration);
-        if let Some(inner) = name.strip_prefix("State<").and_then(|rest| rest.strip_suffix('>')) {
+        if let Some(inner) = name
+            .strip_prefix("State<")
+            .and_then(|rest| rest.strip_suffix('>'))
+        {
             states.insert(inner.to_owned(), value);
             continue;
         }
         if resources.len() + large.len() >= DEFAULT_STATE_RESOURCES {
             skipped += 1;
-        } else if serde_json::to_string(&value).map_or(usize::MAX, |text| text.len()) > DEFAULT_STATE_VALUE_BYTES {
+        } else if serde_json::to_string(&value).map_or(usize::MAX, |text| text.len())
+            > DEFAULT_STATE_VALUE_BYTES
+        {
             large.push(name);
         } else {
             resources.insert(name.to_owned(), value);

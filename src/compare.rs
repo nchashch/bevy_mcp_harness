@@ -48,7 +48,9 @@ pub(crate) fn compare_op(op: &str, actual: &Value, expected: &Value) -> Result<b
         "ne" => Ok(!values_equal(actual, expected)),
         "gt" | "gte" | "lt" | "lte" => {
             let (Some(x), Some(y)) = (actual.as_f64(), expected.as_f64()) else {
-                return Err(format!("op {op:?} compares numbers; got {actual} and {expected}"));
+                return Err(format!(
+                    "op {op:?} compares numbers; got {actual} and {expected}"
+                ));
             };
             Ok(match op {
                 "gt" => x > y,

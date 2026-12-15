@@ -196,15 +196,15 @@ fn render_debug_mode_table_round_trips_every_mode() {
     assert!(render_debug::parse_mode("physics").is_err());
 
     // Prepass requirements per mode (the deferred-runner's warm-up contract).
-    assert!(render_debug::required_prepasses(&RenderDebugMode::Depth)
-        .contains(&"DepthPrepass"));
+    assert!(render_debug::required_prepasses(&RenderDebugMode::Depth).contains(&"DepthPrepass"));
+    assert!(render_debug::required_prepasses(&RenderDebugMode::Normal).contains(&"NormalPrepass"));
     assert!(
-        render_debug::required_prepasses(&RenderDebugMode::Normal).contains(&"NormalPrepass")
+        render_debug::required_prepasses(&RenderDebugMode::MotionVectors)
+            .contains(&"MotionVectorPrepass")
     );
-    assert!(render_debug::required_prepasses(&RenderDebugMode::MotionVectors)
-        .contains(&"MotionVectorPrepass"));
-    assert!(render_debug::required_prepasses(&RenderDebugMode::Deferred)
-        .contains(&"DeferredPrepass"));
+    assert!(
+        render_debug::required_prepasses(&RenderDebugMode::Deferred).contains(&"DeferredPrepass")
+    );
     assert!(
         render_debug::required_prepasses(&RenderDebugMode::DepthPyramid { mip_level: 2 })
             .contains(&"DepthPrepass")
@@ -217,9 +217,15 @@ fn render_debug_mode_table_round_trips_every_mode() {
 
 #[test]
 fn parse_crop_accepts_valid_rects_and_rounds() {
-    assert_eq!(super::parse_crop(&json!([10, 20, 300, 400])), Some([10, 20, 300, 400]));
+    assert_eq!(
+        super::parse_crop(&json!([10, 20, 300, 400])),
+        Some([10, 20, 300, 400])
+    );
     // Floats round to pixels.
-    assert_eq!(super::parse_crop(&json!([10.4, 20.6, 0.5, 1.5])), Some([10, 21, 1, 2]));
+    assert_eq!(
+        super::parse_crop(&json!([10.4, 20.6, 0.5, 1.5])),
+        Some([10, 21, 1, 2])
+    );
     // A zero-size crop (after rounding) is rejected: it used to be served as a 1×1 image
     // with a meaningless coordinate_scale.
     assert_eq!(super::parse_crop(&json!([0, 0, 0, 0])), None);
@@ -232,7 +238,11 @@ fn parse_crop_rejects_malformed_input() {
     assert_eq!(super::parse_crop(&json!([1, 2, 3])), None, "wrong length");
     assert_eq!(super::parse_crop(&json!([1, 2, 3, 4, 5])), None, "too long");
     assert_eq!(super::parse_crop(&json!([-1, 0, 0, 0])), None, "negative");
-    assert_eq!(super::parse_crop(&json!([0, 0, 0, "x"])), None, "non-numeric");
+    assert_eq!(
+        super::parse_crop(&json!([0, 0, 0, "x"])),
+        None,
+        "non-numeric"
+    );
     // Non-finite floats are rejected (a NaN crop would poison every later comparison).
     assert_eq!(super::parse_crop(&json!([0, 0, 0, f64::NAN])), None);
     assert_eq!(super::parse_crop(&json!([0, 0, f64::INFINITY, 1])), None);
@@ -325,8 +335,7 @@ fn served_view_applies_crop_before_resize() {
     let png = tiny_png(320, 160);
     // Cropping a 160x160 region then asking for 64: the crop's long edge (160) is what scales,
     // not the frame's — a cropped region keeps full effective resolution.
-    let (bytes, size) =
-        super::encode_served_view(&png, Some([0, 0, 160, 160]), Some(64)).unwrap();
+    let (bytes, size) = super::encode_served_view(&png, Some([0, 0, 160, 160]), Some(64)).unwrap();
     let (w, h) = decode_dims(&bytes);
     assert_eq!((w, h), (64, 64));
     assert_eq!(size, [64, 64]);
@@ -349,7 +358,11 @@ fn alignment_unknowable_scale_without_capture_size() {
     // A downscaled view with no capture-size resource and no crop: the coordinate space is
     // unknowable — the harness reports null rather than guessing 1.0.
     assert_eq!(alignment["png_size"], json!([1280, 800]));
-    assert_eq!(alignment["capture_size"], json!(null), "no CaptureTarget resource");
+    assert_eq!(
+        alignment["capture_size"],
+        json!(null),
+        "no CaptureTarget resource"
+    );
     assert_eq!(alignment["view"]["size"], json!([640, 400]));
     assert_eq!(alignment["view"]["crop"], json!(null));
     assert_eq!(alignment["view"]["coordinate_scale"], json!(null));
@@ -423,20 +436,38 @@ fn ui_filter_parses_params() {
     let filter = |params: Option<serde_json::Value>| {
         super::parse_params::<super::UiParams>(params).map(|p| super::UiFilter::from_params(&p))
     };
-    let f = filter(Some(json!({"clickable_only": true, "text_contains": "  Play  "}))).unwrap();
+    let f = filter(Some(
+        json!({"clickable_only": true, "text_contains": "  Play  "}),
+    ))
+    .unwrap();
     assert!(f.clickable_only);
-    assert_eq!(f.text_contains.as_deref(), Some("play"), "trimmed and lowercased");
+    assert_eq!(
+        f.text_contains.as_deref(),
+        Some("play"),
+        "trimmed and lowercased"
+    );
     let f = filter(Some(json!({"text_contains": ""}))).unwrap();
     assert!(!f.clickable_only);
     assert_eq!(f.text_contains, None, "empty string means no filter");
-    for empty in [Some(json!({})), None, Some(serde_json::Value::Null), Some(json!({"text_contains": null}))] {
+    for empty in [
+        Some(json!({})),
+        None,
+        Some(serde_json::Value::Null),
+        Some(json!({"text_contains": null})),
+    ] {
         let f = filter(empty.clone()).unwrap();
         assert!(!f.clickable_only && f.text_contains.is_none(), "{empty:?}");
     }
     // A wrongly typed filter is the caller's mistake, named — it used to be silently ignored.
-    let err = filter(Some(json!({"clickable_only": "yes"}))).err().expect("an error");
+    let err = filter(Some(json!({"clickable_only": "yes"})))
+        .err()
+        .expect("an error");
     assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS);
-    assert!(err.message.starts_with("clickable_only: invalid type"), "{}", err.message);
+    assert!(
+        err.message.starts_with("clickable_only: invalid type"),
+        "{}",
+        err.message
+    );
 }
 
 /// `game/ui`'s filter as the handler builds it.
@@ -452,18 +483,29 @@ fn ui_filter_keeps_semantics() {
 
     let clickable = ui_filter(Some(json!({"clickable_only": true})));
     assert!(clickable.keeps(None, true));
-    assert!(!clickable.keeps(Some("Play"), false), "non-clickable dropped");
+    assert!(
+        !clickable.keeps(Some("Play"), false),
+        "non-clickable dropped"
+    );
 
     let text = ui_filter(Some(json!({"text_contains": "play"})));
     assert!(text.keeps(Some("PLAY"), false), "case-insensitive");
     assert!(text.keeps(Some("Replay"), false), "substring");
     assert!(!text.keeps(Some("Pause"), false));
     assert!(!text.keeps(None, false), "no text, no match");
-    assert!(!text.keeps(None, true), "clickable without text still filtered");
+    assert!(
+        !text.keeps(None, true),
+        "clickable without text still filtered"
+    );
 
-    let both = ui_filter(Some(json!({"clickable_only": true, "text_contains": "play"})));
+    let both = ui_filter(Some(
+        json!({"clickable_only": true, "text_contains": "play"}),
+    ));
     assert!(both.keeps(Some("Play"), true), "both conditions met");
-    assert!(!both.keeps(Some("Play"), false), "text matches but not clickable");
+    assert!(
+        !both.keeps(Some("Play"), false),
+        "text matches but not clickable"
+    );
     assert!(!both.keeps(Some("Pause"), true));
 }
 
@@ -593,7 +635,10 @@ fn dump_ui(world: &mut World, params: serde_json::Value) -> serde_json::Value {
 }
 
 fn rows(dump: &serde_json::Value) -> Vec<&serde_json::Value> {
-    dump["nodes"].as_array().map(|nodes| nodes.iter().collect()).unwrap_or_default()
+    dump["nodes"]
+        .as_array()
+        .map(|nodes| nodes.iter().collect())
+        .unwrap_or_default()
 }
 
 fn row<'a>(dump: &'a serde_json::Value, text: &str) -> &'a serde_json::Value {
@@ -709,9 +754,15 @@ fn dump_reads_legacy_interaction() {
     // frame for nodes the cursor isn't over — same live behavior as a real host.
     let (button, _) = button_and_label(app.world_mut());
     #[expect(deprecated)]
-    app.world_mut().entity_mut(button).insert(bevy::ui::Interaction::Hovered);
+    app.world_mut()
+        .entity_mut(button)
+        .insert(bevy::ui::Interaction::Hovered);
     let dump = dump_ui(app.world_mut(), json!({}));
-    assert_eq!(row(&dump, "Play")["interaction"], json!("Hovered"), "dump: {dump}");
+    assert_eq!(
+        row(&dump, "Play")["interaction"],
+        json!("Hovered"),
+        "dump: {dump}"
+    );
 }
 
 /// The fold must not hide a pressed state behind a stronger-looking sibling, and Pressed
@@ -751,9 +802,15 @@ fn dump_filters_and_unchanged_suppression() {
     let dump = dump_ui(app.world_mut(), json!({"clickable_only": true}));
     assert_eq!(rows(&dump).len(), 1);
     // text_contains: hit and miss.
-    let dump = dump_ui(app.world_mut(), json!({"refresh": true, "text_contains": "play"}));
+    let dump = dump_ui(
+        app.world_mut(),
+        json!({"refresh": true, "text_contains": "play"}),
+    );
     assert_eq!(rows(&dump).len(), 1);
-    let dump = dump_ui(app.world_mut(), json!({"refresh": true, "text_contains": "pause"}));
+    let dump = dump_ui(
+        app.world_mut(),
+        json!({"refresh": true, "text_contains": "pause"}),
+    );
     assert_eq!(rows(&dump).len(), 0);
 
     // Unchanged suppression: an identical re-read omits `nodes`; a state change re-serves.
@@ -952,9 +1009,27 @@ fn projection_projects_local_aabbs_through_the_world_transform() {
 fn projection_sorts_nearest_first_and_excludes_behind_camera() {
     let mut world = World::new();
     projection_camera(&mut world);
-    aabb_entity(&mut world, "near", Vec3::new(0.0, 0.0, -2.0), Vec3::ZERO, 1.0);
-    aabb_entity(&mut world, "far", Vec3::new(0.0, 0.0, -6.0), Vec3::ZERO, 1.0);
-    aabb_entity(&mut world, "behind", Vec3::new(0.0, 0.0, 2.0), Vec3::ZERO, 1.0);
+    aabb_entity(
+        &mut world,
+        "near",
+        Vec3::new(0.0, 0.0, -2.0),
+        Vec3::ZERO,
+        1.0,
+    );
+    aabb_entity(
+        &mut world,
+        "far",
+        Vec3::new(0.0, 0.0, -6.0),
+        Vec3::ZERO,
+        1.0,
+    );
+    aabb_entity(
+        &mut world,
+        "behind",
+        Vec3::new(0.0, 0.0, 2.0),
+        Vec3::ZERO,
+        1.0,
+    );
     let entities = visible_entities(&mut world);
     assert_eq!(
         entities.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(),
@@ -975,7 +1050,13 @@ fn projection_projects_all_corners_for_2d_bbox() {
     // Half extent 0.5 at depth 2, centered: corners span z ∈ [-2.5, -1.5], x/y ∈ ±0.5. The
     // bbox comes from the WIDEST projection — the near face (depth 1.5): ndc ±0.5/1.5 →
     // px 33.3..66.7 on the 100px viewport. (The center projects to 50,50.)
-    aabb_entity(&mut world, "cube", Vec3::new(0.0, 0.0, -2.0), Vec3::ZERO, 0.5);
+    aabb_entity(
+        &mut world,
+        "cube",
+        Vec3::new(0.0, 0.0, -2.0),
+        Vec3::ZERO,
+        0.5,
+    );
     let entities = visible_entities(&mut world);
     let (_, center, bbox, _) = &entities[0];
     assert!((center[0] - 50.0).abs() < 2.0);
@@ -994,8 +1075,20 @@ fn projection_projects_all_corners_for_2d_bbox() {
 fn projection_excludes_invisible_entities() {
     let mut world = World::new();
     projection_camera(&mut world);
-    let visible = aabb_entity(&mut world, "visible", Vec3::new(0.0, 0.0, -2.0), Vec3::ZERO, 1.0);
-    let hidden = aabb_entity(&mut world, "hidden", Vec3::new(0.0, 0.0, -3.0), Vec3::ZERO, 1.0);
+    let visible = aabb_entity(
+        &mut world,
+        "visible",
+        Vec3::new(0.0, 0.0, -2.0),
+        Vec3::ZERO,
+        1.0,
+    );
+    let hidden = aabb_entity(
+        &mut world,
+        "hidden",
+        Vec3::new(0.0, 0.0, -3.0),
+        Vec3::ZERO,
+        1.0,
+    );
     world.entity_mut(hidden).insert(InheritedVisibility::HIDDEN);
     let _ = visible;
     let entities = visible_entities(&mut world);
@@ -1034,29 +1127,40 @@ fn keyboard_mock_produces_press_and_release_edges() {
     super::keyboard_method(In(Some(json!({"key": "KeyW"}))), app.world_mut()).unwrap();
     app.update();
     let keys = app.world().resource::<ButtonInput<KeyCode>>();
-    assert!(keys.just_pressed(KeyCode::KeyW), "the frame after the call sees just_pressed");
+    assert!(
+        keys.just_pressed(KeyCode::KeyW),
+        "the frame after the call sees just_pressed"
+    );
     assert!(keys.pressed(KeyCode::KeyW));
     // The logical key comes along (US layout): `ButtonInput<Key>` sees the character.
-    let logical = app.world().resource::<ButtonInput<bevy::input::keyboard::Key>>();
+    let logical = app
+        .world()
+        .resource::<ButtonInput<bevy::input::keyboard::Key>>();
     assert!(logical.pressed(bevy::input::keyboard::Key::Character("w".into())));
 
     app.update();
     let keys = app.world().resource::<ButtonInput<KeyCode>>();
     assert!(!keys.just_pressed(KeyCode::KeyW), "an edge lasts one frame");
-    assert!(keys.pressed(KeyCode::KeyW), "level-triggered: held until released");
+    assert!(
+        keys.pressed(KeyCode::KeyW),
+        "level-triggered: held until released"
+    );
 
     super::keyboard_method(In(Some(json!({"reset": true}))), app.world_mut()).unwrap();
     app.update();
     let keys = app.world().resource::<ButtonInput<KeyCode>>();
-    assert!(keys.just_released(KeyCode::KeyW), "reset releases with a release edge");
+    assert!(
+        keys.just_released(KeyCode::KeyW),
+        "reset releases with a release edge"
+    );
     assert!(!keys.pressed(KeyCode::KeyW));
 }
 
 #[test]
 fn keyboard_mock_rejects_unknown_keys_as_invalid_params() {
     let mut app = booted_app();
-    let err = super::keyboard_method(In(Some(json!({"key": "KeyWW"}))), app.world_mut())
-        .unwrap_err();
+    let err =
+        super::keyboard_method(In(Some(json!({"key": "KeyWW"}))), app.world_mut()).unwrap_err();
     assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS);
 }
 
@@ -1076,22 +1180,50 @@ fn logical_keys_follow_a_us_layout() {
         super::logical_key_for(KeyCode::Digit7, "Digit7", false),
         (Key::Character("7".into()), Some("7".to_owned()))
     );
-    assert_eq!(super::logical_key_for(KeyCode::Digit1, "Digit1", true).1, Some("!".to_owned()));
-    assert_eq!(super::logical_key_for(KeyCode::Period, "Period", false).1, Some(".".to_owned()));
-    assert_eq!(super::logical_key_for(KeyCode::Slash, "Slash", true).1, Some("?".to_owned()));
-    assert_eq!(super::logical_key_for(KeyCode::Space, "Space", true).0, Key::Space);
-    assert_eq!(super::logical_key_for(KeyCode::ShiftLeft, "ShiftLeft", false).0, Key::Shift);
-    assert_eq!(super::logical_key_for(KeyCode::Escape, "Escape", false).0, Key::Escape);
-    assert_eq!(super::logical_key_for(KeyCode::ArrowUp, "ArrowUp", false).0, Key::ArrowUp);
-    assert_eq!(super::logical_key_for(KeyCode::Enter, "Enter", false).1, Some("\r".to_owned()));
+    assert_eq!(
+        super::logical_key_for(KeyCode::Digit1, "Digit1", true).1,
+        Some("!".to_owned())
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::Period, "Period", false).1,
+        Some(".".to_owned())
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::Slash, "Slash", true).1,
+        Some("?".to_owned())
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::Space, "Space", true).0,
+        Key::Space
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::ShiftLeft, "ShiftLeft", false).0,
+        Key::Shift
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::Escape, "Escape", false).0,
+        Key::Escape
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::ArrowUp, "ArrowUp", false).0,
+        Key::ArrowUp
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::Enter, "Enter", false).1,
+        Some("\r".to_owned())
+    );
 }
 
 #[test]
 fn every_printable_ascii_character_has_a_key_that_types_it() {
     for character in (' '..='~').chain(std::iter::once('A')) {
-        let (key, shift) = super::key_for_char(character)
-            .unwrap_or_else(|| panic!("no key types {character:?}"));
-        let name = serde_json::to_value(key).unwrap().as_str().unwrap().to_owned();
+        let (key, shift) =
+            super::key_for_char(character).unwrap_or_else(|| panic!("no key types {character:?}"));
+        let name = serde_json::to_value(key)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(
             super::logical_key_for(key, &name, shift).1,
             Some(character.to_string()),
@@ -1125,15 +1257,25 @@ fn gamepad_mock_sets_analog_and_digital_state() {
     app.update();
     let mut pads = app.world_mut().query::<&Gamepad>();
     let pad = pads.single(app.world()).unwrap();
-    assert_eq!(pad.get(GamepadButton::South), Some(1.0), "analog (bevy_enhanced_input reads it)");
-    assert!(pad.just_pressed(GamepadButton::South), "digital edge (Gamepad::just_pressed)");
+    assert_eq!(
+        pad.get(GamepadButton::South),
+        Some(1.0),
+        "analog (bevy_enhanced_input reads it)"
+    );
+    assert!(
+        pad.just_pressed(GamepadButton::South),
+        "digital edge (Gamepad::just_pressed)"
+    );
     assert!(pad.pressed(GamepadButton::South));
 
     let axis = json!({"input": "axis", "axis": "LeftStickX", "value": 0.8});
     super::gamepad_method(In(Some(axis)), app.world_mut()).unwrap();
     app.update();
     let pad = pads.single(app.world()).unwrap();
-    assert!(pad.get(GamepadAxis::LeftStickX).is_some_and(|value| value > 0.7));
+    assert!(
+        pad.get(GamepadAxis::LeftStickX)
+            .is_some_and(|value| value > 0.7)
+    );
 
     super::gamepad_method(In(Some(json!({"input": "reset"}))), app.world_mut()).unwrap();
     app.update();
@@ -1181,7 +1323,10 @@ fn screenshot_unchanged_suppression_keys_on_the_served_view() {
     };
 
     world.insert_resource(request(None, None));
-    assert!(poll(&mut world, json!({}))["png_base64"].is_string(), "first read serves the image");
+    assert!(
+        poll(&mut world, json!({}))["png_base64"].is_string(),
+        "first read serves the image"
+    );
     let again = poll(&mut world, json!({}));
     assert_eq!(again["unchanged"], json!(true));
     assert!(again.get("png_base64").is_none());
@@ -1189,7 +1334,10 @@ fn screenshot_unchanged_suppression_keys_on_the_served_view() {
 
     // Same file, different view: the agent has NOT seen this image.
     world.insert_resource(request(Some([0, 0, 8, 8]), None));
-    assert!(poll(&mut world, json!({}))["png_base64"].is_string(), "a crop is a new view");
+    assert!(
+        poll(&mut world, json!({}))["png_base64"].is_string(),
+        "a crop is a new view"
+    );
     world.insert_resource(request(None, Some(64)));
     // 32x16 fits within 64: the served view equals the full frame served first — but the
     // crop came in between, so this is again a new image to the agent.
@@ -1204,7 +1352,11 @@ fn screenshot_poll_by_path_waits_for_that_capture() {
     std::fs::write(dir.join("1-old.png"), tiny_png(4, 4)).unwrap();
     let pending = dir.join("2-new.png");
     let response = poll(&mut world, json!({"path": pending.display().to_string()}));
-    assert_eq!(response["ready"], json!(false), "the older capture on disk is not served");
+    assert_eq!(
+        response["ready"],
+        json!(false),
+        "the older capture on disk is not served"
+    );
     std::fs::write(&pending, tiny_png(4, 4)).unwrap();
     let response = poll(&mut world, json!({"path": pending.display().to_string()}));
     assert_eq!(response["ready"], json!(true));
@@ -1231,7 +1383,11 @@ fn capture_labels_are_sanitized_and_collisions_sort_after() {
         second.file_name() > first.file_name(),
         "a same-millisecond collision must sort AFTER the original: {first:?} vs {second:?}"
     );
-    assert_eq!(second.parent(), Some(dir.as_path()), "the label can't escape the directory");
+    assert_eq!(
+        second.parent(),
+        Some(dir.as_path()),
+        "the label can't escape the directory"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1256,7 +1412,10 @@ fn default_scene_camera_skips_the_bootstrap_ui_camera() {
     app.update(); // retargeted onto the offscreen target
     assert_eq!(super::default_scene_camera(app.world_mut()), Some(scene));
     let order = |app: &App, entity| app.world().get::<Camera>(entity).unwrap().order;
-    assert!(order(&app, bootstrap) > order(&app, scene), "the UI camera is drawn last");
+    assert!(
+        order(&app, bootstrap) > order(&app, scene),
+        "the UI camera is drawn last"
+    );
 }
 
 #[test]
@@ -1284,24 +1443,26 @@ fn dump_reports_widgets_and_clips_scrolled_rows() {
     let mut app = no_render_app();
     app.add_systems(Startup, |mut commands: Commands| {
         let list = commands
-            .spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(100.0),
-                    top: Val::Px(100.0),
-                    width: Val::Px(200.0),
-                    height: Val::Px(100.0),
-                    flex_direction: FlexDirection::Column,
-                    overflow: Overflow::scroll_y(),
-                    ..default()
-                },
-            ))
+            .spawn((Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(100.0),
+                top: Val::Px(100.0),
+                width: Val::Px(200.0),
+                height: Val::Px(100.0),
+                flex_direction: FlexDirection::Column,
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },))
             .id();
         for i in 0..6 {
             commands.spawn((
                 ChildOf(list),
                 bevy::ui_widgets::Button,
-                Node { height: Val::Px(40.0), flex_shrink: 0.0, ..default() },
+                Node {
+                    height: Val::Px(40.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
                 children![Text::new(format!("Row {i}"))],
             ));
         }
@@ -1313,10 +1474,26 @@ fn dump_reports_widgets_and_clips_scrolled_rows() {
             height: Val::Px(30.0),
             ..default()
         };
-        commands.spawn((Name::new("fullscreen"), Checkbox, bevy::ui::Checked, at(100.0)));
-        commands.spawn((Name::new("volume"), Slider::default(), SliderValue(42.0), SliderRange::new(0.0, 100.0), at(150.0)));
+        commands.spawn((
+            Name::new("fullscreen"),
+            Checkbox,
+            bevy::ui::Checked,
+            at(100.0),
+        ));
+        commands.spawn((
+            Name::new("volume"),
+            Slider::default(),
+            SliderValue(42.0),
+            SliderRange::new(0.0, 100.0),
+            at(150.0),
+        ));
         let field = commands
-            .spawn((Name::new("name_field"), TextInput, bevy::text::EditableText::new("Player"), at(200.0)))
+            .spawn((
+                Name::new("name_field"),
+                TextInput,
+                bevy::text::EditableText::new("Player"),
+                at(200.0),
+            ))
             .id();
         commands.insert_resource(bevy::input_focus::InputFocus::from_entity(field));
     });
@@ -1325,11 +1502,21 @@ fn dump_reports_widgets_and_clips_scrolled_rows() {
     }
     let dump = dump_ui(app.world_mut(), json!({"refresh": true}));
     let first = row(&dump, "Row 0");
-    assert_eq!((first["rect"].clone(), first["clipped"].clone()), (json!([100, 100, 200, 40]), json!(null)));
-    assert_eq!(first["clickable"], json!(true), "a widget button needs no host hook: {first}");
+    assert_eq!(
+        (first["rect"].clone(), first["clipped"].clone()),
+        (json!([100, 100, 200, 40]), json!(null))
+    );
+    assert_eq!(
+        first["clickable"],
+        json!(true),
+        "a widget button needs no host hook: {first}"
+    );
     assert_eq!(first["role"], json!("Button"));
     let cut = row(&dump, "Row 2");
-    assert_eq!((cut["rect"].clone(), cut["clipped"].clone()), (json!([100, 180, 200, 20]), json!(true)));
+    assert_eq!(
+        (cut["rect"].clone(), cut["clipped"].clone()),
+        (json!([100, 180, 200, 20]), json!(true))
+    );
     assert!(
         rows(&dump).iter().all(|row| row["text"] != json!("Row 3")),
         "a row scrolled fully out of view is not on screen: {}",
@@ -1344,14 +1531,26 @@ fn dump_reports_widgets_and_clips_scrolled_rows() {
             .clone()
     };
     let checkbox = by_name("fullscreen");
-    assert_eq!((checkbox["role"].clone(), checkbox["checked"].clone()), (json!("CheckBox"), json!(true)));
+    assert_eq!(
+        (checkbox["role"].clone(), checkbox["checked"].clone()),
+        (json!("CheckBox"), json!(true))
+    );
     assert_eq!(checkbox["clickable"], json!(true));
     let slider = by_name("volume");
-    assert_eq!((slider["role"].clone(), slider["value"].clone()), (json!("Slider"), json!(42.0)));
+    assert_eq!(
+        (slider["role"].clone(), slider["value"].clone()),
+        (json!("Slider"), json!(42.0))
+    );
     let field = by_name("name_field");
-    assert_eq!((field["value"].clone(), field["focused"].clone()), (json!("Player"), json!(true)));
+    assert_eq!(
+        (field["value"].clone(), field["focused"].clone()),
+        (json!("Player"), json!(true))
+    );
     // The text filter finds a field by its contents.
-    let found = dump_ui(app.world_mut(), json!({"text_contains": "playe", "refresh": true}));
+    let found = dump_ui(
+        app.world_mut(),
+        json!({"text_contains": "playe", "refresh": true}),
+    );
     assert_eq!(rows(&found).len(), 1, "{found}");
 }
 
@@ -1360,8 +1559,14 @@ fn visible_rect_cuts_to_clip_and_frame() {
     use bevy::math::Rect;
     let layout = Rect::new(-10.0, 50.0, 30.0, 90.0);
     let frame = Some(UVec2::new(100, 100));
-    assert_eq!(super::visible_rect(layout, None, frame), Some(Rect::new(0.0, 50.0, 30.0, 90.0)));
-    assert_eq!(super::visible_rect(Rect::new(120.0, 0.0, 130.0, 10.0), None, frame), None);
+    assert_eq!(
+        super::visible_rect(layout, None, frame),
+        Some(Rect::new(0.0, 50.0, 30.0, 90.0))
+    );
+    assert_eq!(
+        super::visible_rect(Rect::new(120.0, 0.0, 130.0, 10.0), None, frame),
+        None
+    );
     let clipped = bevy::ui::CalculatedClip::FullyClipped;
     assert_eq!(super::visible_rect(layout, Some(&clipped), frame), None);
 }
@@ -1371,7 +1576,9 @@ fn visible_rect_cuts_to_clip_and_frame() {
 #[test]
 fn time_method_validates_and_steps_exact_frames() {
     let mut app = booted_app();
-    let call = |app: &mut App, params: serde_json::Value| super::time_method(In(Some(params)), app.world_mut());
+    let call = |app: &mut App, params: serde_json::Value| {
+        super::time_method(In(Some(params)), app.world_mut())
+    };
     for bad in [
         json!({"action": "speed", "speed": -1.0}),
         json!({"action": "speed"}),
@@ -1382,24 +1589,46 @@ fn time_method_validates_and_steps_exact_frames() {
         json!({"action": "rewind"}),
     ] {
         let err = call(&mut app, bad.clone()).expect_err(&bad.to_string());
-        assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS, "{bad}: {}", err.message);
+        assert_eq!(
+            err.code,
+            bevy::remote::error_codes::INVALID_PARAMS,
+            "{bad}: {}",
+            err.message
+        );
     }
     let paused = call(&mut app, json!({"action": "pause"})).unwrap();
     assert_eq!(paused["paused"], json!(true));
     let start = paused["elapsed_secs"].as_f64().unwrap();
     app.update();
-    assert_eq!(call(&mut app, json!({})).unwrap()["elapsed_secs"].as_f64(), Some(start), "paused");
+    assert_eq!(
+        call(&mut app, json!({})).unwrap()["elapsed_secs"].as_f64(),
+        Some(start),
+        "paused"
+    );
 
-    let stepping = call(&mut app, json!({"action": "step", "frames": 3, "frame_ms": 20.0})).unwrap();
+    let stepping = call(
+        &mut app,
+        json!({"action": "step", "frames": 3, "frame_ms": 20.0}),
+    )
+    .unwrap();
     assert_eq!(stepping["stepping"], json!(3));
-    assert!(call(&mut app, json!({"action": "step"})).is_err(), "one step at a time");
+    assert!(
+        call(&mut app, json!({"action": "step"})).is_err(),
+        "one step at a time"
+    );
     for _ in 0..6 {
         app.update();
     }
     let done = call(&mut app, json!({})).unwrap();
-    assert_eq!((done["stepping"].clone(), done["paused"].clone()), (json!(0), json!(true)));
+    assert_eq!(
+        (done["stepping"].clone(), done["paused"].clone()),
+        (json!(0), json!(true))
+    );
     let advanced = done["elapsed_secs"].as_f64().unwrap() - start;
-    assert!((advanced - 0.06).abs() < 1e-9, "3 frames of 20 ms, then paused again: {advanced}");
+    assert!(
+        (advanced - 0.06).abs() < 1e-9,
+        "3 frames of 20 ms, then paused again: {advanced}"
+    );
 }
 
 /// A `peek` read (an MCP tool's own check) neither answers `unchanged` nor counts as seen:
@@ -1415,9 +1644,15 @@ fn peek_reads_leave_the_unchanged_suppression_alone() {
     }
     let world = app.world_mut();
     assert!(dump_ui(world, json!({"peek": true}))["nodes"].is_array());
-    assert!(dump_ui(world, json!({"peek": true}))["nodes"].is_array(), "peek never suppresses");
+    assert!(
+        dump_ui(world, json!({"peek": true}))["nodes"].is_array(),
+        "peek never suppresses"
+    );
     let first = dump_ui(world, json!({}));
-    assert!(first["nodes"].is_array(), "the agent's first read is full after peeks: {first}");
+    assert!(
+        first["nodes"].is_array(),
+        "the agent's first read is full after peeks: {first}"
+    );
     assert_eq!(dump_ui(world, json!({}))["unchanged"], json!(true));
 }
 
@@ -1449,7 +1684,8 @@ fn counting_app() -> App {
 }
 
 fn time_call(app: &mut App, params: serde_json::Value) -> serde_json::Value {
-    super::time_method(In(Some(params)), app.world_mut()).unwrap_or_else(|err| panic!("{}", err.message))
+    super::time_method(In(Some(params)), app.world_mut())
+        .unwrap_or_else(|err| panic!("{}", err.message))
 }
 
 fn run_step(app: &mut App, params: serde_json::Value) -> serde_json::Value {
@@ -1477,7 +1713,11 @@ fn step_scripts_inputs_by_frame_records_and_stops_on_until() {
     );
     assert_eq!(report["stopped_by"], json!("frames"), "{report}");
     assert_eq!(report["frames_run"], json!(6));
-    assert_eq!(report["recorded"][0]["values"], json!([0, 1, 2, 3, 3, 3, 3]), "{report}");
+    assert_eq!(
+        report["recorded"][0]["values"],
+        json!([0, 1, 2, 3, 3, 3, 3]),
+        "{report}"
+    );
     assert_eq!(report["recorded"][0]["resource"], json!("HeldFrames"));
 
     // Until: stops after the first frame on which the value holds, not at `frames`.
@@ -1486,13 +1726,25 @@ fn step_scripts_inputs_by_frame_records_and_stops_on_until() {
         json!({"action": "step", "frames": 50, "hold_keys": ["KeyW"],
                "until": {"resource": "HeldFrames", "path": ".0", "op": "gte", "value": 6}}),
     );
-    assert_eq!((report["stopped_by"].clone(), report["frames_run"].clone()), (json!("until"), json!(3)), "{report}");
-    let read = super::inspect_method(In(Some(json!({"resource": "HeldFrames", "path": ".0"}))), app.world_mut()).unwrap();
+    assert_eq!(
+        (report["stopped_by"].clone(), report["frames_run"].clone()),
+        (json!("until"), json!(3)),
+        "{report}"
+    );
+    let read = super::inspect_method(
+        In(Some(json!({"resource": "HeldFrames", "path": ".0"}))),
+        app.world_mut(),
+    )
+    .unwrap();
     assert_eq!(read["value"], json!(6), "{read}");
     // Paused afterwards, and hold_keys released even though `until` ended the step.
     app.update();
     app.update();
-    assert!(!app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyW));
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyW)
+    );
     assert_eq!(time_call(&mut app, json!({}))["paused"], json!(true));
 
     // Pausing mid-step cancels it and says so.
@@ -1507,13 +1759,35 @@ fn step_scripts_inputs_by_frame_records_and_stops_on_until() {
 fn inspect_reads_one_value_at_a_reflect_path() {
     let mut app = counting_app();
     let world = app.world_mut();
-    let inspect = |world: &mut World, params: serde_json::Value| super::inspect_method(In(Some(params)), world);
-    assert_eq!(inspect(world, json!({"resource": "HeldFrames", "path": ""})).unwrap()["value"], json!(0));
-    let camera = world.query_filtered::<Entity, With<Camera>>().iter(world).next().unwrap();
-    let x = inspect(world, json!({"entity": camera.to_bits(), "component": "Transform", "path": ".translation.x"})).unwrap();
+    let inspect = |world: &mut World, params: serde_json::Value| {
+        super::inspect_method(In(Some(params)), world)
+    };
+    assert_eq!(
+        inspect(world, json!({"resource": "HeldFrames", "path": ""})).unwrap()["value"],
+        json!(0)
+    );
+    let camera = world
+        .query_filtered::<Entity, With<Camera>>()
+        .iter(world)
+        .next()
+        .unwrap();
+    let x = inspect(
+        world,
+        json!({"entity": camera.to_bits(), "component": "Transform", "path": ".translation.x"}),
+    )
+    .unwrap();
     assert_eq!(x["value"], json!(0.0), "{x}");
-    let err = inspect(world, json!({"entity": camera.to_bits(), "component": "Transform", "path": ".nope"})).unwrap_err();
-    assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS, "{}", err.message);
+    let err = inspect(
+        world,
+        json!({"entity": camera.to_bits(), "component": "Transform", "path": ".nope"}),
+    )
+    .unwrap_err();
+    assert_eq!(
+        err.code,
+        bevy::remote::error_codes::INVALID_PARAMS,
+        "{}",
+        err.message
+    );
 }
 
 #[test]
@@ -1523,10 +1797,16 @@ fn default_state_snapshot_reports_the_games_reflected_resources() {
     assert_eq!(snapshot["resources"]["HeldFrames"], json!(0), "{snapshot}");
     let resources = snapshot["resources"].as_object().unwrap();
     assert!(
-        resources.keys().all(|name| !name.starts_with("Time") && !name.contains("Mcp")),
+        resources
+            .keys()
+            .all(|name| !name.starts_with("Time") && !name.contains("Mcp")),
         "bevy's and the harness's resources are left out: {snapshot}"
     );
-    assert_eq!(super::game_state_snapshot(&mut World::new()), json!({}), "no registry, no panic");
+    assert_eq!(
+        super::game_state_snapshot(&mut World::new()),
+        json!({}),
+        "no registry, no panic"
+    );
 }
 
 #[test]
@@ -1542,21 +1822,56 @@ fn log_capture_keeps_the_games_events_and_reads_on_per_client() {
         bevy::log::error!(target: "my_game", "texture missing");
     });
     let world = app.world_mut();
-    let logs = |world: &mut World, params: serde_json::Value| super::logs_method(In(Some(params)), world).unwrap();
+    let logs = |world: &mut World, params: serde_json::Value| {
+        super::logs_method(In(Some(params)), world).unwrap()
+    };
     let first = logs(world, json!({"client": "a"}));
-    let messages: Vec<&str> = first["entries"].as_array().unwrap().iter().map(|e| e["message"].as_str().unwrap()).collect();
-    assert_eq!(messages, ["player died hp=0", "texture missing"], "warn and up, rmcp left out: {first}");
+    let messages: Vec<&str> = first["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        messages,
+        ["player died hp=0", "texture missing"],
+        "warn and up, rmcp left out: {first}"
+    );
     assert_eq!(first["entries"][0]["level"], json!("warn"));
-    assert_eq!(logs(world, json!({"client": "a"}))["entries"], json!([]), "read on from the cursor");
-    assert_eq!(logs(world, json!({"client": "b", "level": "info"}))["entries"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        logs(world, json!({"client": "a"}))["entries"],
+        json!([]),
+        "read on from the cursor"
+    );
+    assert_eq!(
+        logs(world, json!({"client": "b", "level": "info"}))["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
     let filtered = logs(world, json!({"client": "c", "contains": "TEXTURE"}));
-    assert_eq!(filtered["entries"].as_array().unwrap().len(), 1, "{filtered}");
+    assert_eq!(
+        filtered["entries"].as_array().unwrap().len(),
+        1,
+        "{filtered}"
+    );
     let limited = logs(world, json!({"since": 0, "level": "trace", "limit": 1}));
-    assert_eq!((limited["entries"][0]["message"].clone(), limited["omitted"].clone()), (json!("texture missing"), json!(2)));
+    assert_eq!(
+        (
+            limited["entries"][0]["message"].clone(),
+            limited["omitted"].clone()
+        ),
+        (json!("texture missing"), json!(2))
+    );
 
     let mut plain = World::new();
     let err = super::logs_method(In(None), &mut plain).unwrap_err();
-    assert!(err.message.contains("log_capture_layer"), "says how to turn it on: {}", err.message);
+    assert!(
+        err.message.contains("log_capture_layer"),
+        "says how to turn it on: {}",
+        err.message
+    );
 }
 
 #[test]
@@ -1568,7 +1883,11 @@ fn ui_reads_are_per_client_and_answer_with_diffs() {
         for i in 0..6 {
             commands.spawn((
                 Text::new(format!("Label {i}")),
-                Node { position_type: PositionType::Absolute, top: Val::Px(30.0 * i as f32), ..default() },
+                Node {
+                    position_type: PositionType::Absolute,
+                    top: Val::Px(30.0 * i as f32),
+                    ..default()
+                },
             ));
         }
     });
@@ -1577,22 +1896,45 @@ fn ui_reads_are_per_client_and_answer_with_diffs() {
     }
     let world = app.world_mut();
     assert!(dump_ui(world, json!({"client": "a"}))["nodes"].is_array());
-    assert!(dump_ui(world, json!({"client": "b"}))["nodes"].is_array(), "b has seen nothing yet");
-    assert_eq!(dump_ui(world, json!({"client": "a"}))["unchanged"], json!(true));
+    assert!(
+        dump_ui(world, json!({"client": "b"}))["nodes"].is_array(),
+        "b has seen nothing yet"
+    );
+    assert_eq!(
+        dump_ui(world, json!({"client": "a"}))["unchanged"],
+        json!(true)
+    );
     // A filter is its own read: a's filtered dump is full, then unchanged.
     assert!(dump_ui(world, json!({"client": "a", "clickable_only": true}))["nodes"].is_array());
-    assert_eq!(dump_ui(world, json!({"client": "a"}))["unchanged"], json!(true), "the unfiltered slot is kept");
+    assert_eq!(
+        dump_ui(world, json!({"client": "a"}))["unchanged"],
+        json!(true),
+        "the unfiltered slot is kept"
+    );
 
-    let camera = world.query_filtered::<Entity, With<Camera>>().single(world).unwrap();
+    let camera = world
+        .query_filtered::<Entity, With<Camera>>()
+        .single(world)
+        .unwrap();
     let (button, label) = button_and_label(world);
     set_hovered(world, label, camera);
     let changed = dump_ui(world, json!({"client": "a"}));
     let diff = &changed["diff"];
-    assert_eq!(diff["changed"][0]["entity"], json!(button.to_bits()), "{changed}");
+    assert_eq!(
+        diff["changed"][0]["entity"],
+        json!(button.to_bits()),
+        "{changed}"
+    );
     assert_eq!(diff["changed"][0]["interaction"], json!("Hovered"));
-    assert_eq!((diff["added"].clone(), diff["removed"].clone()), (json!([]), json!([])));
+    assert_eq!(
+        (diff["added"].clone(), diff["removed"].clone()),
+        (json!([]), json!([]))
+    );
     assert!(changed["nodes"].is_null());
-    assert!(dump_ui(world, json!({"client": "a", "refresh": true}))["nodes"].is_array(), "refresh: full");
+    assert!(
+        dump_ui(world, json!({"client": "a", "refresh": true}))["nodes"].is_array(),
+        "refresh: full"
+    );
 }
 
 #[test]
@@ -1603,29 +1945,50 @@ fn ui_diff_places_added_rows_and_refuses_reordering() {
     let diff = super::ui_diff(&before, &after).unwrap();
     assert_eq!(diff["removed"], json!([2]));
     assert_eq!(diff["changed"], json!([row(3, "C")]));
-    assert_eq!(diff["added"], json!([{"entity": 4, "text": "new", "after": 1}]));
-    assert!(super::ui_diff(&before, &[row(3, "c"), row(1, "a")]).is_none(), "order is information");
+    assert_eq!(
+        diff["added"],
+        json!([{"entity": 4, "text": "new", "after": 1}])
+    );
+    assert!(
+        super::ui_diff(&before, &[row(3, "c"), row(1, "a")]).is_none(),
+        "order is information"
+    );
     assert!(super::ui_diff(&before, &[json!({"text": "no id"})]).is_none());
 }
 
 #[test]
 fn marks_are_boxes_with_a_numbered_tag_above_them() {
     let mut image = image::RgbImage::new(60, 60);
-    let marks = [super::Mark { number: 1, rect: [10.0, 30.0, 20.0, 10.0] }];
+    let marks = [super::Mark {
+        number: 1,
+        rect: [10.0, 30.0, 20.0, 10.0],
+    }];
     super::draw_marks(&mut image, &marks, [0.0, 0.0], 1.0);
     let lit = |x, y| image.get_pixel(x, y).0 != [0, 0, 0];
-    assert!(lit(10, 30) && lit(29, 39) && lit(20, 30) && lit(10, 35), "the outline");
+    assert!(
+        lit(10, 30) && lit(29, 39) && lit(20, 30) && lit(10, 35),
+        "the outline"
+    );
     assert!(!lit(20, 35), "the inside stays clear");
     assert!(lit(10, 29) && lit(10, 16), "the tag sits above the box");
     // Through a crop origin and a downscale, off-image marks are skipped, never a panic.
     let mut small = image::RgbImage::new(30, 30);
     let wild = [
-        super::Mark { number: 2, rect: [100.0, 100.0, 20.0, 20.0] },
-        super::Mark { number: 3, rect: [-1e30, -5.0, 1e30, f32::INFINITY] },
+        super::Mark {
+            number: 2,
+            rect: [100.0, 100.0, 20.0, 20.0],
+        },
+        super::Mark {
+            number: 3,
+            rect: [-1e30, -5.0, 1e30, f32::INFINITY],
+        },
     ];
     super::draw_marks(&mut small, &wild, [10.0, 10.0], 0.5);
     super::draw_marks(&mut small, &marks, [0.0, 0.0], 0.5);
-    assert!(small.get_pixel(5, 15).0 != [0, 0, 0], "the box at half scale");
+    assert!(
+        small.get_pixel(5, 15).0 != [0, 0, 0],
+        "the box at half scale"
+    );
 }
 
 #[test]
@@ -1633,10 +1996,19 @@ fn screenshot_suppression_is_per_client() {
     let (mut world, dir) = capture_world("per-client");
     let path = dir.join("1-capture.png");
     std::fs::write(&path, tiny_png(16, 16)).unwrap();
-    world.insert_resource(super::LastCaptureParams { path, ..Default::default() });
+    world.insert_resource(super::LastCaptureParams {
+        path,
+        ..Default::default()
+    });
     assert!(poll(&mut world, json!({"client": "a"}))["png_base64"].is_string());
-    assert!(poll(&mut world, json!({"client": "b"}))["png_base64"].is_string(), "b never saw it");
-    assert_eq!(poll(&mut world, json!({"client": "a"}))["unchanged"], json!(true));
+    assert!(
+        poll(&mut world, json!({"client": "b"}))["png_base64"].is_string(),
+        "b never saw it"
+    );
+    assert_eq!(
+        poll(&mut world, json!({"client": "a"}))["unchanged"],
+        json!(true)
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -1646,11 +2018,16 @@ fn screenshot_suppression_is_per_client() {
 /// A black `width`×`height` RGB PNG.
 fn black_png(width: u32, height: u32) -> Vec<u8> {
     let mut out = std::io::Cursor::new(Vec::new());
-    image::RgbImage::new(width, height).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    image::RgbImage::new(width, height)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
     out.into_inner()
 }
 
-fn annotate_until_ready(world: &mut World, params: serde_json::Value) -> Result<serde_json::Value, String> {
+fn annotate_until_ready(
+    world: &mut World,
+    params: serde_json::Value,
+) -> Result<serde_json::Value, String> {
     let started = super::annotate_method(In(Some(params)), world).map_err(|err| err.message)?;
     for _ in 0..600 {
         let polled = super::annotate_get_method(In(Some(json!({"path": started["path"]}))), world)
@@ -1680,7 +2057,11 @@ fn annotate_draws_anchored_shapes_on_a_copy_of_the_capture() {
     // Filled rects on whole pixels: the oracle is exact — those pixels, and no others.
     let svg = "<rect x='{{e:enemy.1.x}}' y='{{e:enemy.1.y}}' width='{{e:enemy.1.w}}' height='{{e:enemy.1.h}}' fill='#ff0000'/>\
                <rect x='{{ui:Play.x}}' y='{{ui:Play.bottom-4}}' width='2' height='4' style='fill: rgb(0, 0, 255)'/>";
-    let done = annotate_until_ready(&mut world, json!({"path": capture, "svg": svg, "label": "check"})).unwrap();
+    let done = annotate_until_ready(
+        &mut world,
+        json!({"path": capture, "svg": svg, "label": "check"}),
+    )
+    .unwrap();
     let output = dir.join("1-capture-check.png");
     assert_eq!(done["path"], json!(output.display().to_string()));
     assert_eq!(done["size"], json!([64, 40]));
@@ -1689,16 +2070,36 @@ fn annotate_draws_anchored_shapes_on_a_copy_of_the_capture() {
     for (x, y, pixel) in image.enumerate_pixels() {
         let red = (10..22).contains(&x) && (8..14).contains(&y);
         let blue = (40..42).contains(&x) && (26..30).contains(&y);
-        let expected = if red { [255, 0, 0] } else if blue { [0, 0, 255] } else { [0, 0, 0] };
+        let expected = if red {
+            [255, 0, 0]
+        } else if blue {
+            [0, 0, 255]
+        } else {
+            [0, 0, 0]
+        };
         assert_eq!(pixel.0, expected, "pixel ({x}, {y})");
     }
     let svg_written = std::fs::read_to_string(output.with_extension("svg")).unwrap();
-    assert!(svg_written.contains("x=\"10\"") && svg_written.contains("fill=\"rgb(0, 0, 255)\""), "{svg_written}");
-    assert_eq!(std::fs::read(&capture).unwrap(), black_png(64, 40), "the capture is untouched");
+    assert!(
+        svg_written.contains("x=\"10\"") && svg_written.contains("fill=\"rgb(0, 0, 255)\""),
+        "{svg_written}"
+    );
+    assert_eq!(
+        std::fs::read(&capture).unwrap(),
+        black_png(64, 40),
+        "the capture is untouched"
+    );
 
     // A view for the agent: downscaled, the file stays full size.
-    let view = super::annotate_get_method(In(Some(json!({"path": output, "max_dimension": 32}))), &mut world).unwrap();
-    assert_eq!((view["size"].clone(), view["view_size"].clone()), (json!([64, 40]), json!([32, 20])));
+    let view = super::annotate_get_method(
+        In(Some(json!({"path": output, "max_dimension": 32}))),
+        &mut world,
+    )
+    .unwrap();
+    assert_eq!(
+        (view["size"].clone(), view["view_size"].clone()),
+        (json!([64, 40]), json!([32, 20]))
+    );
 
     // Text past the edge is reported; the default path is the newest capture.
     let warned = annotate_until_ready(
@@ -1707,21 +2108,67 @@ fn annotate_draws_anchored_shapes_on_a_copy_of_the_capture() {
     )
     .unwrap();
     let warnings = warned["warnings"].as_array().unwrap();
-    assert!(warnings[0].as_str().unwrap().contains("\"far too long\" runs past the right edge"), "{warned}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .contains("\"far too long\" runs past the right edge"),
+        "{warned}"
+    );
 
     // Caller mistakes, each named.
-    let error = |world: &mut World, params: serde_json::Value| annotate_until_ready(world, params).unwrap_err();
-    assert!(error(&mut world, json!({"svg": "<rect x='{{e:ghost.x}}'/>"})).contains("\"e:ghost\": not in this capture"));
-    assert!(error(&mut world, json!({"svg": "<rect x='{{e:enemy.1.z}}'/>"})).contains("field one of"));
-    assert!(error(&mut world, json!({"svg": "<image href='/etc/passwd'/>"})).contains("<image> is not allowed"));
-    assert!(error(&mut world, json!({"svg": "<rect style='filter: url(#x)'/>"})).contains("style property \"filter\""));
-    assert!(error(&mut world, json!({"svg": "<line x2='9000' stroke='red' stroke-dasharray='0.01'/>"})).contains("dasharray too fine"));
-    assert!(error(&mut world, json!({"svg": "<rect/>", "path": "/etc/passwd.png"})).contains("is not a capture"));
-    assert!(error(&mut world, json!({"svg": "<rect/>", "path": dir.join("missing.png")})).contains("no capture at"));
+    let error = |world: &mut World, params: serde_json::Value| {
+        annotate_until_ready(world, params).unwrap_err()
+    };
+    assert!(
+        error(&mut world, json!({"svg": "<rect x='{{e:ghost.x}}'/>"}))
+            .contains("\"e:ghost\": not in this capture")
+    );
+    assert!(
+        error(&mut world, json!({"svg": "<rect x='{{e:enemy.1.z}}'/>"})).contains("field one of")
+    );
+    assert!(
+        error(&mut world, json!({"svg": "<image href='/etc/passwd'/>"}))
+            .contains("<image> is not allowed")
+    );
+    assert!(
+        error(
+            &mut world,
+            json!({"svg": "<rect style='filter: url(#x)'/>"})
+        )
+        .contains("style property \"filter\"")
+    );
+    assert!(
+        error(
+            &mut world,
+            json!({"svg": "<line x2='9000' stroke='red' stroke-dasharray='0.01'/>"})
+        )
+        .contains("dasharray too fine")
+    );
+    assert!(
+        error(
+            &mut world,
+            json!({"svg": "<rect/>", "path": "/etc/passwd.png"})
+        )
+        .contains("is not a capture")
+    );
+    assert!(
+        error(
+            &mut world,
+            json!({"svg": "<rect/>", "path": dir.join("missing.png")})
+        )
+        .contains("no capture at")
+    );
     let oversized = "<g/>".repeat(crate::annotate::MAX_SVG_BYTES / 4 + 1);
     assert!(error(&mut world, json!({"svg": oversized})).contains("bytes; at most"));
-    let unknown = super::annotate_get_method(In(Some(json!({"path": dir.join("nope.png")}))), &mut world).unwrap_err();
-    assert!(unknown.message.contains("no annotation at"), "{}", unknown.message);
+    let unknown =
+        super::annotate_get_method(In(Some(json!({"path": dir.join("nope.png")}))), &mut world)
+            .unwrap_err();
+    assert!(
+        unknown.message.contains("no annotation at"),
+        "{}",
+        unknown.message
+    );
 }
 
 #[test]
@@ -1733,7 +2180,11 @@ fn the_screenshot_sidecar_carries_the_ui_and_marks_tables_for_anchors() {
     for _ in 0..3 {
         app.update();
     }
-    let dir = app.world().resource::<crate::McpHarnessConfig>().screenshots_dir.clone();
+    let dir = app
+        .world()
+        .resource::<crate::McpHarnessConfig>()
+        .screenshots_dir
+        .clone();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("9{}-sidecar.png", std::process::id()));
     std::fs::write(&path, tiny_png(16, 16)).unwrap();
@@ -1744,9 +2195,14 @@ fn the_screenshot_sidecar_carries_the_ui_and_marks_tables_for_anchors() {
         ..Default::default()
     });
     poll(app.world_mut(), json!({"path": path}));
-    let sidecar: serde_json::Value = serde_json::from_slice(&std::fs::read(path.with_extension("json")).unwrap()).unwrap();
+    let sidecar: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.with_extension("json")).unwrap()).unwrap();
     let ui = sidecar["ui"].as_array().unwrap();
-    assert!(ui.iter().any(|row| row["text"] == json!("Play") && row["rect"].is_array()), "{sidecar}");
+    assert!(
+        ui.iter()
+            .any(|row| row["text"] == json!("Play") && row["rect"].is_array()),
+        "{sidecar}"
+    );
     assert_eq!(sidecar["marks"], marks);
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("json"));

@@ -24,7 +24,10 @@ pub(crate) struct Mark {
 /// The marks for a capture through `camera` (else the default scene camera): on-screen
 /// entities by depth (nearest first), then clickable UI rows (front-most first). Returns the
 /// boxes to draw and the table the poll serves.
-pub(crate) fn collect_marks(world: &mut World, camera: Option<Entity>) -> (Vec<Mark>, Vec<serde_json::Value>) {
+pub(crate) fn collect_marks(
+    world: &mut World,
+    camera: Option<Entity>,
+) -> (Vec<Mark>, Vec<serde_json::Value>) {
     let mut marks = Vec::new();
     let mut table = Vec::new();
     let mut push = |rect: [f32; 4], mut row: serde_json::Value| {
@@ -33,7 +36,10 @@ pub(crate) fn collect_marks(world: &mut World, camera: Option<Entity>) -> (Vec<M
         }
         let number = marks.len() as u32 + 1;
         row["mark"] = json!(number);
-        row["center"] = json!([(rect[0] + rect[2] / 2.0).round(), (rect[1] + rect[3] / 2.0).round()]);
+        row["center"] = json!([
+            (rect[0] + rect[2] / 2.0).round(),
+            (rect[1] + rect[3] / 2.0).round()
+        ]);
         row["rect"] = json!(rect.map(f32::round));
         marks.push(Mark { number, rect });
         table.push(row);
@@ -43,7 +49,9 @@ pub(crate) fn collect_marks(world: &mut World, camera: Option<Entity>) -> (Vec<M
         && let Ok(entities) = entities_on_screen_data(world, camera)
     {
         for entity in entities {
-            let Some(rect) = rect_of(&entity["bounding_box"]) else { continue };
+            let Some(rect) = rect_of(&entity["bounding_box"]) else {
+                continue;
+            };
             let mut row = json!({"kind": "entity", "entity": entity["entity"]});
             if let Some(name) = entity.get("name") {
                 row["name"] = name.clone();
@@ -52,11 +60,16 @@ pub(crate) fn collect_marks(world: &mut World, camera: Option<Entity>) -> (Vec<M
         }
     }
     if world.contains_resource::<UiStack>() {
-        let filter = UiFilter { clickable_only: true, text_contains: None };
+        let filter = UiFilter {
+            clickable_only: true,
+            text_contains: None,
+        };
         let dump = ui_dump_snapshot(world, &filter);
         // `nodes` is back-to-front; the front-most rows are the ones a click reaches.
         for node in dump["nodes"].as_array().into_iter().flatten().rev() {
-            let Some(rect) = rect_of(&node["rect"]) else { continue };
+            let Some(rect) = rect_of(&node["rect"]) else {
+                continue;
+            };
             let mut row = json!({"kind": "ui", "entity": node["entity"]});
             for key in ["text", "name", "role"] {
                 if let Some(value) = node.get(key) {
@@ -107,7 +120,12 @@ const DIGITS: [[u8; 5]; 10] = [
 /// outlines in the mark's colour; the number sits on a filled tag just above the box's
 /// top-left corner (inside the box at the top edge; always inside the image). Never panics on any geometry: every
 /// pixel write is bounds-checked.
-pub(crate) fn draw_marks(image: &mut image::RgbImage, marks: &[Mark], origin: [f32; 2], scale: f32) {
+pub(crate) fn draw_marks(
+    image: &mut image::RgbImage,
+    marks: &[Mark],
+    origin: [f32; 2],
+    scale: f32,
+) {
     let (width, height) = (image.width() as i64, image.height() as i64);
     if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
         return;

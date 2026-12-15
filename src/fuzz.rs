@@ -57,7 +57,11 @@ fn spawn_scene(mut commands: Commands, mut meshes: ResMut<Assets<Mesh>>) {
     ));
     // A mesh (so it gets an `Aabb` and `entities_on_screen` projects it) at the origin, which
     // the camera looks at: its projection is centered in the 1280×800 frame.
-    commands.spawn((Name::new("fuzz_cube"), Mesh3d(meshes.add(Cuboid::default())), Transform::default()));
+    commands.spawn((
+        Name::new("fuzz_cube"),
+        Mesh3d(meshes.add(Cuboid::default())),
+        Transform::default(),
+    ));
     commands
         .spawn(Node {
             width: Val::Percent(100.0),
@@ -98,11 +102,13 @@ pub fn test_png(width: u32, height: u32) -> Vec<u8> {
 /// A fresh per-process screenshots directory, seeded with [`SEED_CAPTURE`].
 fn fresh_screenshots_dir() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = std::env::temp_dir().join("bevy_mcp_harness_fuzz").join(format!(
-        "{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = std::env::temp_dir()
+        .join("bevy_mcp_harness_fuzz")
+        .join(format!(
+            "{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir is writable");
     std::fs::write(dir.join(SEED_CAPTURE), test_png(64, 48)).expect("temp dir is writable");
@@ -183,14 +189,20 @@ struct ServedStats {
     w_held_secs: f64,
 }
 
-#[expect(deprecated, reason = "the classic Interaction button pattern is what is under test")]
+#[expect(
+    deprecated,
+    reason = "the classic Interaction button pattern is what is under test"
+)]
 fn count_served_stats(
     buttons: Query<&Interaction, (With<FuzzButton>, Changed<Interaction>)>,
     keys: Res<ButtonInput<KeyCode>>,
     time: Res<Time>,
     mut stats: ResMut<ServedStats>,
 ) {
-    stats.play_presses += buttons.iter().filter(|i| **i == Interaction::Pressed).count() as u32;
+    stats.play_presses += buttons
+        .iter()
+        .filter(|i| **i == Interaction::Pressed)
+        .count() as u32;
     if keys.pressed(KeyCode::KeyW) {
         stats.w_held_secs += time.delta_secs_f64();
     }
@@ -267,7 +279,10 @@ impl BrpHarness {
 
     /// The seeded capture's path, as `game/screenshot` returns paths.
     pub fn seed_path(&self) -> String {
-        self.screenshots_dir.join(SEED_CAPTURE).display().to_string()
+        self.screenshots_dir
+            .join(SEED_CAPTURE)
+            .display()
+            .to_string()
     }
 
     /// Stands in for a finished `game/screenshot` call with these params (no_render can't
@@ -275,12 +290,14 @@ impl BrpHarness {
     /// the seeded capture as the last request, so `game/screenshot/get` serves that view.
     pub fn stage_capture(&mut self, params: Option<&Value>) -> Result<(), BrpError> {
         let (crop, max_dimension) = crate::brp::parse_view_params(params)?;
-        self.app.world_mut().insert_resource(crate::brp::LastCaptureParams {
-            path: self.screenshots_dir.join(SEED_CAPTURE),
-            crop,
-            max_dimension,
-            ..Default::default()
-        });
+        self.app
+            .world_mut()
+            .insert_resource(crate::brp::LastCaptureParams {
+                path: self.screenshots_dir.join(SEED_CAPTURE),
+                crop,
+                max_dimension,
+                ..Default::default()
+            });
         Ok(())
     }
 
@@ -339,7 +356,10 @@ pub fn assert_wellformed_error(method: &str, err: &BrpError) {
         err.code,
         err.message
     );
-    assert!(!err.message.trim().is_empty(), "{method}: empty error message");
+    assert!(
+        !err.message.trim().is_empty(),
+        "{method}: empty error message"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -349,31 +369,117 @@ pub fn assert_wellformed_error(method: &str, err: &BrpError) {
 /// Parameter names the handlers read — a fuzzer guessing them byte by byte would rarely get
 /// past "unknown key" paths.
 pub const PARAM_KEYS: &[&str] = &[
-    "key", "pressed", "reset", "input", "button", "axis", "value", "x", "y", "dx", "dy",
-    "unit", "camera", "crop", "max_dimension", "label", "path", "refresh", "debug_view",
-    "debug_views", "text_contains", "clickable_only", "calls", "method", "params", "entities",
+    "key",
+    "pressed",
+    "reset",
+    "input",
+    "button",
+    "axis",
+    "value",
+    "x",
+    "y",
+    "dx",
+    "dy",
+    "unit",
+    "camera",
+    "crop",
+    "max_dimension",
+    "label",
+    "path",
+    "refresh",
+    "debug_view",
+    "debug_views",
+    "text_contains",
+    "clickable_only",
+    "calls",
+    "method",
+    "params",
+    "entities",
     "name",
 ];
 
 /// String values the handlers branch on, plus path and id shapes that once mattered.
 pub const PARAM_STRINGS: &[&str] = &[
-    "KeyW", "KeyA", "Space", "ShiftLeft", "Enter", "Digit1", "Escape", "Left", "Right",
-    "Middle", "Back", "Forward", "South", "East", "LeftTrigger2", "LeftStickX", "RightStickY",
-    "move_to", "move", "button", "scroll", "line", "pixel", "depth", "normals", "wireframe",
-    "physics", "motion_vectors", "deferred", "game/screenshot", "game/keyboard", "game/ui",
-    "game/mouse", "world.query", "..", "../escape.png", "/etc/passwd", "a/b", "", " ",
-    "1000-seed.png", "/tmp/bevy_mcp_harness_fuzz/", "4294967295", "18446744069414584320", "Play", "play", "\u{0}", "é",
+    "KeyW",
+    "KeyA",
+    "Space",
+    "ShiftLeft",
+    "Enter",
+    "Digit1",
+    "Escape",
+    "Left",
+    "Right",
+    "Middle",
+    "Back",
+    "Forward",
+    "South",
+    "East",
+    "LeftTrigger2",
+    "LeftStickX",
+    "RightStickY",
+    "move_to",
+    "move",
+    "button",
+    "scroll",
+    "line",
+    "pixel",
+    "depth",
+    "normals",
+    "wireframe",
+    "physics",
+    "motion_vectors",
+    "deferred",
+    "game/screenshot",
+    "game/keyboard",
+    "game/ui",
+    "game/mouse",
+    "world.query",
+    "..",
+    "../escape.png",
+    "/etc/passwd",
+    "a/b",
+    "",
+    " ",
+    "1000-seed.png",
+    "/tmp/bevy_mcp_harness_fuzz/",
+    "4294967295",
+    "18446744069414584320",
+    "Play",
+    "play",
+    "\u{0}",
+    "é",
 ];
 
 /// Numbers at the edges the handlers convert: entity bits, `u32` casts, `f32` ranges.
 pub const PARAM_NUMBERS: &[f64] = &[
-    0.0, 1.0, -1.0, 0.5, -0.0, 2.0, 64.0, 640.0, 4096.0, 4097.0, 65535.0, 4294967295.0,
-    4294967296.0, 9007199254740993.0, 1e308, -1e308, 1e-300, f32::MAX as f64, 3.5e38,
+    0.0,
+    1.0,
+    -1.0,
+    0.5,
+    -0.0,
+    2.0,
+    64.0,
+    640.0,
+    4096.0,
+    4097.0,
+    65535.0,
+    4294967295.0,
+    4294967296.0,
+    9007199254740993.0,
+    1e308,
+    -1e308,
+    1e-300,
+    f32::MAX as f64,
+    3.5e38,
 ];
 
 /// One JSON value, biased towards what the handlers parse. `depth` bounds nesting.
 pub fn arbitrary_value(u: &mut Unstructured, depth: u32) -> ArbResult<Value> {
-    let tag = if depth == 0 { u.int_in_range(0..=4)? } else { u.int_in_range(0..=8)? };
+    let tag = if depth == 0 {
+        u.int_in_range(0..=4)?
+    } else {
+        u.int_in_range(0..=8)?
+    };
     Ok(match tag {
         0 => Value::Null,
         1 => Value::Bool(u.arbitrary()?),
@@ -383,10 +489,18 @@ pub fn arbitrary_value(u: &mut Unstructured, depth: u32) -> ArbResult<Value> {
         5 | 6 => Value::Object(arbitrary_object(u, depth - 1)?),
         7 => {
             let len = u.int_in_range(0..=5)?;
-            Value::Array((0..len).map(|_| arbitrary_value(u, depth - 1)).collect::<ArbResult<_>>()?)
+            Value::Array(
+                (0..len)
+                    .map(|_| arbitrary_value(u, depth - 1))
+                    .collect::<ArbResult<_>>()?,
+            )
         }
         // A four-number array: the crop shape.
-        _ => Value::Array((0..4).map(|_| arbitrary_number(u)).collect::<ArbResult<_>>()?),
+        _ => Value::Array(
+            (0..4)
+                .map(|_| arbitrary_number(u))
+                .collect::<ArbResult<_>>()?,
+        ),
     })
 }
 
@@ -476,7 +590,9 @@ pub fn brp_target(data: &[u8]) {
                     }) else {
                         break;
                     };
-                    let Ok(params) = arbitrary_params(&mut u) else { break };
+                    let Ok(params) = arbitrary_params(&mut u) else {
+                        break;
+                    };
                     // Sometimes stage a capture with these params first, so the following
                     // `screenshot/get` crops/downscales a real PNG the fuzzer shaped.
                     if method.ends_with("/screenshot/get")
@@ -497,12 +613,18 @@ pub fn brp_target(data: &[u8]) {
         harness.reset();
         let world = harness.world();
         assert_eq!(
-            world.resource::<ButtonInput<KeyCode>>().get_pressed().count(),
+            world
+                .resource::<ButtonInput<KeyCode>>()
+                .get_pressed()
+                .count(),
             0,
             "reset left keys held"
         );
         assert_eq!(
-            world.resource::<ButtonInput<MouseButton>>().get_pressed().count(),
+            world
+                .resource::<ButtonInput<MouseButton>>()
+                .get_pressed()
+                .count(),
             0,
             "reset left mouse buttons held"
         );
@@ -553,7 +675,8 @@ fn check_plan_sequence(u: &mut Unstructured) -> ArbResult<()> {
         assert_eq!(plan.len(), steps.len());
         assert!(plan.len() <= crate::mcp::MAX_SEQUENCE_STEPS);
         assert!(
-            tick >= std::time::Duration::from_millis(1) && tick <= std::time::Duration::from_secs(1)
+            tick >= std::time::Duration::from_millis(1)
+                && tick <= std::time::Duration::from_secs(1)
         );
         let mut total = 0u64;
         for step in &plan {
@@ -567,7 +690,9 @@ fn check_plan_sequence(u: &mut Unstructured) -> ArbResult<()> {
         }
         assert!(total <= crate::mcp::MAX_SEQUENCE_TICKS);
         // The longest sleep the plan can ask for fits a Duration.
-        let _ = tick.checked_mul(total as u32).expect("plan sleep fits a Duration");
+        let _ = tick
+            .checked_mul(total as u32)
+            .expect("plan sleep fits a Duration");
     }
     Ok(())
 }
@@ -575,7 +700,11 @@ fn check_plan_sequence(u: &mut Unstructured) -> ArbResult<()> {
 fn check_plan_wait(u: &mut Unstructured) -> ArbResult<()> {
     let source = *u.choose(&["game_state", "game_ui", "game_screenshot", ""])?;
     let path: Option<String> = u.arbitrary()?;
-    let equals = if u.arbitrary()? { Some(arbitrary_value(u, 2)?) } else { None };
+    let equals = if u.arbitrary()? {
+        Some(arbitrary_value(u, 2)?)
+    } else {
+        None
+    };
     let text: Option<String> = u.arbitrary()?;
     if let Ok((method, condition)) = plan_wait(source, path, equals.clone(), text.as_deref()) {
         assert!(matches!(method, "state" | "ui"));
@@ -596,9 +725,22 @@ fn check_expectations(u: &mut Unstructured) -> ArbResult<()> {
     let mut expectations = Vec::with_capacity(len);
     for _ in 0..len {
         let mut exp = arbitrary_object(u, 1)?;
-        exp.insert("source".into(), json!(*u.choose(&["game_state", "game_ui", "nope"])?));
+        exp.insert(
+            "source".into(),
+            json!(*u.choose(&["game_state", "game_ui", "nope"])?),
+        );
         if u.arbitrary()? {
-            let op = *u.choose(&["eq", "ne", "gt", "gte", "lt", "lte", "exists", "text_contains", "x"])?;
+            let op = *u.choose(&[
+                "eq",
+                "ne",
+                "gt",
+                "gte",
+                "lt",
+                "lte",
+                "exists",
+                "text_contains",
+                "x",
+            ])?;
             exp.insert("op".into(), json!(op));
         }
         expectations.push(Value::Object(exp));
@@ -617,8 +759,7 @@ fn check_expectations(u: &mut Unstructured) -> ArbResult<()> {
             );
         }
         Err(_) => assert!(
-            expectations.is_empty()
-                || expectations.iter().any(|e| e["source"] == "nope"),
+            expectations.is_empty() || expectations.iter().any(|e| e["source"] == "nope"),
             "assert_sources rejected only empty or unknown-source input"
         ),
     }
@@ -636,7 +777,11 @@ fn check_click_target(u: &mut Unstructured) -> ArbResult<()> {
         if u.arbitrary()? {
             node.insert(
                 "rect".into(),
-                Value::Array((0..4).map(|_| arbitrary_number(u)).collect::<ArbResult<_>>()?),
+                Value::Array(
+                    (0..4)
+                        .map(|_| arbitrary_number(u))
+                        .collect::<ArbResult<_>>()?,
+                ),
             );
         }
         nodes.push(Value::Object(node));
@@ -664,7 +809,9 @@ fn check_click_target(u: &mut Unstructured) -> ArbResult<()> {
 }
 
 fn nodes_with_entity(dump: &Value, entity: &Value) -> usize {
-    dump["nodes"].as_array().map_or(0, |nodes| nodes.iter().filter(|n| &n["entity"] == entity).count())
+    dump["nodes"].as_array().map_or(0, |nodes| {
+        nodes.iter().filter(|n| &n["entity"] == entity).count()
+    })
 }
 
 /// `game/type`'s character table round-trips through the logical-key table, and the dump's
@@ -672,17 +819,33 @@ fn nodes_with_entity(dump: &Value, entity: &Value) -> usize {
 fn check_typing_and_clipping(u: &mut Unstructured) -> ArbResult<()> {
     let character: char = u.arbitrary()?;
     if let Some((key, shift)) = crate::brp::key_for_char(character) {
-        let name = serde_json::to_value(key).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default();
-        assert_eq!(crate::brp::logical_key_for(key, &name, shift).1, Some(character.to_string()));
+        let name = serde_json::to_value(key)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        assert_eq!(
+            crate::brp::logical_key_for(key, &name, shift).1,
+            Some(character.to_string())
+        );
     }
     let [x, y, w, h, fw, fh]: [f32; 6] = u.arbitrary()?;
     let layout = bevy::math::Rect::new(x, y, x + w, y + h);
-    let frame = (fw.is_finite() && fh.is_finite()).then(|| UVec2::new(fw.abs() as u32, fh.abs() as u32));
+    let frame =
+        (fw.is_finite() && fh.is_finite()).then(|| UVec2::new(fw.abs() as u32, fh.abs() as u32));
     if let Some(visible) = crate::brp::visible_rect(layout, None, frame) {
-        assert!(visible.width() >= 1.0 && visible.height() >= 1.0, "{visible:?}");
-        assert!(visible.min.x >= layout.min.x.min(layout.max.x) - 1e-3, "{visible:?} outside {layout:?}");
+        assert!(
+            visible.width() >= 1.0 && visible.height() >= 1.0,
+            "{visible:?}"
+        );
+        assert!(
+            visible.min.x >= layout.min.x.min(layout.max.x) - 1e-3,
+            "{visible:?} outside {layout:?}"
+        );
         if let Some(frame) = frame {
-            assert!(visible.min.x >= 0.0 && visible.max.x <= frame.x as f32 + 1e-3, "{visible:?} off {frame}");
+            assert!(
+                visible.min.x >= 0.0 && visible.max.x <= frame.x as f32 + 1e-3,
+                "{visible:?} off {frame}"
+            );
         }
     }
     Ok(())
@@ -705,7 +868,11 @@ fn check_ui_diff(u: &mut Unstructured) -> ArbResult<()> {
     let previous = rows(u)?;
     let next = rows(u)?;
     if let Some(diff) = ui_diff(&previous, &next) {
-        assert_eq!(apply_ui_diff(&previous, &diff), next, "diff {diff} of {previous:?} → {next:?}");
+        assert_eq!(
+            apply_ui_diff(&previous, &diff),
+            next,
+            "diff {diff} of {previous:?} → {next:?}"
+        );
     }
     assert!(ui_diff(&next, &next).is_none_or(|diff| apply_ui_diff(&next, &diff) == next));
     Ok(())
@@ -733,7 +900,12 @@ fn check_marks_and_comparisons(u: &mut Unstructured) -> ArbResult<()> {
             "ne" => assert_eq!(holds, !values_equal(&a, &b)),
             _ => {
                 let (x, y) = (a.as_f64().expect("numeric"), b.as_f64().expect("numeric"));
-                let expected = match op { "gt" => x > y, "gte" => x >= y, "lt" => x < y, _ => x <= y };
+                let expected = match op {
+                    "gt" => x > y,
+                    "gte" => x >= y,
+                    "lt" => x < y,
+                    _ => x <= y,
+                };
                 assert_eq!(holds, expected, "{x} {op} {y}");
             }
         },
@@ -750,7 +922,11 @@ fn check_marks_and_comparisons(u: &mut Unstructured) -> ArbResult<()> {
 /// wait planner accepts exactly entity+component or resource.
 fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
     let number = |u: &mut Unstructured| -> ArbResult<Value> {
-        Ok(if u.ratio(1, 8)? { arbitrary_value(u, 0)? } else { json!(u.int_in_range(-2000..=3000i32)?) })
+        Ok(if u.ratio(1, 8)? {
+            arbitrary_value(u, 0)?
+        } else {
+            json!(u.int_in_range(-2000..=3000i32)?)
+        })
     };
     let target = json!({
         "center": [number(u)?, number(u)?],
@@ -758,7 +934,12 @@ fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
     });
     let viewport = json!([number(u)?, number(u)?, number(u)?, number(u)?]);
     for [x, y] in click_points(&target, &viewport) {
-        let view: Vec<f64> = viewport.as_array().unwrap().iter().filter_map(Value::as_f64).collect();
+        let view: Vec<f64> = viewport
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_f64)
+            .collect();
         assert!(x >= view[0] && x < view[0] + view[2] && y >= view[1] && y < view[1] + view[3]);
     }
     let schema = arbitrary_object(u, 3)?;
@@ -768,9 +949,20 @@ fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
     let entity: Option<u64> = u.arbitrary()?;
     let component: Option<String> = u.arbitrary()?;
     let resource: Option<String> = u.arbitrary()?;
-    let equals = if u.arbitrary()? { Some(arbitrary_value(u, 1)?) } else { None };
-    let op: Option<String> = if u.arbitrary()? { Some((*u.choose(&["eq", "gt", "zz"])?).to_owned()) } else { None };
-    let shape_ok = matches!((entity, &component, &resource), (Some(_), Some(_), None) | (None, None, Some(_)));
+    let equals = if u.arbitrary()? {
+        Some(arbitrary_value(u, 1)?)
+    } else {
+        None
+    };
+    let op: Option<String> = if u.arbitrary()? {
+        Some((*u.choose(&["eq", "gt", "zz"])?).to_owned())
+    } else {
+        None
+    };
+    let shape_ok = matches!(
+        (entity, &component, &resource),
+        (Some(_), Some(_), None) | (None, None, Some(_))
+    );
     if let Ok(target) = plan_world_wait(entity, component, resource, u.arbitrary()?, op, equals) {
         assert!(shape_ok && target.is_object(), "{target}");
     }
@@ -782,16 +974,65 @@ fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
 /// fail, the sanitizer is idempotent on what it accepts, and rendering answers without a panic
 /// and keeps the capture's size.
 fn check_annotation(u: &mut Unstructured) -> ArbResult<()> {
-    const ELEMENTS: &[&str] = &["rect", "circle", "line", "path", "polyline", "text", "tspan", "g", "use", "image", "style", "svg", "filter", "marker"];
+    const ELEMENTS: &[&str] = &[
+        "rect", "circle", "line", "path", "polyline", "text", "tspan", "g", "use", "image",
+        "style", "svg", "filter", "marker",
+    ];
     const ATTRIBUTES: &[&str] = &[
-        "x", "y", "width", "height", "r", "cx", "cy", "x1", "y2", "d", "points", "transform", "fill", "stroke",
-        "stroke-width", "stroke-dasharray", "opacity", "font-size", "marker-end", "style", "href", "class", "id",
-        "filter", "text-anchor", "paint-order",
+        "x",
+        "y",
+        "width",
+        "height",
+        "r",
+        "cx",
+        "cy",
+        "x1",
+        "y2",
+        "d",
+        "points",
+        "transform",
+        "fill",
+        "stroke",
+        "stroke-width",
+        "stroke-dasharray",
+        "opacity",
+        "font-size",
+        "marker-end",
+        "style",
+        "href",
+        "class",
+        "id",
+        "filter",
+        "text-anchor",
+        "paint-order",
     ];
     const VALUES: &[&str] = &[
-        "0", "5", "-3.5", "1e5", "1e9", "50%", "none", "red", "#0f08", "url(#arrow)", "url(#x)", "M0 0 L10 10 Z",
-        "M0,0 a5 5 0 0110 10", "translate(3,4) rotate(30)", "scale(2)", "1 2", "0.001", "stroke", "middle",
-        "fill:red;stroke-width:3", "{{image.w-2}}", "{{e:a.cx}}", "{{ui:b.bottom+1}}", "{{m:1.x}}", "{{nope}}", "NaN",
+        "0",
+        "5",
+        "-3.5",
+        "1e5",
+        "1e9",
+        "50%",
+        "none",
+        "red",
+        "#0f08",
+        "url(#arrow)",
+        "url(#x)",
+        "M0 0 L10 10 Z",
+        "M0,0 a5 5 0 0110 10",
+        "translate(3,4) rotate(30)",
+        "scale(2)",
+        "1 2",
+        "0.001",
+        "stroke",
+        "middle",
+        "fill:red;stroke-width:3",
+        "{{image.w-2}}",
+        "{{e:a.cx}}",
+        "{{ui:b.bottom+1}}",
+        "{{m:1.x}}",
+        "{{nope}}",
+        "NaN",
     ];
     let svg = if u.ratio(1, 6)? {
         u.arbitrary::<String>()?
@@ -802,10 +1043,17 @@ fn check_annotation(u: &mut Unstructured) -> ArbResult<()> {
             svg.push('<');
             svg.push_str(element);
             for _ in 0..u.int_in_range(0..=4)? {
-                svg.push_str(&format!(" {}=\"{}\"", u.choose(ATTRIBUTES)?, u.choose(VALUES)?));
+                svg.push_str(&format!(
+                    " {}=\"{}\"",
+                    u.choose(ATTRIBUTES)?,
+                    u.choose(VALUES)?
+                ));
             }
             if u.arbitrary()? {
-                svg.push_str(&format!(">{}</{element}>", u.arbitrary::<String>()?.replace('<', "")));
+                svg.push_str(&format!(
+                    ">{}</{element}>",
+                    u.arbitrary::<String>()?.replace('<', "")
+                ));
             } else {
                 svg.push_str("/>");
             }
@@ -817,12 +1065,20 @@ fn check_annotation(u: &mut Unstructured) -> ArbResult<()> {
         "ui": [{"entity": 2, "name": "b", "rect": [1, 1, 3, 3]}],
         "marks": [{"mark": 1, "rect": [0, 0, 2, 2]}],
     });
-    let sidecar = if u.arbitrary()? { sidecar } else { arbitrary_value(u, 3)? };
+    let sidecar = if u.arbitrary()? {
+        sidecar
+    } else {
+        arbitrary_value(u, 3)?
+    };
     let Ok((expanded, _)) = expand_anchors(&svg, [16, 12], Some(&sidecar)) else {
         return Ok(());
     };
     if let Ok(body) = sanitize_svg(&expanded) {
-        assert_eq!(sanitize_svg(&body).as_ref(), Ok(&body), "sanitizing is idempotent");
+        assert_eq!(
+            sanitize_svg(&body).as_ref(),
+            Ok(&body),
+            "sanitizing is idempotent"
+        );
         let capture = tiny_png_bytes(16, 12);
         if let Ok((png, size)) = annotate_png(&capture, &body) {
             assert_eq!(size, [16, 12]);
@@ -836,12 +1092,18 @@ fn check_annotation(u: &mut Unstructured) -> ArbResult<()> {
 pub fn tiny_png_bytes(width: u32, height: u32) -> Vec<u8> {
     let image = image::RgbImage::new(width, height);
     let mut out = std::io::Cursor::new(Vec::new());
-    image.write_to(&mut out, image::ImageFormat::Png).expect("encodes");
+    image
+        .write_to(&mut out, image::ImageFormat::Png)
+        .expect("encodes");
     out.into_inner()
 }
 
 /// `annotate::expand_anchors` against a capture of `size` and its sidecar.
-pub fn expand_anchors(svg: &str, size: [u32; 2], sidecar: Option<&Value>) -> Result<(String, usize), String> {
+pub fn expand_anchors(
+    svg: &str,
+    size: [u32; 2],
+    sidecar: Option<&Value>,
+) -> Result<(String, usize), String> {
     crate::annotate::expand_anchors(svg, &crate::annotate::Anchors::from_sidecar(size, sidecar))
 }
 
@@ -865,7 +1127,11 @@ fn check_json_path_and_equality(u: &mut Unstructured) -> ArbResult<()> {
     let a = arbitrary_value(u, 3)?;
     let b = arbitrary_value(u, 3)?;
     assert!(values_equal(&a, &a), "values_equal is reflexive: {a}");
-    assert_eq!(values_equal(&a, &b), values_equal(&b, &a), "values_equal is symmetric");
+    assert_eq!(
+        values_equal(&a, &b),
+        values_equal(&b, &a),
+        "values_equal is symmetric"
+    );
     if a == b {
         assert!(values_equal(&a, &b));
     }
@@ -891,7 +1157,9 @@ fn check_labels_and_crops(u: &mut Unstructured) -> ArbResult<()> {
     let clean = sanitize_label(&label);
     assert!(!clean.is_empty() && clean.len() <= 64, "label {clean:?}");
     assert!(
-        clean.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
+        clean
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
         "label {clean:?} has a character outside [A-Za-z0-9_-]"
     );
     let crop = arbitrary_value(u, 1)?;
@@ -915,7 +1183,11 @@ fn check_png(bytes: &[u8]) -> ArbResult<()> {
         });
         if let Some((png, [vw, vh])) = served_view(bytes, crop, Some(64)) {
             assert!(vw <= 64 && vh <= 64, "max_dimension bounds the view");
-            assert_eq!(png_dimensions(&png), Some([vw, vh]), "served size matches the PNG");
+            assert_eq!(
+                png_dimensions(&png),
+                Some([vw, vh]),
+                "served size matches the PNG"
+            );
         }
     }
     Ok(())
@@ -924,7 +1196,10 @@ fn check_png(bytes: &[u8]) -> ArbResult<()> {
 fn check_markdown_sections(bytes: &[u8]) -> ArbResult<()> {
     let text = String::from_utf8_lossy(bytes);
     for (title, body) in markdown_sections(&text) {
-        assert!(body.starts_with("## "), "section {title:?} body starts at its heading");
+        assert!(
+            body.starts_with("## "),
+            "section {title:?} body starts at its heading"
+        );
     }
     Ok(())
 }
@@ -981,7 +1256,9 @@ pub fn plan_sequence(
         .into_iter()
         .map(|step| match step {
             crate::mcp::SequenceStep::Wait(ticks) => SequenceStep::Wait(ticks),
-            crate::mcp::SequenceStep::Device(device, params) => SequenceStep::Device(device, params),
+            crate::mcp::SequenceStep::Device(device, params) => {
+                SequenceStep::Device(device, params)
+            }
         })
         .collect();
     Ok((tick, plan))
@@ -997,7 +1274,9 @@ pub fn plan_wait(
         .map_err(|e| e.message.into_owned())?;
     let condition = match condition {
         crate::mcp::WaitCondition::UiText(needle) => WaitCondition::UiText(needle),
-        crate::mcp::WaitCondition::PathEquals(path, value) => WaitCondition::PathEquals(path, value),
+        crate::mcp::WaitCondition::PathEquals(path, value) => {
+            WaitCondition::PathEquals(path, value)
+        }
     };
     Ok((method, condition))
 }
@@ -1012,7 +1291,10 @@ pub fn assert_sources(
     crate::mcp::assert_sources(expectations).map_err(|e| e.message.into_owned())
 }
 
-pub fn evaluate_expectations(expectations: &[Value], payloads: &Map<String, Value>) -> (u32, Vec<Value>) {
+pub fn evaluate_expectations(
+    expectations: &[Value],
+    payloads: &Map<String, Value>,
+) -> (u32, Vec<Value>) {
     crate::mcp::evaluate_expectations(expectations, payloads)
 }
 
@@ -1065,13 +1347,25 @@ pub fn apply_ui_diff(previous: &[Value], diff: &Value) -> Vec<Value> {
     let mut rows: Vec<Value> = previous
         .iter()
         .filter(|row| !removed.contains(&row["entity"]))
-        .map(|row| changed.iter().find(|c| c["entity"] == row["entity"]).cloned().unwrap_or_else(|| row.clone()))
+        .map(|row| {
+            changed
+                .iter()
+                .find(|c| c["entity"] == row["entity"])
+                .cloned()
+                .unwrap_or_else(|| row.clone())
+        })
         .collect();
     for mut row in list("added") {
-        let after = row.as_object_mut().and_then(|object| object.remove("after")).unwrap_or_default();
+        let after = row
+            .as_object_mut()
+            .and_then(|object| object.remove("after"))
+            .unwrap_or_default();
         let at = match after {
             Value::Null => 0,
-            id => rows.iter().position(|r| r["entity"] == id).map_or(rows.len(), |index| index + 1),
+            id => rows
+                .iter()
+                .position(|r| r["entity"] == id)
+                .map_or(rows.len(), |index| index + 1),
         };
         rows.insert(at, row);
     }
@@ -1083,7 +1377,10 @@ pub fn draw_marks(image: &mut image::RgbImage, rects: &[[f32; 4]], origin: [f32;
     let marks: Vec<crate::brp::Mark> = rects
         .iter()
         .enumerate()
-        .map(|(index, rect)| crate::brp::Mark { number: index as u32 + 1, rect: *rect })
+        .map(|(index, rect)| crate::brp::Mark {
+            number: index as u32 + 1,
+            rect: *rect,
+        })
         .collect();
     crate::brp::draw_marks(image, &marks, origin, scale);
 }
@@ -1137,7 +1434,11 @@ pub fn ui_filter(params: Option<&Value>) -> Result<(bool, Option<String>), BrpEr
     Ok((filter.clickable_only, filter.text_contains))
 }
 
-pub fn logical_key(key: KeyCode, name: &str, shift: bool) -> (bevy::input::keyboard::Key, Option<String>) {
+pub fn logical_key(
+    key: KeyCode,
+    name: &str,
+    shift: bool,
+) -> (bevy::input::keyboard::Key, Option<String>) {
     crate::brp::logical_key_for(key, name, shift)
 }
 

@@ -20,7 +20,6 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use bevy::camera::RenderTarget;
-use bevy::window::WindowRef;
 use bevy::ecs::query::QueryState;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered as PickHovered;
@@ -29,6 +28,7 @@ use bevy::remote::{BrpError, BrpResult};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::TextSpan;
 use bevy::ui::{ComputedUiTargetCamera, UiGlobalTransform, UiStack};
+use bevy::window::WindowRef;
 use serde_json::json;
 
 use crate::headless::CaptureTarget;
@@ -114,13 +114,20 @@ pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
     serde_path_to_error::deserialize(value).map_err(|err| {
         let path = err.path().to_string();
         let err = err.into_inner();
-        invalid_params(if path == "." { err.to_string() } else { format!("{path}: {err}") })
+        invalid_params(if path == "." {
+            err.to_string()
+        } else {
+            format!("{path}: {err}")
+        })
     })
 }
 
 fn hash_value(value: &serde_json::Value) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    std::hash::Hash::hash(&serde_json::to_string(value).unwrap_or_default(), &mut hasher);
+    std::hash::Hash::hash(
+        &serde_json::to_string(value).unwrap_or_default(),
+        &mut hasher,
+    );
     std::hash::Hasher::finish(&hasher)
 }
 
@@ -165,7 +172,10 @@ impl<T: Default> PerClient<T> {
 
     /// The client's slot, if it has one (no allocation, no reordering).
     pub(crate) fn get(&self, client: &str) -> Option<&T> {
-        self.slots.iter().find(|(key, _)| key == client).map(|(_, slot)| slot)
+        self.slots
+            .iter()
+            .find(|(key, _)| key == client)
+            .map(|(_, slot)| slot)
     }
 }
 
@@ -173,7 +183,9 @@ impl<T: Default> PerClient<T> {
 pub(crate) fn client_key(client: Option<String>) -> Result<String, BrpError> {
     let client = client.unwrap_or_default();
     if client.len() > MAX_CLIENT_KEY {
-        return Err(invalid_params(format!("client: at most {MAX_CLIENT_KEY} bytes")));
+        return Err(invalid_params(format!(
+            "client: at most {MAX_CLIENT_KEY} bytes"
+        )));
     }
     Ok(client)
 }

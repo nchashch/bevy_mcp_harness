@@ -47,8 +47,13 @@ struct AgentVirtualGamepad;
 ///   `GamepadAxis` variants to a value in roughly −1.0..1.0 (see [`parse_gamepad_axis`]).
 ///   Values inside the dead zone read as 0, as on a real stick.
 /// - `{"input": "reset"}` — release every button and zero every axis on the virtual gamepad.
-pub(crate) fn gamepad_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
-    use bevy::input::gamepad::{RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent};
+pub(crate) fn gamepad_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
+    use bevy::input::gamepad::{
+        RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
+    };
     let params: GamepadParams = parse_params(params.0)?;
     require_messages::<RawGamepadEvent>(world, "InputPlugin")?;
 
@@ -63,7 +68,11 @@ pub(crate) fn gamepad_method(params: In<Option<serde_json::Value>>, world: &mut 
         }
     };
     let button_event = |button, value| {
-        RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(gamepad_entity, button, value))
+        RawGamepadEvent::Button(RawGamepadButtonChangedEvent::new(
+            gamepad_entity,
+            button,
+            value,
+        ))
     };
     let axis_event = |axis, value| {
         RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(gamepad_entity, axis, value))
@@ -71,7 +80,9 @@ pub(crate) fn gamepad_method(params: In<Option<serde_json::Value>>, world: &mut 
 
     match params.input {
         GamepadInputKind::Button => {
-            let name = params.button.ok_or_else(|| invalid_params("missing button"))?;
+            let name = params
+                .button
+                .ok_or_else(|| invalid_params("missing button"))?;
             let button = parse_gamepad_button(&name)
                 .ok_or_else(|| invalid_params(format!("unknown button {name:?}")))?;
             let pressed = params.pressed.unwrap_or(true);
@@ -83,7 +94,9 @@ pub(crate) fn gamepad_method(params: In<Option<serde_json::Value>>, world: &mut 
             let name = params.axis.ok_or_else(|| invalid_params("missing axis"))?;
             let axis = parse_gamepad_axis(&name)
                 .ok_or_else(|| invalid_params(format!("unknown axis {name:?}")))?;
-            let value = params.value.ok_or_else(|| invalid_params("missing value"))?;
+            let value = params
+                .value
+                .ok_or_else(|| invalid_params("missing value"))?;
             // Checked after the cast: a finite f64 like 1e300 is an infinite f32.
             let value = Some(value as f32)
                 .filter(|value| value.is_finite())
@@ -222,7 +235,11 @@ where
             }
         }
     }
-    state.into_iter().filter(|(_, pressed)| *pressed).map(|(button, _)| button).collect()
+    state
+        .into_iter()
+        .filter(|(_, pressed)| *pressed)
+        .map(|(button, _)| button)
+        .collect()
 }
 
 /// The window entity injected input messages claim to come from: the primary window when one
@@ -254,23 +271,53 @@ pub(crate) fn require_messages<M: bevy::ecs::message::Message>(
 /// Shift held. The one table both directions read — [`logical_key_for`] (key → what it types)
 /// and [`key_for_char`] (character → which key, with or without Shift, `game/type`).
 const US_LAYOUT: &[(KeyCode, char, char)] = &[
-    (KeyCode::KeyA, 'a', 'A'), (KeyCode::KeyB, 'b', 'B'), (KeyCode::KeyC, 'c', 'C'),
-    (KeyCode::KeyD, 'd', 'D'), (KeyCode::KeyE, 'e', 'E'), (KeyCode::KeyF, 'f', 'F'),
-    (KeyCode::KeyG, 'g', 'G'), (KeyCode::KeyH, 'h', 'H'), (KeyCode::KeyI, 'i', 'I'),
-    (KeyCode::KeyJ, 'j', 'J'), (KeyCode::KeyK, 'k', 'K'), (KeyCode::KeyL, 'l', 'L'),
-    (KeyCode::KeyM, 'm', 'M'), (KeyCode::KeyN, 'n', 'N'), (KeyCode::KeyO, 'o', 'O'),
-    (KeyCode::KeyP, 'p', 'P'), (KeyCode::KeyQ, 'q', 'Q'), (KeyCode::KeyR, 'r', 'R'),
-    (KeyCode::KeyS, 's', 'S'), (KeyCode::KeyT, 't', 'T'), (KeyCode::KeyU, 'u', 'U'),
-    (KeyCode::KeyV, 'v', 'V'), (KeyCode::KeyW, 'w', 'W'), (KeyCode::KeyX, 'x', 'X'),
-    (KeyCode::KeyY, 'y', 'Y'), (KeyCode::KeyZ, 'z', 'Z'),
-    (KeyCode::Digit1, '1', '!'), (KeyCode::Digit2, '2', '@'), (KeyCode::Digit3, '3', '#'),
-    (KeyCode::Digit4, '4', '$'), (KeyCode::Digit5, '5', '%'), (KeyCode::Digit6, '6', '^'),
-    (KeyCode::Digit7, '7', '&'), (KeyCode::Digit8, '8', '*'), (KeyCode::Digit9, '9', '('),
+    (KeyCode::KeyA, 'a', 'A'),
+    (KeyCode::KeyB, 'b', 'B'),
+    (KeyCode::KeyC, 'c', 'C'),
+    (KeyCode::KeyD, 'd', 'D'),
+    (KeyCode::KeyE, 'e', 'E'),
+    (KeyCode::KeyF, 'f', 'F'),
+    (KeyCode::KeyG, 'g', 'G'),
+    (KeyCode::KeyH, 'h', 'H'),
+    (KeyCode::KeyI, 'i', 'I'),
+    (KeyCode::KeyJ, 'j', 'J'),
+    (KeyCode::KeyK, 'k', 'K'),
+    (KeyCode::KeyL, 'l', 'L'),
+    (KeyCode::KeyM, 'm', 'M'),
+    (KeyCode::KeyN, 'n', 'N'),
+    (KeyCode::KeyO, 'o', 'O'),
+    (KeyCode::KeyP, 'p', 'P'),
+    (KeyCode::KeyQ, 'q', 'Q'),
+    (KeyCode::KeyR, 'r', 'R'),
+    (KeyCode::KeyS, 's', 'S'),
+    (KeyCode::KeyT, 't', 'T'),
+    (KeyCode::KeyU, 'u', 'U'),
+    (KeyCode::KeyV, 'v', 'V'),
+    (KeyCode::KeyW, 'w', 'W'),
+    (KeyCode::KeyX, 'x', 'X'),
+    (KeyCode::KeyY, 'y', 'Y'),
+    (KeyCode::KeyZ, 'z', 'Z'),
+    (KeyCode::Digit1, '1', '!'),
+    (KeyCode::Digit2, '2', '@'),
+    (KeyCode::Digit3, '3', '#'),
+    (KeyCode::Digit4, '4', '$'),
+    (KeyCode::Digit5, '5', '%'),
+    (KeyCode::Digit6, '6', '^'),
+    (KeyCode::Digit7, '7', '&'),
+    (KeyCode::Digit8, '8', '*'),
+    (KeyCode::Digit9, '9', '('),
     (KeyCode::Digit0, '0', ')'),
-    (KeyCode::Minus, '-', '_'), (KeyCode::Equal, '=', '+'), (KeyCode::BracketLeft, '[', '{'),
-    (KeyCode::BracketRight, ']', '}'), (KeyCode::Backslash, '\\', '|'),
-    (KeyCode::Semicolon, ';', ':'), (KeyCode::Quote, '\'', '"'), (KeyCode::Comma, ',', '<'),
-    (KeyCode::Period, '.', '>'), (KeyCode::Slash, '/', '?'), (KeyCode::Backquote, '`', '~'),
+    (KeyCode::Minus, '-', '_'),
+    (KeyCode::Equal, '=', '+'),
+    (KeyCode::BracketLeft, '[', '{'),
+    (KeyCode::BracketRight, ']', '}'),
+    (KeyCode::Backslash, '\\', '|'),
+    (KeyCode::Semicolon, ';', ':'),
+    (KeyCode::Quote, '\'', '"'),
+    (KeyCode::Comma, ',', '<'),
+    (KeyCode::Period, '.', '>'),
+    (KeyCode::Slash, '/', '?'),
+    (KeyCode::Backquote, '`', '~'),
     (KeyCode::Space, ' ', ' '),
 ];
 
@@ -326,7 +373,10 @@ pub(crate) fn key_for_char(character: char) -> Option<(KeyCode, bool)> {
 pub(crate) fn shift_held(world: &World) -> bool {
     use bevy::input::keyboard::KeyboardInput;
     effective_held::<KeyCode, KeyboardInput>(world, |message| {
-        Some((message.key_code, message.state == bevy::input::ButtonState::Pressed))
+        Some((
+            message.key_code,
+            message.state == bevy::input::ButtonState::Pressed,
+        ))
     })
     .iter()
     .any(|key| matches!(key, KeyCode::ShiftLeft | KeyCode::ShiftRight))
@@ -382,14 +432,20 @@ pub(crate) fn keyboard_message(
 ///   follow a US layout, with a held Shift applied (see [`logical_key_for`]).
 /// - `{"reset": true}` — release every held key (one release message each), including a press
 ///   sent earlier in the same frame (see `effective_held`); returns `released`.
-pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn keyboard_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> BrpResult {
     use bevy::input::keyboard::KeyboardInput;
     let params: KeyboardParams = parse_params(params.0)?;
     require_messages::<KeyboardInput>(world, "InputPlugin")?;
     let window = input_window(world);
     if params.reset == Some(true) {
         let held: Vec<KeyCode> = effective_held::<KeyCode, KeyboardInput>(world, |message| {
-            Some((message.key_code, message.state == bevy::input::ButtonState::Pressed))
+            Some((
+                message.key_code,
+                message.state == bevy::input::ButtonState::Pressed,
+            ))
         });
         for key in &held {
             let name = serde_json::to_value(key)
@@ -400,7 +456,9 @@ pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut
         }
         return Ok(json!({"reset": true, "released": held.len()}));
     }
-    let name = params.key.ok_or_else(|| invalid_params("missing key (or reset: true)"))?;
+    let name = params
+        .key
+        .ok_or_else(|| invalid_params("missing key (or reset: true)"))?;
     let key: KeyCode = serde_json::from_value(json!(name))
         .map_err(|err| invalid_params(format!("unknown key {name:?}: {err}")))?;
     let pressed = params.pressed.unwrap_or(true);
@@ -431,7 +489,9 @@ pub(crate) fn type_method(params: In<Option<serde_json::Value>>, world: &mut Wor
     let TypeParams { text } = parse_params(params.0)?;
     let count = text.chars().count();
     if count > MAX_TYPE_CHARS {
-        return Err(invalid_params(format!("text is {count} characters; at most {MAX_TYPE_CHARS} per call")));
+        return Err(invalid_params(format!(
+            "text is {count} characters; at most {MAX_TYPE_CHARS} per call"
+        )));
     }
     require_messages::<KeyboardInput>(world, "InputPlugin")?;
     let window = input_window(world);
@@ -452,19 +512,35 @@ pub(crate) fn type_method(params: In<Option<serde_json::Value>>, world: &mut Wor
             '\u{8}' => tap(KeyCode::Backspace, shift_down, &mut messages),
             _ => match key_for_char(character) {
                 Some((key, needs_shift)) if needs_shift && !shift_down => {
-                    messages.push(keyboard_message(KeyCode::ShiftLeft, "ShiftLeft", true, true, window));
+                    messages.push(keyboard_message(
+                        KeyCode::ShiftLeft,
+                        "ShiftLeft",
+                        true,
+                        true,
+                        window,
+                    ));
                     tap(key, true, &mut messages);
-                    messages.push(keyboard_message(KeyCode::ShiftLeft, "ShiftLeft", false, false, window));
+                    messages.push(keyboard_message(
+                        KeyCode::ShiftLeft,
+                        "ShiftLeft",
+                        false,
+                        false,
+                        window,
+                    ));
                 }
                 Some((key, _)) => tap(key, shift_down, &mut messages),
                 None => {
                     let text: bevy::platform::prelude::String = character.to_string();
-                    for state in [bevy::input::ButtonState::Pressed, bevy::input::ButtonState::Released] {
+                    for state in [
+                        bevy::input::ButtonState::Pressed,
+                        bevy::input::ButtonState::Released,
+                    ] {
                         messages.push(KeyboardInput {
                             key_code: KeyCode::Unidentified(NativeKeyCode::Unidentified),
                             logical_key: Key::Character(text.as_str().into()),
                             state,
-                            text: (state == bevy::input::ButtonState::Pressed).then(|| text.as_str().into()),
+                            text: (state == bevy::input::ButtonState::Pressed)
+                                .then(|| text.as_str().into()),
                             repeat: false,
                             window,
                         });
@@ -497,7 +573,8 @@ struct KeyboardParams {
 /// `bevy_picking` specifically "for mocking inputs", but reusing the real `PointerId::Mouse` is
 /// simpler (no new `uuid` dependency, no lazy-spawn bookkeeping) and arguably more faithful —
 /// it *is* the mouse, not a stand-in for it.
-pub(crate) const AGENT_POINTER: bevy::picking::pointer::PointerId = bevy::picking::pointer::PointerId::Mouse;
+pub(crate) const AGENT_POINTER: bevy::picking::pointer::PointerId =
+    bevy::picking::pointer::PointerId::Mouse;
 
 /// The render target the mocked pointer acts on: the offscreen capture target when one exists,
 /// otherwise the primary window (when there is one). `None` in a window-less app with no
@@ -512,9 +589,7 @@ pub(crate) fn pointer_target(world: &mut World) -> Option<bevy::camera::Normaliz
     windows
         .single(world)
         .ok()
-        .and_then(|entity| {
-            bevy::window::WindowRef::Primary.normalize(Some(entity))
-        })
+        .and_then(|entity| bevy::window::WindowRef::Primary.normalize(Some(entity)))
         .map(bevy::camera::NormalizedRenderTarget::Window)
 }
 
@@ -530,8 +605,7 @@ fn target_center(world: &mut World, target: &bevy::camera::NormalizedRenderTarge
             .map(|image| image.size().as_vec2() / 2.0)
             .unwrap_or(FALLBACK),
         bevy::camera::NormalizedRenderTarget::Window(_) => {
-            let mut windows =
-                world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>();
+            let mut windows = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>();
             windows
                 .single(world)
                 .ok()
@@ -605,7 +679,9 @@ pub(crate) fn mouse_method(params: In<Option<serde_json::Value>>, world: &mut Wo
     let xy = Vec2::new(params.x.unwrap_or(0.0), params.y.unwrap_or(0.0));
     match params.input {
         MouseInputKind::Button => {
-            let button = params.button.ok_or_else(|| invalid_params("missing button"))?;
+            let button = params
+                .button
+                .ok_or_else(|| invalid_params("missing button"))?;
             mouse_button(world, target, &button, params.pressed.unwrap_or(true))
         }
         MouseInputKind::Motion => {
@@ -660,8 +736,8 @@ fn mouse_button(
     use bevy::input::ButtonState;
     use bevy::input::mouse::MouseButtonInput;
     use bevy::picking::pointer::{PointerAction, PointerInput};
-    let button =
-        parse_mouse_button(name).ok_or_else(|| invalid_params(format!("unknown button {name:?}")))?;
+    let button = parse_mouse_button(name)
+        .ok_or_else(|| invalid_params(format!("unknown button {name:?}")))?;
     // A real `MouseButtonInput` message, not `ButtonInput::press`: the direct write
     // loses `just_pressed` to `mouse_button_input_system`'s `clear()` (see
     // `keyboard_method`'s doc comment — same schedule problem).
@@ -669,7 +745,11 @@ fn mouse_button(
     let window = input_window(world);
     world.write_message(MouseButtonInput {
         button,
-        state: if pressed { ButtonState::Pressed } else { ButtonState::Released },
+        state: if pressed {
+            ButtonState::Pressed
+        } else {
+            ButtonState::Released
+        },
         window,
     });
     if let (Some(pointer_button), Some(target)) = (mouse_button_to_pointer_button(button), target) {
@@ -704,7 +784,11 @@ fn mouse_motion(
     if let Some(target) = target {
         let mut location = current_pointer_location(world, &target);
         location.position += delta;
-        world.write_message(PointerInput::new(AGENT_POINTER, location, PointerAction::Move { delta }));
+        world.write_message(PointerInput::new(
+            AGENT_POINTER,
+            location,
+            PointerAction::Move { delta },
+        ));
     }
     Ok(json!({"dx": delta.x, "dy": delta.y}))
 }
@@ -723,8 +807,15 @@ fn mouse_move_to(
     };
     let previous = current_pointer_location(world, &target);
     let delta = position - previous.position;
-    let location = Location { target: previous.target, position };
-    world.write_message(PointerInput::new(AGENT_POINTER, location, PointerAction::Move { delta }));
+    let location = Location {
+        target: previous.target,
+        position,
+    };
+    world.write_message(PointerInput::new(
+        AGENT_POINTER,
+        location,
+        PointerAction::Move { delta },
+    ));
     Ok(json!({"x": position.x, "y": position.y}))
 }
 
@@ -757,14 +848,22 @@ fn mouse_wheel(
     });
     if let Some(target) = target {
         let location = current_pointer_location(world, &target);
-        let action = PointerAction::Scroll { unit: scroll_unit, x, y, phase: TouchPhase::Moved };
+        let action = PointerAction::Scroll {
+            unit: scroll_unit,
+            x,
+            y,
+            phase: TouchPhase::Moved,
+        };
         world.write_message(PointerInput::new(AGENT_POINTER, location, action));
     }
     Ok(json!({"x": x, "y": y, "unit": unit}))
 }
 
 /// `{"input": "reset"}`.
-fn mouse_reset(world: &mut World, target: Option<bevy::camera::NormalizedRenderTarget>) -> BrpResult {
+fn mouse_reset(
+    world: &mut World,
+    target: Option<bevy::camera::NormalizedRenderTarget>,
+) -> BrpResult {
     use bevy::input::ButtonState;
     use bevy::input::mouse::{
         AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButtonInput, MouseScrollUnit,
@@ -772,16 +871,25 @@ fn mouse_reset(world: &mut World, target: Option<bevy::camera::NormalizedRenderT
     use bevy::picking::pointer::{PointerAction, PointerButton, PointerInput};
     require_messages::<MouseButtonInput>(world, "InputPlugin")?;
     let window = input_window(world);
-    let held: Vec<MouseButton> = effective_held::<MouseButton, MouseButtonInput>(world, |message| {
-        Some((message.button, message.state == ButtonState::Pressed))
-    });
+    let held: Vec<MouseButton> =
+        effective_held::<MouseButton, MouseButtonInput>(world, |message| {
+            Some((message.button, message.state == ButtonState::Pressed))
+        });
     let released = held.len();
     for button in held {
-        world.write_message(MouseButtonInput { button, state: ButtonState::Released, window });
+        world.write_message(MouseButtonInput {
+            button,
+            state: ButtonState::Released,
+            window,
+        });
     }
     if let Some(target) = target {
         let location = current_pointer_location(world, &target);
-        for button in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle] {
+        for button in [
+            PointerButton::Primary,
+            PointerButton::Secondary,
+            PointerButton::Middle,
+        ] {
             world.write_message(PointerInput::new(
                 AGENT_POINTER,
                 location.clone(),
@@ -790,7 +898,10 @@ fn mouse_reset(world: &mut World, target: Option<bevy::camera::NormalizedRenderT
         }
     }
     world.insert_resource(AccumulatedMouseMotion { delta: Vec2::ZERO });
-    world.insert_resource(AccumulatedMouseScroll { unit: MouseScrollUnit::Line, delta: Vec2::ZERO });
+    world.insert_resource(AccumulatedMouseScroll {
+        unit: MouseScrollUnit::Line,
+        delta: Vec2::ZERO,
+    });
     Ok(json!({"reset": true, "released": released}))
 }
 
@@ -820,7 +931,10 @@ pub(crate) fn mouse_button_to_pointer_button(
 /// would, without acting on it: the param struct, key / button / axis names, and the fields
 /// each kind needs. `game/time` step scripts validate every entry up front with it, so a typo
 /// fails the request instead of silently skipping frame 40's input.
-pub(crate) fn validate_device_call(device: &str, params: &serde_json::Value) -> Result<(), BrpError> {
+pub(crate) fn validate_device_call(
+    device: &str,
+    params: &serde_json::Value,
+) -> Result<(), BrpError> {
     let params = Some(params.clone());
     match device {
         "keyboard" => {
@@ -828,7 +942,9 @@ pub(crate) fn validate_device_call(device: &str, params: &serde_json::Value) -> 
             if params.reset == Some(true) {
                 return Ok(());
             }
-            let name = params.key.ok_or_else(|| invalid_params("missing key (or reset: true)"))?;
+            let name = params
+                .key
+                .ok_or_else(|| invalid_params("missing key (or reset: true)"))?;
             serde_json::from_value::<KeyCode>(json!(name))
                 .map(|_| ())
                 .map_err(|_| invalid_params(format!("unknown key {name:?}")))
@@ -837,7 +953,9 @@ pub(crate) fn validate_device_call(device: &str, params: &serde_json::Value) -> 
             let params: MouseParams = parse_params(params)?;
             match params.input {
                 MouseInputKind::Button => {
-                    let button = params.button.ok_or_else(|| invalid_params("missing button"))?;
+                    let button = params
+                        .button
+                        .ok_or_else(|| invalid_params("missing button"))?;
                     parse_mouse_button(&button)
                         .map(|_| ())
                         .ok_or_else(|| invalid_params(format!("unknown mouse button {button:?}")))
@@ -852,7 +970,9 @@ pub(crate) fn validate_device_call(device: &str, params: &serde_json::Value) -> 
             let params: GamepadParams = parse_params(params)?;
             match params.input {
                 GamepadInputKind::Button => {
-                    let button = params.button.ok_or_else(|| invalid_params("missing button"))?;
+                    let button = params
+                        .button
+                        .ok_or_else(|| invalid_params("missing button"))?;
                     parse_gamepad_button(&button)
                         .map(|_| ())
                         .ok_or_else(|| invalid_params(format!("unknown gamepad button {button:?}")))
@@ -861,17 +981,26 @@ pub(crate) fn validate_device_call(device: &str, params: &serde_json::Value) -> 
                     let axis = params.axis.ok_or_else(|| invalid_params("missing axis"))?;
                     parse_gamepad_axis(&axis)
                         .ok_or_else(|| invalid_params(format!("unknown gamepad axis {axis:?}")))?;
-                    params.value.map(|_| ()).ok_or_else(|| invalid_params("axis needs a value"))
+                    params
+                        .value
+                        .map(|_| ())
+                        .ok_or_else(|| invalid_params("axis needs a value"))
                 }
                 GamepadInputKind::Reset => Ok(()),
             }
         }
-        other => Err(invalid_params(format!("unknown device {other:?} (keyboard | mouse | gamepad)"))),
+        other => Err(invalid_params(format!(
+            "unknown device {other:?} (keyboard | mouse | gamepad)"
+        ))),
     }
 }
 
 /// Runs one validated device call through its real method — the same path as a BRP request.
-pub(crate) fn run_device_call(world: &mut World, device: &str, params: serde_json::Value) -> BrpResult {
+pub(crate) fn run_device_call(
+    world: &mut World,
+    device: &str,
+    params: serde_json::Value,
+) -> BrpResult {
     match device {
         "keyboard" => keyboard_method(In(Some(params)), world),
         "mouse" => mouse_method(In(Some(params)), world),

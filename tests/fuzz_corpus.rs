@@ -12,12 +12,20 @@ fn corpus(target: &str) -> Vec<(PathBuf, Vec<u8>)> {
     let mut inputs = Vec::new();
     // The published crate excludes `testing/` (Cargo.toml `exclude`): nothing to replay there.
     // In the repository the seeds are committed and their absence is an error below.
-    if !PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testing/fuzz").is_dir() {
+    if !PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("testing/fuzz")
+        .is_dir()
+    {
         eprintln!("fuzz_corpus: no testing/fuzz (a packaged crate) — skipped");
         return inputs;
     }
-    for dir in ["testing/fuzz/libfuzzer/seeds", "testing/fuzz/libfuzzer/corpus"] {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(dir).join(target);
+    for dir in [
+        "testing/fuzz/libfuzzer/seeds",
+        "testing/fuzz/libfuzzer/corpus",
+    ] {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join(dir)
+            .join(target);
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
         };

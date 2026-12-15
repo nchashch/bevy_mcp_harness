@@ -146,9 +146,15 @@ fn wait_met_compares_at_the_path_and_ui_text_means_any_node() {
     assert!(fuzz::wait_met(&at("hp", json!(10.0)), &payload));
     assert!(fuzz::wait_met(&at("pos.x", json!(1)), &payload));
     assert!(fuzz::wait_met(&at("list.1", json!(2)), &payload));
-    assert!(fuzz::wait_met(&at("", payload.clone()), &payload), "empty path = whole payload");
+    assert!(
+        fuzz::wait_met(&at("", payload.clone()), &payload),
+        "empty path = whole payload"
+    );
     assert!(!fuzz::wait_met(&at("missing", json!(0)), &payload));
-    assert!(fuzz::wait_met(&at("missing", json!(null)), &payload), "absent reads as null");
+    assert!(
+        fuzz::wait_met(&at("missing", json!(null)), &payload),
+        "absent reads as null"
+    );
     let ui = WaitCondition::UiText("play".into());
     assert!(fuzz::wait_met(&ui, &json!({"nodes": [{}]})));
     assert!(!fuzz::wait_met(&ui, &json!({"nodes": []})));
@@ -257,9 +263,15 @@ proptest! {
 
 #[test]
 fn assert_sources_gate_what_gets_fetched() {
-    let ok = [json!({"source": "game_ui", "op": "exists"}), json!({"source": "game_state"})];
+    let ok = [
+        json!({"source": "game_ui", "op": "exists"}),
+        json!({"source": "game_state"}),
+    ];
     let sources = fuzz::assert_sources(&ok).unwrap();
-    assert_eq!(sources.into_iter().collect::<Vec<_>>(), ["game_state", "game_ui"]);
+    assert_eq!(
+        sources.into_iter().collect::<Vec<_>>(),
+        ["game_state", "game_ui"]
+    );
     for bad in [
         vec![],
         vec![json!({"source": "game_screenshot"})],
@@ -275,9 +287,18 @@ fn text_contains_needs_a_string_needle() {
     let mut payloads = Map::new();
     payloads.insert("game_ui".into(), json!({"nodes": [{"text": "Play"}]}));
     let run = |exp: Value| fuzz::evaluate_expectations(&[exp], &payloads);
-    assert_eq!(run(json!({"source": "game_ui", "op": "text_contains", "value": "pla"})).0, 1);
-    assert_eq!(run(json!({"source": "game_ui", "text_contains": "PLAY"})).0, 1);
-    assert_eq!(run(json!({"source": "game_ui", "text_contains": "quit"})).0, 0);
+    assert_eq!(
+        run(json!({"source": "game_ui", "op": "text_contains", "value": "pla"})).0,
+        1
+    );
+    assert_eq!(
+        run(json!({"source": "game_ui", "text_contains": "PLAY"})).0,
+        1
+    );
+    assert_eq!(
+        run(json!({"source": "game_ui", "text_contains": "quit"})).0,
+        0
+    );
     // A missing or non-string needle used to read as "" — in every text, a vacuous pass.
     let (passed, failures) = run(json!({"source": "game_ui", "op": "text_contains"}));
     assert_eq!(passed, 0);
@@ -369,9 +390,15 @@ fn every_indexed_guide_section_is_readable() {
     let mut checked = 0;
     for guide in ["playtest", "bugreport", "agents", "readme"] {
         let doc = fuzz::read_guide(Some(guide.into()), None).unwrap();
-        assert!(index.contains(&format!("`{guide}`")), "{guide} is in the index");
+        assert!(
+            index.contains(&format!("`{guide}`")),
+            "{guide} is in the index"
+        );
         for (title, body) in fuzz::markdown_sections(&doc) {
-            assert!(index.contains(&format!("- {title}\n")), "{guide}: {title} is indexed");
+            assert!(
+                index.contains(&format!("- {title}\n")),
+                "{guide}: {title} is indexed"
+            );
             let read = fuzz::read_guide(Some(guide.into()), Some(title.clone())).unwrap();
             // A title that is a prefix of an earlier one resolves to that one; otherwise the
             // section itself comes back.
@@ -381,7 +408,10 @@ fn every_indexed_guide_section_is_readable() {
             }
         }
     }
-    assert!(checked > 20, "most sections resolve to themselves ({checked})");
+    assert!(
+        checked > 20,
+        "most sections resolve to themselves ({checked})"
+    );
     assert!(fuzz::read_guide(Some("nope".into()), None).is_err());
     assert!(fuzz::read_guide(Some("playtest".into()), Some("no such section".into())).is_err());
 }
@@ -423,14 +453,26 @@ proptest! {
 #[test]
 fn plan_sequence_limits_are_inclusive() {
     let keyboard = json!({"keyboard": {"key": "KeyW"}});
-    assert!(fuzz::plan_sequence(&vec![keyboard.clone(); 100], None).is_ok(), "100 steps");
-    assert!(fuzz::plan_sequence(&vec![keyboard; 101], None).is_err(), "101 steps");
-    assert!(fuzz::plan_sequence(&[json!({"ticks": 3600})], None).is_ok(), "3600 ticks");
+    assert!(
+        fuzz::plan_sequence(&vec![keyboard.clone(); 100], None).is_ok(),
+        "100 steps"
+    );
+    assert!(
+        fuzz::plan_sequence(&vec![keyboard; 101], None).is_err(),
+        "101 steps"
+    );
+    assert!(
+        fuzz::plan_sequence(&[json!({"ticks": 3600})], None).is_ok(),
+        "3600 ticks"
+    );
     assert!(
         fuzz::plan_sequence(&[json!({"ticks": 1800}), json!({"ticks": 1800})], None).is_ok(),
         "3600 ticks over two steps"
     );
-    assert!(fuzz::plan_sequence(&[json!({"ticks": 3601})], None).is_err(), "3601 ticks");
+    assert!(
+        fuzz::plan_sequence(&[json!({"ticks": 3601})], None).is_err(),
+        "3601 ticks"
+    );
 }
 
 #[test]
@@ -446,7 +488,10 @@ fn read_guide_finds_sections_by_unnumbered_title() {
 #[test]
 fn exists_passes_on_any_non_null_value() {
     let mut payloads = Map::new();
-    payloads.insert("game_state".into(), json!({"zero": 0, "empty": "", "null": null}));
+    payloads.insert(
+        "game_state".into(),
+        json!({"zero": 0, "empty": "", "null": null}),
+    );
     let exists = |path: &str| {
         fuzz::evaluate_expectations(
             &[json!({"source": "game_state", "path": path, "op": "exists"})],
@@ -473,7 +518,10 @@ fn a_missed_text_click_names_the_needle() {
 /// A UI row list: unique entity ids (rows keep their dump order), each with some text.
 fn ui_rows() -> impl Strategy<Value = Vec<Value>> {
     prop::collection::btree_map(0u64..40, "[a-c]{0,2}", 0..12).prop_flat_map(|rows| {
-        let rows: Vec<Value> = rows.into_iter().map(|(id, text)| json!({"entity": id, "text": text})).collect();
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .map(|(id, text)| json!({"entity": id, "text": text}))
+            .collect();
         Just(rows).prop_shuffle()
     })
 }
@@ -576,14 +624,43 @@ fn compacted_schemas_keep_what_an_agent_needs() {
 
 #[test]
 fn world_waits_name_one_value_and_a_comparable_operand() {
-    let ok = |entity, component: Option<&str>, resource: Option<&str>, op: Option<&str>, equals: Option<Value>| {
-        fuzz::plan_world_wait(entity, component.map(Into::into), resource.map(Into::into), Some(".x".into()), op.map(Into::into), equals)
+    let ok = |entity,
+              component: Option<&str>,
+              resource: Option<&str>,
+              op: Option<&str>,
+              equals: Option<Value>| {
+        fuzz::plan_world_wait(
+            entity,
+            component.map(Into::into),
+            resource.map(Into::into),
+            Some(".x".into()),
+            op.map(Into::into),
+            equals,
+        )
     };
-    assert_eq!(ok(Some(7), Some("Transform"), None, None, Some(json!(1))), Ok(json!({"entity": 7, "component": "Transform", "path": ".x"})));
-    assert_eq!(ok(None, None, Some("Score"), Some("gte"), Some(json!(5))), Ok(json!({"resource": "Score", "path": ".x"})));
-    assert!(ok(Some(7), None, None, None, Some(json!(1))).is_err(), "an entity needs a component");
-    assert!(ok(Some(7), Some("T"), Some("R"), None, Some(json!(1))).is_err(), "one value");
-    assert!(ok(None, None, Some("Score"), None, None).is_err(), "needs equals");
-    assert!(ok(None, None, Some("Score"), Some("gt"), Some(json!("high"))).is_err(), "gt needs a number");
+    assert_eq!(
+        ok(Some(7), Some("Transform"), None, None, Some(json!(1))),
+        Ok(json!({"entity": 7, "component": "Transform", "path": ".x"}))
+    );
+    assert_eq!(
+        ok(None, None, Some("Score"), Some("gte"), Some(json!(5))),
+        Ok(json!({"resource": "Score", "path": ".x"}))
+    );
+    assert!(
+        ok(Some(7), None, None, None, Some(json!(1))).is_err(),
+        "an entity needs a component"
+    );
+    assert!(
+        ok(Some(7), Some("T"), Some("R"), None, Some(json!(1))).is_err(),
+        "one value"
+    );
+    assert!(
+        ok(None, None, Some("Score"), None, None).is_err(),
+        "needs equals"
+    );
+    assert!(
+        ok(None, None, Some("Score"), Some("gt"), Some(json!("high"))).is_err(),
+        "gt needs a number"
+    );
     assert!(ok(None, None, Some("Score"), Some("zz"), Some(json!(1))).is_err());
 }

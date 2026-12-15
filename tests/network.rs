@@ -47,21 +47,23 @@ fn start_server() -> Server {
         // On its own thread: the first caller may already be inside a runtime (`Mcp::connect`),
         // and a runtime can't block inside another.
         let (brp, mcp) = (server.brp.clone(), server.mcp.clone());
-        std::thread::spawn(move || runtime().block_on(async {
-            let server = Server { brp, mcp };
-            let client = reqwest::Client::new();
-            for _ in 0..600 {
-                let brp_up = brp_call(&client, &server.brp, "game/client_info", json!({}))
-                    .await
-                    .is_ok_and(|v| v.get("result").is_some());
-                let mcp_up = client.get(&server.mcp).send().await.is_ok();
-                if brp_up && mcp_up {
-                    return;
+        std::thread::spawn(move || {
+            runtime().block_on(async {
+                let server = Server { brp, mcp };
+                let client = reqwest::Client::new();
+                for _ in 0..600 {
+                    let brp_up = brp_call(&client, &server.brp, "game/client_info", json!({}))
+                        .await
+                        .is_ok_and(|v| v.get("result").is_some());
+                    let mcp_up = client.get(&server.mcp).send().await.is_ok();
+                    if brp_up && mcp_up {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-            panic!("the served app did not come up within 60 s");
-        }))
+                panic!("the served app did not come up within 60 s");
+            })
+        })
         .join()
         .expect("the served app came up");
         server
@@ -162,15 +164,26 @@ fn brp_methods_survive_hostile_params_over_http() {
     runtime().block_on(async {
         let client = client();
         let methods = [
-            "game/state", "game/client_info", "game/cameras", "game/entities_on_screen",
-            "game/screenshot", "game/screenshot/get", "game/ui", "game/gamepad",
-            "game/keyboard", "game/mouse", "game/plan_check", "game/nope",
+            "game/state",
+            "game/client_info",
+            "game/cameras",
+            "game/entities_on_screen",
+            "game/screenshot",
+            "game/screenshot/get",
+            "game/ui",
+            "game/gamepad",
+            "game/keyboard",
+            "game/mouse",
+            "game/plan_check",
+            "game/nope",
         ];
         for seed in 0..240u64 {
             let data = bytes(seed + 1, 512);
             let mut u = Unstructured::new(&data);
             let method = methods[seed as usize % methods.len()];
-            let params = fuzz::arbitrary_params(&mut u).unwrap_or(None).unwrap_or(Value::Null);
+            let params = fuzz::arbitrary_params(&mut u)
+                .unwrap_or(None)
+                .unwrap_or(Value::Null);
             let answer = brp_call(&client, &server.brp, method, params.clone())
                 .await
                 .unwrap_or_else(|err| panic!("{method} {params}: no answer ({err})"));
@@ -184,7 +197,9 @@ fn brp_methods_survive_hostile_params_over_http() {
             ("game/mouse", json!({"input": "reset"})),
             ("game/gamepad", json!({"input": "reset"})),
         ] {
-            brp_call(&client, &server.brp, device.0, device.1).await.unwrap();
+            brp_call(&client, &server.brp, device.0, device.1)
+                .await
+                .unwrap();
         }
         assert_app_alive(&client).await;
     });
@@ -250,11 +265,13 @@ impl Mcp {
         let response = client
             .post(&url)
             .header("Accept", "application/json, text/event-stream")
-            .json(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
-                "protocolVersion": "2025-03-26",
-                "capabilities": {},
-                "clientInfo": {"name": "network-test", "version": "0"},
-            }}))
+            .json(
+                &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                    "protocolVersion": "2025-03-26",
+                    "capabilities": {},
+                    "clientInfo": {"name": "network-test", "version": "0"},
+                }}),
+            )
             .send()
             .await
             .expect("initialize");
@@ -274,8 +291,15 @@ impl Mcp {
         let instructions = message_of(&content_type, &body)
             .and_then(|m| m["result"]["instructions"].as_str().map(str::to_owned))
             .unwrap_or_default();
-        let mcp = Self { client, url, session, next_id: 1, instructions };
-        mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).await;
+        let mcp = Self {
+            client,
+            url,
+            session,
+            next_id: 1,
+            instructions,
+        };
+        mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+            .await;
         mcp
     }
 
@@ -294,8 +318,9 @@ impl Mcp {
     async fn request(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
-        let response =
-            self.post(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params})).await;
+        let response = self
+            .post(json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .await;
         let content_type = response
             .headers()
             .get("content-type")
@@ -304,8 +329,9 @@ impl Mcp {
             .to_owned();
         let status = response.status();
         let body = response.text().await.expect("a body");
-        let message = message_of(&content_type, &body)
-            .unwrap_or_else(|| panic!("{method} {params}: {status}, no JSON-RPC message in {body:?}"));
+        let message = message_of(&content_type, &body).unwrap_or_else(|| {
+            panic!("{method} {params}: {status}, no JSON-RPC message in {body:?}")
+        });
         assert_eq!(message["id"], json!(id), "{method}: {message}");
         message
     }
@@ -318,7 +344,10 @@ impl Mcp {
     /// Lists every tool group in this session; returns the full tool list.
     async fn all_tools(&mut self) -> Vec<Value> {
         let enabled = self
-            .request("tools/call", json!({"name": "enable_tools", "arguments": {"groups": ["all"]}}))
+            .request(
+                "tools/call",
+                json!({"name": "enable_tools", "arguments": {"groups": ["all"]}}),
+            )
             .await;
         assert_eq!(enabled["result"]["isError"], json!(false), "{enabled}");
         self.tools().await
@@ -344,10 +373,21 @@ fn assert_tool_answer(tool: &str, arguments: &Value, message: &Value) {
 fn mcp_tools_answer_wrong_typed_arguments() {
     runtime().block_on(async {
         let mut mcp = Mcp::connect().await;
-        assert_eq!(mcp.tools().await.len(), CORE_TOOLS, "a session starts with the core set");
+        assert_eq!(
+            mcp.tools().await.len(),
+            CORE_TOOLS,
+            "a session starts with the core set"
+        );
         let tools = mcp.all_tools().await;
         assert_eq!(tools.len(), BUILTIN_TOOLS, "the built-in tool set");
-        let hostile = [json!(null), json!("x"), json!(-1), json!(1e308), json!({}), json!([1])];
+        let hostile = [
+            json!(null),
+            json!("x"),
+            json!(-1),
+            json!(1e308),
+            json!({}),
+            json!([1]),
+        ];
         for tool in &tools {
             let name = tool["name"].as_str().unwrap();
             let properties: Vec<String> = tool["inputSchema"]["properties"]
@@ -386,13 +426,17 @@ fn mcp_tools_answer_arbitrary_arguments() {
             let data = bytes(seed + 1000, 512);
             let mut u = Unstructured::new(&data);
             let name = &names[seed as usize % names.len()];
-            let arguments = fuzz::arbitrary_object(&mut u, 2).map(Value::Object).unwrap_or_default();
+            let arguments = fuzz::arbitrary_object(&mut u, 2)
+                .map(Value::Object)
+                .unwrap_or_default();
             let message = mcp
                 .request("tools/call", json!({"name": name, "arguments": arguments}))
                 .await;
             assert_tool_answer(name, &arguments, &message);
         }
-        let unknown = mcp.request("tools/call", json!({"name": "nope", "arguments": {}})).await;
+        let unknown = mcp
+            .request("tools/call", json!({"name": "nope", "arguments": {}}))
+            .await;
         assert!(unknown.get("error").is_some(), "{unknown}");
         assert_app_alive(&mcp.client).await;
     });
@@ -419,8 +463,13 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
 
         // No session, a made-up session, garbage framing, a huge body: 4xx, never a crash.
         let accept = "application/json, text/event-stream";
-        let no_session =
-            client.post(&server.mcp).header("Accept", accept).json(&call).send().await.unwrap();
+        let no_session = client
+            .post(&server.mcp)
+            .header("Accept", accept)
+            .json(&call)
+            .send()
+            .await
+            .unwrap();
         assert!((400..500).contains(&status(no_session)));
         let bogus = client
             .post(&server.mcp)
@@ -431,7 +480,12 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
             .await
             .unwrap();
         assert!((400..500).contains(&status(bogus)));
-        for body in [b"{".to_vec(), bytes(3, 2048), vec![b'['; 50_000], vec![b' '; 4 << 20]] {
+        for body in [
+            b"{".to_vec(),
+            bytes(3, 2048),
+            vec![b'['; 50_000],
+            vec![b' '; 4 << 20],
+        ] {
             let response = client
                 .post(&server.mcp)
                 .header("Accept", accept)
@@ -451,9 +505,15 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
 
 /// The text block of a successful tool call, parsed as JSON when it is JSON.
 async fn tool(mcp: &mut Mcp, name: &str, arguments: Value) -> Value {
-    let message = mcp.request("tools/call", json!({"name": name, "arguments": arguments})).await;
+    let message = mcp
+        .request("tools/call", json!({"name": name, "arguments": arguments}))
+        .await;
     let result = &message["result"];
-    assert_eq!(result["isError"], json!(false), "{name} {arguments}: {message}");
+    assert_eq!(
+        result["isError"],
+        json!(false),
+        "{name} {arguments}: {message}"
+    );
     let text = result["content"][0]["text"].as_str().expect("a text block");
     serde_json::from_str(text).unwrap_or_else(|_| Value::String(text.to_owned()))
 }

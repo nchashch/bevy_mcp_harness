@@ -21,9 +21,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
+use bevy::log::BoxedLayer;
 use bevy::log::tracing::{self, Level};
 use bevy::log::tracing_subscriber::{self, Layer};
-use bevy::log::BoxedLayer;
 use bevy::prelude::*;
 
 /// How many log entries the buffer keeps; older ones are dropped first.
@@ -34,7 +34,15 @@ const MAX_MESSAGE_CHARS: usize = 2000;
 /// Log targets not captured: the harness's own network stack (the MCP server, its HTTP
 /// client and server). Every tool call logged a few `rmcp` lines, so an agent reading the
 /// game's log at `info` read mostly about its own requests.
-const IGNORED_TARGETS: &[&str] = &["rmcp", "hyper", "h2", "reqwest", "axum", "tower", "bevy_mcp_harness::mcp"];
+const IGNORED_TARGETS: &[&str] = &[
+    "rmcp",
+    "hyper",
+    "h2",
+    "reqwest",
+    "axum",
+    "tower",
+    "bevy_mcp_harness::mcp",
+];
 
 /// One captured log event.
 #[derive(Clone)]
@@ -72,7 +80,10 @@ pub fn log_capture_layer(app: &mut App) -> Option<BoxedLayer> {
 }
 
 /// Keeps the buffer's frame number current (`First`, so a frame's logs carry its number).
-pub(crate) fn update_log_frame(buffer: Option<Res<LogBuffer>>, frame: Option<Res<bevy::diagnostic::FrameCount>>) {
+pub(crate) fn update_log_frame(
+    buffer: Option<Res<LogBuffer>>,
+    frame: Option<Res<bevy::diagnostic::FrameCount>>,
+) {
     if let (Some(buffer), Some(frame)) = (buffer, frame) {
         buffer.frame.store(frame.0, Ordering::Relaxed);
     }
@@ -81,12 +92,17 @@ pub(crate) fn update_log_frame(buffer: Option<Res<LogBuffer>>, frame: Option<Res
 struct CaptureLayer(LogBuffer);
 
 impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
-    fn on_event(&self, event: &tracing::Event<'_>, _context: tracing_subscriber::layer::Context<'_, S>) {
+    fn on_event(
+        &self,
+        event: &tracing::Event<'_>,
+        _context: tracing_subscriber::layer::Context<'_, S>,
+    ) {
         let target = event.metadata().target();
-        if IGNORED_TARGETS
-            .iter()
-            .any(|ignored| target.strip_prefix(ignored).is_some_and(|rest| rest.is_empty() || rest.starts_with("::")))
-        {
+        if IGNORED_TARGETS.iter().any(|ignored| {
+            target
+                .strip_prefix(ignored)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+        }) {
             return;
         }
         let mut message = MessageVisitor::default();
@@ -104,7 +120,11 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
         let metadata = event.metadata();
         let frame = self.0.frame.load(Ordering::Relaxed);
         // A poisoned lock means a reader panicked mid-read; the ring itself is still sound.
-        let mut ring = self.0.ring.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut ring = self
+            .0
+            .ring
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         ring.last_seq += 1;
         let seq = ring.last_seq;
         if ring.entries.len() == LOG_CAPACITY {

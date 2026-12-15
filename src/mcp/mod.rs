@@ -7,7 +7,7 @@ use bevy::log::{error, info};
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ErrorData, ServerConfig, Tool};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::Arc;
 
 // The agent-facing guides, compiled into the binary (include_str = compile-time, so they ship
@@ -15,9 +15,9 @@ use std::sync::Arc;
 // repo checkout, no CWD assumptions). Paths are relative to this source file.
 mod descriptions;
 mod play;
+pub use play::{AimAtParams, ClickEntityParams, EnableToolsParams, LogsParams};
 #[cfg(feature = "fuzzing")]
 pub(crate) use play::{click_points, plan_world_wait, secant_gain};
-pub use play::{AimAtParams, ClickEntityParams, EnableToolsParams, LogsParams};
 
 const PLAYTEST_GUIDE: &str = include_str!("../../docs/agents/skills/playtest.md");
 const BUGREPORT_GUIDE: &str = include_str!("../../docs/agents/skills/bugreport.md");
@@ -76,10 +76,14 @@ fn doc_lines_range(doc: &str, start: usize, end: usize) -> String {
 }
 
 /// The `read_guide` tool's body — shared by the whole-document, section, and index paths.
-pub(crate) fn read_guide_body(guide: Option<String>, section: Option<String>) -> Result<String, ErrorData> {
+pub(crate) fn read_guide_body(
+    guide: Option<String>,
+    section: Option<String>,
+) -> Result<String, ErrorData> {
     match guide.as_deref().map(str::trim) {
         None | Some("") | Some("list") => {
-            let mut index = String::from("# Bundled guides\n\nRead with read_guide(guide, [section]).\n");
+            let mut index =
+                String::from("# Bundled guides\n\nRead with read_guide(guide, [section]).\n");
             for (name, doc) in GUIDES {
                 index.push_str(&format!("\n## `{name}` — {} bytes\n", doc.len()));
                 for (title, _) in markdown_sections(doc) {
@@ -351,7 +355,10 @@ pub(crate) fn find_click_target<'a>(
         .and_then(|values| values.iter().map(Value::as_f64).collect())
         .ok_or_else(|| ErrorData::internal_error("matched node has no rect", None))?;
     let [x, y, w, h] = rect[..] else {
-        return Err(ErrorData::internal_error("matched node's rect is not [x, y, w, h]", None));
+        return Err(ErrorData::internal_error(
+            "matched node's rect is not [x, y, w, h]",
+            None,
+        ));
     };
     Ok((node, [x + w / 2.0, y + h / 2.0]))
 }
@@ -360,11 +367,20 @@ pub(crate) fn find_click_target<'a>(
 /// node's row reads hovered/pressed (its own hover, a hovered descendant's — a button's label
 /// — or its driven `Interaction`). `Err` names what the pointer is over instead.
 pub(crate) fn pointer_is_over(dump: &Value, node: &Value) -> Result<(), String> {
-    let nodes = dump.get("nodes").and_then(Value::as_array).cloned().unwrap_or_default();
-    let row = nodes.iter().find(|row| row.get("entity") == node.get("entity"));
+    let nodes = dump
+        .get("nodes")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let row = nodes
+        .iter()
+        .find(|row| row.get("entity") == node.get("entity"));
     let hovered = row.is_some_and(|row| {
         row.get("pointer_hovered") == Some(&json!(true))
-            || matches!(row.get("interaction").and_then(Value::as_str), Some("Hovered" | "Pressed"))
+            || matches!(
+                row.get("interaction").and_then(Value::as_str),
+                Some("Hovered" | "Pressed")
+            )
     });
     if hovered {
         return Ok(());
@@ -373,7 +389,10 @@ pub(crate) fn pointer_is_over(dump: &Value, node: &Value) -> Result<(), String> 
         .iter()
         .filter(|row| row.get("pointer_hovered") == Some(&json!(true)))
         .map(|row| {
-            let label = row.get("text").or_else(|| row.get("name")).and_then(Value::as_str);
+            let label = row
+                .get("text")
+                .or_else(|| row.get("name"))
+                .and_then(Value::as_str);
             match label {
                 Some(label) => format!("{} ({label:?})", row["entity"]),
                 None => row["entity"].to_string(),
@@ -511,13 +530,19 @@ pub(crate) fn plan_sequence(
 ) -> Result<(std::time::Duration, Vec<SequenceStep>), ErrorData> {
     if steps.len() > MAX_SEQUENCE_STEPS {
         return Err(ErrorData::invalid_params(
-            format!("too many steps ({}) — max {MAX_SEQUENCE_STEPS}", steps.len()),
+            format!(
+                "too many steps ({}) — max {MAX_SEQUENCE_STEPS}",
+                steps.len()
+            ),
             None,
         ));
     }
     let tick_ms = tick_ms.unwrap_or(16.7);
     if !tick_ms.is_finite() {
-        return Err(ErrorData::invalid_params("tick_ms must be a finite number", None));
+        return Err(ErrorData::invalid_params(
+            "tick_ms must be a finite number",
+            None,
+        ));
     }
     let tick = std::time::Duration::from_secs_f64(tick_ms.clamp(1.0, 1000.0) / 1000.0);
 
@@ -527,7 +552,10 @@ pub(crate) fn plan_sequence(
     let mut total_ticks = 0u64;
     for (idx, step) in steps.iter().enumerate() {
         let Some(object) = step.as_object() else {
-            return Err(ErrorData::invalid_params(format!("step {idx} must be an object"), None));
+            return Err(ErrorData::invalid_params(
+                format!("step {idx} must be an object"),
+                None,
+            ));
         };
         // Exactly one key: `{"ticks": 5, "keyboard": …}` or a step naming two devices would
         // otherwise run one of them and silently drop the other.
@@ -600,7 +628,10 @@ pub(crate) fn assert_sources(
     expectations: &[Value],
 ) -> Result<std::collections::BTreeSet<&'static str>, ErrorData> {
     if expectations.is_empty() {
-        return Err(ErrorData::invalid_params("provide at least one expectation", None));
+        return Err(ErrorData::invalid_params(
+            "provide at least one expectation",
+            None,
+        ));
     }
     let mut sources = std::collections::BTreeSet::new();
     for (idx, expectation) in expectations.iter().enumerate() {
@@ -634,12 +665,21 @@ pub(crate) fn evaluate_expectations(
     let mut passed_count = 0u32;
     let mut failures = Vec::new();
     for expectation in expectations {
-        let source = expectation.get("source").and_then(Value::as_str).unwrap_or("");
-        let path = expectation.get("path").and_then(Value::as_str).unwrap_or("");
-        let op = expectation
-            .get("op")
+        let source = expectation
+            .get("source")
             .and_then(Value::as_str)
-            .unwrap_or(if expectation.get("text_contains").is_some() { "text_contains" } else { "eq" });
+            .unwrap_or("");
+        let path = expectation
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let op = expectation.get("op").and_then(Value::as_str).unwrap_or(
+            if expectation.get("text_contains").is_some() {
+                "text_contains"
+            } else {
+                "eq"
+            },
+        );
         let Some(payload) = payloads.get(source) else {
             failures.push(json!({
                 "expectation": expectation,
@@ -798,8 +838,7 @@ impl BrpClient {
     }
 }
 
-type ToolFuture =
-    std::pin::Pin<Box<dyn Future<Output = Result<serde_json::Value, String>> + Send>>;
+type ToolFuture = std::pin::Pin<Box<dyn Future<Output = Result<serde_json::Value, String>> + Send>>;
 type ToolCallback = Arc<dyn Fn(BrpClient, serde_json::Value) -> ToolFuture + Send + Sync>;
 
 /// A host-supplied MCP tool, registered via [`crate::McpHarnessConfig::extra_tools`] and served
@@ -821,11 +860,7 @@ impl HarnessTool {
     /// Defines a tool whose arguments deserialize into `P` (its JSON schema is generated
     /// automatically). `call` runs on the MCP server thread — never touch the Bevy `World`
     /// from it; drive the app through the [`BrpClient`] instead.
-    pub fn new<P, F, Fut>(
-        name: impl Into<String>,
-        description: impl Into<String>,
-        call: F,
-    ) -> Self
+    pub fn new<P, F, Fut>(name: impl Into<String>, description: impl Into<String>, call: F) -> Self
     where
         P: serde::de::DeserializeOwned + schemars::JsonSchema,
         F: Fn(BrpClient, P) -> Fut + Send + Sync + 'static,
@@ -833,12 +868,13 @@ impl HarnessTool {
     {
         let input_schema = serde_json::to_value(schemars::schema_for!(P))
             .unwrap_or_else(|_| json!({"type": "object"}));
-        let call: ToolCallback = Arc::new(move |client, args| {
-            match serde_json::from_value::<P>(args) {
-                Ok(parsed) => Box::pin(call(client, parsed)),
-                Err(err) => Box::pin(async move { Err(format!("invalid arguments: {err}")) }),
-            }
-        });
+        let call: ToolCallback =
+            Arc::new(
+                move |client, args| match serde_json::from_value::<P>(args) {
+                    Ok(parsed) => Box::pin(call(client, parsed)),
+                    Err(err) => Box::pin(async move { Err(format!("invalid arguments: {err}")) }),
+                },
+            );
         Self {
             name: name.into(),
             description: description.into(),
@@ -864,13 +900,16 @@ impl HarnessTool {
                 let args = serde_json::Value::Object(context.arguments.unwrap_or_default());
                 Box::pin(async move {
                     match call(client, args).await {
-                        Ok(value) => {
-                            Ok(CallToolResult::success(vec![ContentBlock::text(value.to_string())]).into())
-                        }
+                        Ok(value) => Ok(CallToolResult::success(vec![ContentBlock::text(
+                            value.to_string(),
+                        )])
+                        .into()),
                         // `isError: true` content, not a protocol-level error: an expected
                         // failure ("no local player connected") is a normal tool outcome the
                         // agent reads and reacts to, not a server fault.
-                        Err(message) => Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into()),
+                        Err(message) => {
+                            Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into())
+                        }
                     }
                 })
             },
@@ -898,9 +937,14 @@ pub fn start_mcp_server(
                 .enable_all()
                 .build()
                 .expect("mcp server: tokio runtime should build");
-            if let Err(err) =
-                runtime.block_on(serve_mcp(brp_port, method_prefix, disabled_tools, extra_tools, profile, mcp_port))
-            {
+            if let Err(err) = runtime.block_on(serve_mcp(
+                brp_port,
+                method_prefix,
+                disabled_tools,
+                extra_tools,
+                profile,
+                mcp_port,
+            )) {
                 error!("mcp server stopped: {err:?}");
             }
         })
@@ -920,7 +964,15 @@ async fn serve_mcp(
 
     let session_manager: std::sync::Arc<LocalSessionManager> = Default::default();
     let service = StreamableHttpService::new(
-        move || Ok(GameTools::new(brp_port, &method_prefix, disabled_tools.clone(), extra_tools.clone(), &profile)),
+        move || {
+            Ok(GameTools::new(
+                brp_port,
+                &method_prefix,
+                disabled_tools.clone(),
+                extra_tools.clone(),
+                &profile,
+            ))
+        },
         session_manager,
         Default::default(),
     );
@@ -1022,12 +1074,19 @@ impl GameTools {
         profile: &crate::ToolProfile,
     ) -> Self {
         static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        let session = format!("mcp-{}", SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let session = format!(
+            "mcp-{}",
+            SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
         let client = BrpClient::new(brp_port);
         let mut router = ToolRouter::new();
         let all = (Self::tool_router() + Self::play_router())
             .into_iter()
-            .chain(extra_tools.into_iter().map(|tool| tool.into_route(client.clone())));
+            .chain(
+                extra_tools
+                    .into_iter()
+                    .map(|tool| tool.into_route(client.clone())),
+            );
         for mut route in all {
             route.attr.input_schema = Arc::new(compact_schema(&route.attr.input_schema));
             router.add_route(route);
@@ -1049,7 +1108,10 @@ impl GameTools {
     /// The router as `tools/list` shows it this session: built-ins not listed yet are hidden
     /// (they still answer calls — see `router`).
     fn listed_router(&self) -> ToolRouter<GameTools> {
-        let listed = self.listed.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let listed = self
+            .listed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut router = self.router.clone();
         for tool in play::builtin_tools() {
             if !listed.contains(tool) {
@@ -1069,7 +1131,9 @@ impl GameTools {
 /// `$schema` URI, integer `format`s, `minimum: 0` on unsigned fields — and with the doc
 /// comments' line breaks folded. Every listed schema is read on every agent turn; this cut
 /// about a fifth of them.
-pub(crate) fn compact_schema(schema: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+pub(crate) fn compact_schema(
+    schema: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
     fn compact(value: &Value) -> Value {
         match value {
             Value::Object(map) => Value::Object(
@@ -1192,7 +1256,9 @@ impl GameTools {
         }
         for _ in 0..CAPTURE_POLLS {
             tokio::time::sleep(CAPTURE_POLL_INTERVAL).await;
-            let result = self.brp(&self.method("screenshot/get"), poll.clone()).await?;
+            let result = self
+                .brp(&self.method("screenshot/get"), poll.clone())
+                .await?;
             if result.get("ready").and_then(Value::as_bool) == Some(true) {
                 return Ok(result);
             }
@@ -1219,7 +1285,14 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::SCREENSHOT)]
     async fn screenshot(
         &self,
-        Parameters(ScreenshotParams { label, crop, max_dimension, debug_views, refresh, marks }): Parameters<ScreenshotParams>,
+        Parameters(ScreenshotParams {
+            label,
+            crop,
+            max_dimension,
+            debug_views,
+            refresh,
+            marks,
+        }): Parameters<ScreenshotParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let mut base_params = json!({});
         if marks == Some(true) {
@@ -1330,23 +1403,45 @@ impl GameTools {
     async fn wait_until(
         &self,
         Parameters(WaitUntilParams {
-            source, entity, component, resource, op, max_frames, path, equals, text_contains,
-            interval_ms, timeout_ms,
+            source,
+            entity,
+            component,
+            resource,
+            op,
+            max_frames,
+            path,
+            equals,
+            text_contains,
+            interval_ms,
+            timeout_ms,
         }): Parameters<WaitUntilParams>,
     ) -> Result<CallToolResult, ErrorData> {
         if source == "world" {
             return self
-                .wait_until_world(entity, component, resource, path, op, equals, max_frames, interval_ms, timeout_ms)
+                .wait_until_world(
+                    entity,
+                    component,
+                    resource,
+                    path,
+                    op,
+                    equals,
+                    max_frames,
+                    interval_ms,
+                    timeout_ms,
+                )
                 .await;
         }
         if max_frames.is_some() || op.is_some() {
-            return Err(ErrorData::invalid_params("max_frames and op apply to source world", None));
+            return Err(ErrorData::invalid_params(
+                "max_frames and op apply to source world",
+                None,
+            ));
         }
         let (source_method, condition) =
             plan_wait(&source, path, equals, text_contains.as_deref())?;
         let interval = std::time::Duration::from_millis(interval_ms.unwrap_or(200).clamp(50, 2000));
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms.unwrap_or(10_000).clamp(100, 60_000));
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(timeout_ms.unwrap_or(10_000).clamp(100, 60_000));
 
         let mut attempts = 0u32;
         let started = std::time::Instant::now();
@@ -1379,10 +1474,16 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::CLICK_NODE)]
     async fn click_node(
         &self,
-        Parameters(ClickNodeParams { text_contains, entity, rect, step_delay_ms }): Parameters<ClickNodeParams>,
+        Parameters(ClickNodeParams {
+            text_contains,
+            entity,
+            rect,
+            step_delay_ms,
+        }): Parameters<ClickNodeParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let selector = ClickSelector::from_params(text_contains, entity, rect)?;
-        let step_delay = std::time::Duration::from_millis(step_delay_ms.unwrap_or(50).clamp(0, 1000));
+        let step_delay =
+            std::time::Duration::from_millis(step_delay_ms.unwrap_or(50).clamp(0, 1000));
 
         // 1. Fresh full dump. `peek`: the agent never sees this read, so it must not count as
         // seen for the unchanged suppression (see `game/ui`'s doc).
@@ -1428,7 +1529,12 @@ impl GameTools {
         tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(50))).await;
 
         // 4. The post-click UI dump is the effect read — no extra call needed.
-        let post = self.brp(&self.method("ui"), json!({"refresh": true, "client": self.session})).await?;
+        let post = self
+            .brp(
+                &self.method("ui"),
+                json!({"refresh": true, "client": self.session}),
+            )
+            .await?;
         let response = json!({
             "clicked": true,
             "node": node,
@@ -1465,7 +1571,9 @@ impl GameTools {
                             "steps": executed,
                             "note": "earlier steps were applied; inputs they pressed are still held — reset or release them",
                         });
-                        return Ok(CallToolResult::error(vec![ContentBlock::text(response.to_string())]));
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(
+                            response.to_string(),
+                        )]));
                     }
                     executed.push(json!({"step": idx, "device": device}));
                 }
@@ -1487,7 +1595,6 @@ impl GameTools {
         &self,
         Parameters(AssertParams { expectations }): Parameters<AssertParams>,
     ) -> Result<CallToolResult, ErrorData> {
-
         // Validate every source before fetching anything: the fetch maps a source onto a BRP
         // method, so an unchecked source would call arbitrary `{prefix}/*` methods (a capture,
         // an input mock) from what should be a read.
@@ -1501,8 +1608,11 @@ impl GameTools {
             };
             payloads.insert(
                 (*source).to_owned(),
-                self.brp(&self.method(if *source == "game_ui" { "ui" } else { "state" }), fetch_params)
-                    .await?,
+                self.brp(
+                    &self.method(if *source == "game_ui" { "ui" } else { "state" }),
+                    fetch_params,
+                )
+                .await?,
             );
         }
 
@@ -1523,13 +1633,21 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::UI_TREE)]
     async fn ui_tree(
         &self,
-        Parameters(UiTreeParams { clickable_only, text_contains, refresh }): Parameters<UiTreeParams>,
+        Parameters(UiTreeParams {
+            clickable_only,
+            text_contains,
+            refresh,
+        }): Parameters<UiTreeParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let mut params = json!({});
         if clickable_only == Some(true) {
             params["clickable_only"] = json!(true);
         }
-        if let Some(text) = text_contains.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(text) = text_contains
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             params["text_contains"] = json!(text);
         }
         if refresh == Some(true) {
@@ -1545,7 +1663,13 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::GAMEPAD_INPUT)]
     async fn gamepad_input(
         &self,
-        Parameters(GamepadInputParams { input, button, pressed, axis, value }): Parameters<GamepadInputParams>,
+        Parameters(GamepadInputParams {
+            input,
+            button,
+            pressed,
+            axis,
+            value,
+        }): Parameters<GamepadInputParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = match input.as_str() {
             "button" => {
@@ -1568,7 +1692,7 @@ impl GameTools {
                 return Err(ErrorData::invalid_params(
                     format!("unknown input {other:?} (expected button|axis|reset)"),
                     None,
-                ))
+                ));
             }
         };
         let result = self.brp(&self.method("gamepad"), params).await?;
@@ -1580,7 +1704,11 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::KEYBOARD_INPUT)]
     async fn keyboard_input(
         &self,
-        Parameters(KeyboardInputParams { reset, key, pressed }): Parameters<KeyboardInputParams>,
+        Parameters(KeyboardInputParams {
+            reset,
+            key,
+            pressed,
+        }): Parameters<KeyboardInputParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = if reset == Some(true) {
             json!({"reset": true})
@@ -1599,7 +1727,16 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::MOUSE_INPUT)]
     async fn mouse_input(
         &self,
-        Parameters(MouseInputParams { input, button, pressed, x, y, dx, dy, unit }): Parameters<MouseInputParams>,
+        Parameters(MouseInputParams {
+            input,
+            button,
+            pressed,
+            x,
+            y,
+            dx,
+            dy,
+            unit,
+        }): Parameters<MouseInputParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = match input.as_str() {
             "button" => {
@@ -1637,7 +1774,7 @@ impl GameTools {
                 return Err(ErrorData::invalid_params(
                     format!("unknown input {other:?} (expected button|motion|move_to|wheel|reset)"),
                     None,
-                ))
+                ));
             }
         };
         let result = self.brp(&self.method("mouse"), params).await?;
@@ -1650,7 +1787,9 @@ impl GameTools {
         &self,
         Parameters(TypeTextParams { text }): Parameters<TypeTextParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let result = self.brp(&self.method("type"), json!({"text": text})).await?;
+        let result = self
+            .brp(&self.method("type"), json!({"text": text}))
+            .await?;
         Self::text_result(result)
     }
 
@@ -1658,7 +1797,12 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::FIND_ENTITIES)]
     async fn find_entities(
         &self,
-        Parameters(FindEntitiesParams { name_contains, with, components, limit }): Parameters<FindEntitiesParams>,
+        Parameters(FindEntitiesParams {
+            name_contains,
+            with,
+            components,
+            limit,
+        }): Parameters<FindEntitiesParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = json!({"name_contains": name_contains, "with": with, "components": components, "limit": limit});
         let result = self.brp(&self.method("find"), params).await?;
@@ -1669,9 +1813,15 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::INSPECT)]
     async fn inspect(
         &self,
-        Parameters(InspectParams { entity, components, resource, path }): Parameters<InspectParams>,
+        Parameters(InspectParams {
+            entity,
+            components,
+            resource,
+            path,
+        }): Parameters<InspectParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let params = json!({"entity": entity, "components": components, "resource": resource, "path": path});
+        let params =
+            json!({"entity": entity, "components": components, "resource": resource, "path": path});
         let result = self.brp(&self.method("inspect"), params).await?;
         Self::text_result(result)
     }
@@ -1680,7 +1830,13 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::SET_VALUE)]
     async fn set_value(
         &self,
-        Parameters(SetValueParams { entity, component, resource, path, value }): Parameters<SetValueParams>,
+        Parameters(SetValueParams {
+            entity,
+            component,
+            resource,
+            path,
+            value,
+        }): Parameters<SetValueParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = json!({
             "entity": entity, "component": component, "resource": resource,
@@ -1698,11 +1854,18 @@ impl GameTools {
     ) -> Result<CallToolResult, ErrorData> {
         if !matches!(action.as_str(), "status" | "pause" | "resume" | "speed") {
             return Err(ErrorData::invalid_params(
-                format!("unknown action {action:?} (status | pause | resume | speed; step_frames steps)"),
+                format!(
+                    "unknown action {action:?} (status | pause | resume | speed; step_frames steps)"
+                ),
                 None,
             ));
         }
-        let result = self.brp(&self.method("time"), json!({"action": action, "speed": speed})).await?;
+        let result = self
+            .brp(
+                &self.method("time"),
+                json!({"action": action, "speed": speed}),
+            )
+            .await?;
         Self::text_result(result)
     }
 
@@ -1710,7 +1873,16 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::STEP_FRAMES)]
     async fn step_frames(
         &self,
-        Parameters(StepFramesParams { frames, hold_keys, frame_ms, screenshot, max_dimension, inputs, record, until }): Parameters<StepFramesParams>,
+        Parameters(StepFramesParams {
+            frames,
+            hold_keys,
+            frame_ms,
+            screenshot,
+            max_dimension,
+            inputs,
+            record,
+            until,
+        }): Parameters<StepFramesParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let frames = frames.unwrap_or(1);
         let params = json!({
@@ -1762,9 +1934,9 @@ impl rmcp::ServerHandler for GameTools {
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         match self.router.call(call).await {
-            Err(error) if error.code == rmcp::model::ErrorCode::INTERNAL_ERROR => {
-                Ok(CallToolResult::error(vec![ContentBlock::text(error.message.to_string())]).into())
-            }
+            Err(error) if error.code == rmcp::model::ErrorCode::INTERNAL_ERROR => Ok(
+                CallToolResult::error(vec![ContentBlock::text(error.message.to_string())]).into(),
+            ),
             other => other,
         }
     }
@@ -1790,7 +1962,10 @@ mod tests {
         assert!(values_equal(&json!("InGame"), &json!("InGame")));
         assert!(!values_equal(&json!(1), &json!("1")));
         // Two distinct entity ids above 2^53 collapse to the same f64.
-        let (a, b) = (json!(9_007_199_254_740_993u64), json!(9_007_199_254_740_992u64));
+        let (a, b) = (
+            json!(9_007_199_254_740_993u64),
+            json!(9_007_199_254_740_992u64),
+        );
         assert!(!values_equal(&a, &b));
     }
 
@@ -1805,7 +1980,8 @@ mod tests {
 
     #[test]
     fn screenshot_blocks_carry_the_metadata_and_flag_unchanged() {
-        let served = json!({"ready": true, "path": "/p.png", "state": {"hp": 3}, "png_base64": "AAAA"});
+        let served =
+            json!({"ready": true, "path": "/p.png", "state": {"hp": 3}, "png_base64": "AAAA"});
         let blocks = screenshot_blocks(None, served);
         assert_eq!(blocks.len(), 2, "text + image");
         let text = blocks[0].as_text().expect("text block").text.clone();
@@ -1816,11 +1992,17 @@ mod tests {
 
         let unchanged = json!({"ready": true, "unchanged": true, "path": "/p.png", "state": {}});
         let blocks = screenshot_blocks(Some("depth"), unchanged);
-        assert_eq!(blocks.len(), 1, "no image when unchanged — but never an empty result");
-        let meta: Value =
-            serde_json::from_str(&blocks[0].as_text().unwrap().text).unwrap();
+        assert_eq!(
+            blocks.len(),
+            1,
+            "no image when unchanged — but never an empty result"
+        );
+        let meta: Value = serde_json::from_str(&blocks[0].as_text().unwrap().text).unwrap();
         assert_eq!(meta["unchanged"], json!(true));
         assert_eq!(meta["debug_view"], json!("depth"));
-        assert!(meta["note"].as_str().is_some_and(|n| n.contains("omitted")), "{meta}");
+        assert!(
+            meta["note"].as_str().is_some_and(|n| n.contains("omitted")),
+            "{meta}"
+        );
     }
 }
