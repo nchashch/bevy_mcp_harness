@@ -1,275 +1,326 @@
 # bevy_mcp_harness
 
-A localhost MCP + BRP tool surface for agent-driven QA playtesting of Bevy apps.
+![What an agent sees in the fps_3d example: a first-person room with targets, a door, and the agent's yellow cursor](./docs/screenshots/fps_3d.png)
 
-**Dev/QA tooling only — never enable in player-facing builds.** BRP is unauthenticated by
-design; both surfaces bind to `127.0.0.1` only.
+Let an AI agent play your [Bevy](https://bevyengine.org) game.
 
-**Localhost is not a full boundary for BRP.** `bevy_remote`'s HTTP server checks neither
-`Content-Type`, `Origin` nor `Host`, so any web page open in your browser while the app runs
-can send it a blind `text/plain` POST (no CORS preflight) — driving input, spawning or
-despawning entities — and a DNS-rebinding page can also read the answers. The MCP listener
-rejects foreign `Host` headers (403); BRP can't, from outside `bevy_remote`. Run harness builds
-only while you need them, prefer a non-default `--brp-port`, and don't browse untrusted sites
-meanwhile.
+`bevy_mcp_harness` is a Bevy plugin that opens your running game to AI agents such as Claude
+Code. Through a set of [MCP](https://modelcontextprotocol.io) tools, an agent can read
+your UI as structured data, click buttons, type into text fields, press keys, move the mouse,
+take screenshots, inspect and edit the game world, and pause the game to step through it one
+frame at a time. It works on a normal windowed game, and also on a headless one with no window
+or GPU at all.
 
-For an example of this being used in a demo see [this repo](https://github.com/nchashch/p19).
+> **For development and QA builds only.** The plugin gives anything on your machine control of
+> the game. Never ship it in a build players get. See [Security](#security).
 
-## License
+## Why this exists
 
-Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), your choice — the same
-terms as Bevy itself.
+Coding agents are good at changing a game's code. They're bad at checking whether the change
+actually works, because they can't play the game. Out of the box, an agent can either:
 
-## Bevy compatibility
+- read the code and guess, or
+- look at screenshots and guess. That's slow and expensive, and it's unreliable: "is this
+  button at about (640, 400)?", "did the score go up?", "is that text field empty?".
 
-| bevy_mcp_harness | bevy |
-|---|---|
-| 0.4 | 0.20 |
-| 0.3 | 0.19.1 |
-| 0.2 | 0.19.1 |
-| 0.1 | 0.19.1 |
+This crate gives the agent the same view of the game that the engine has. It can ask what's on
+screen and get back each button's text, its exact rectangle, and whether it's clickable. It can
+read the score from the game's own state instead of reading it off a picture. It can
+click a button and get back whether the click actually landed. Screenshots are still there for
+the things only pixels can show: layout bugs, missing textures, lighting.
 
-One harness line per bevy minor release. 0.1.x requires bevy **0.19.1 or later 0.19.x** — the
-crate reads bevy internals whose shape changed within 0.19 (e.g. `RenderTarget::as_image()`
-returning `&Handle<Image>`), so it will not compile against 0.19.0. Harness patch releases
-never require a bevy bump.
+## What you'd use it for
 
-## Architecture
+- **Agent playtesting.** Ask "start a new game, change the volume to 30, and check that it's
+  saved", and the agent does it in the real game. When something breaks, it reports what it
+  saw, with screenshots.
+- **Verifying changes while you work.** After a coding agent edits a menu or a mechanic, it can
+  run the game and confirm that the change does what it was meant to.
+- **Reproducing bugs.** Pause, step frame by frame, inspect any entity, set up exact
+  situations (teleport the player, set a health value), and repeat a run with the same result
+  each time.
+- **Automated checks without a GPU.** In render-less mode, the game runs on a CI machine with
+  no graphics. UI layout, clicks, input and game logic all still work.
+- **Exploring a game you don't know.** List the entities, read their components, see what each
+  screen offers.
 
-Three layers:
+## Quickstart
 
-1. **BRP** (`bevy_remote`): JSON-RPC 2.0 over HTTP on `127.0.0.1:15702`. The built-in methods
-   (`world/query`, `world/get_components`, `world/spawn_entity`, …) expose the whole reflected
-   ECS.
-2. **Custom BRP methods** — the game tools:
-   - `game/state` — the host-registered snapshot (see `McpHarnessConfig::state_snapshot`);
-     empty object when the host registers no hook.
-   - `game/client_info` — mode flags + surface ports; call first on a fresh session.
-   - `game/cameras` — every camera: entity id (usable as `game/screenshot`'s `camera` param),
-     world position, look angles, order, active flag, and `parent` for a camera attached to
-     another entity (a first-person eye).
-   - `game/screenshot` / `game/screenshot/get` — async capture → full-resolution PNG on disk
-     (persistent, human-browsable, with a `.json` state sidecar) → base64 on poll. Optional
-     `label`, `crop` `[x,y,w,h]`, and `camera` params; `crop` and `max_dimension` shape only
-     the **served view** (the token-efficient image the agent looks at) — the file on disk is
-     always the full-resolution, uncropped frame. Polls name their capture by `path`; a
-     poll whose served view (after crop/downscale) is identical to the last one served
-     answers `unchanged: true` without re-sending the image (`refresh: true` forces it). With the `render_debug` feature, a `debug_view` param
-     renders rendering internals into the capture (`depth`, `normals`, `motion_vectors`,
-     `deferred*`, `depth_pyramid`, `wireframe`; the `physics` collider-gizmo view needs
-     `avian3d` and returns a clean error on this line until avian3d supports bevy 0.20 —
-     see [ADR 0009](docs/agents/adr/0009-render-debug-views-on-screenshots.md)).
-     Every screenshot response embeds an `entities` table: visible `Aabb` entities projected
-     into screenshot pixel space (`{entity, name, center, bounding_box, depth}`,
-     nearest-first) — see
-     [ADR 0008](docs/agents/adr/0008-entity-to-pixel-correlation.md).
-   - `game/entities_on_screen` — the same entity-projection table standalone, without a
-     capture (default camera: the topmost active 3D camera on the capture target).
-   - `game/ui` — accessibility-tree dump: every laid-out node in back-to-front render order
-     with its **visible** rect in screenshot pixel space (cut to its scroll area; nodes
-     scrolled out are absent), text, clickability (classic `Interaction` buttons and every
-     `bevy_ui_widgets` widget), widget state (`name`, `role`, `value` — a text field's
-     contents, a slider's value —, `checked`, `focused`, `disabled`), pressed/hovered state,
-     the hovered-entity set, and the mocked pointer's position. Read this instead of OCR-ing
-     screenshots. Classic `Button` + `Interaction` menus work on the offscreen target too:
-     the harness drives `Interaction` there (upstream bevy only does it for windows).
-   - `game/gamepad` — mocks a real gamepad's button/axis state on a synthetic gamepad entity,
-     so injected state flows through the app's real binding resolution (dead zones, device
-     selection) exactly like a human's controller: it sends the `RawGamepadEvent`s a
-     controller backend would, so both `Gamepad::get` (analog) and `Gamepad::pressed`/
-     `just_pressed` (digital) work. Level-triggered; `{"input":"reset"}` to release
-     everything.
-   - `game/keyboard` — a real key by exact `KeyCode` variant name
-     (`{"key":"KeyW","pressed":true}`, or `{"reset":true}`), injected as the `KeyboardInput`
-     message winit would send — `ButtonInput<KeyCode>` including `just_pressed`, plus
-     `ButtonInput<Key>` and text for text inputs (US layout, a held Shift applied).
-   - `game/type` — a whole string (`{"text":"Bob 7!\n"}`, up to 2000 characters) as the key
-     presses that type it, Shift included; `\n` Enter, `\t` Tab, `\b` Backspace.
-   - `game/mouse` — real `MouseButtonInput`/`MouseMotion`/`MouseWheel` messages (so
-     `ButtonInput<MouseButton>` edges and the accumulators come from bevy's own systems),
-     and drives `bevy_picking`'s `PointerInput` pipeline for cursor position and UI clicks
-     (`button` / `motion` / `move_to` / `wheel` / `reset`; a negative wheel `y` scrolls
-     down). Writing the input resources directly doesn't work: bevy's input systems clear or
-     overwrite them every frame.
-   - `game/find` / `game/inspect` / `game/set` — the reflected world by short type names:
-     find entities by name and components, read an entity's components or a resource, write
-     one field (`{"entity":..,"component":"Transform","path":".translation.x","value":2.5}`).
-     The game's own types appear once they derive `Reflect` and are registered.
-   - `game/time` — pause / resume / speed for `Time<Virtual>`, and `step`: exactly N frames
-     of a fixed length (default 1/60 s) with keys held, then paused again — deterministic,
-     frame-by-frame control of real-time play, TAS-style.
-3. **MCP server** (`rmcp`, Streamable HTTP with sessions) on `127.0.0.1:15710/mcp`: tools
-   `client_info`, `game_state`, `ui_tree`, `screenshot`, `cameras`, `entities_on_screen`,
-   `keyboard_input`, `type_text`, `gamepad_input`, `mouse_input`, `input_sequence`,
-   `click_node`, `wait_until`, `game_assert`, `find_entities`, `inspect`, `set_value`,
-   `time_control`, `step_frames`, `plan_check`, `read_guide` — thin proxies to the BRP
-   methods over loopback HTTP (each call times out after 30 s, so a frozen app gives an
-   error, not a hang). Results are compact JSON; when the game refuses a call the tool result
-   says so with `isError: true`. `click_node` checks the pointer is really over its target
-   before pressing (an overlay covering the button makes it fail, naming the overlay);
-   `step_frames` steps and returns the new `game_state` (and optionally a screenshot) in one
-   call. The `screenshot` tool returns a JSON text block (`path`, `state`, `entities`,
-   `alignment`, `unchanged`) followed by the image, and accepts `debug_views: ["depth", …]` to capture several render-debug views in one call —
-   one tool call returns N image blocks of the same scene moment, with path-matched polling
-   so captures can't be attributed to the wrong view
-   ([ADR 0010](docs/agents/adr/0010-batched-debug-views.md)). `plan_check` pre-flights
-   an intended call sequence against **declared preconditions**
-   (`register_game_method_with_precondition`; the built-in `screenshot` declares one too), so
-   an agent catches state-machine mistakes — "play before connect", "screenshot with no
-   rendering" — before sending anything.
-   `read_guide` serves the agent guides bundled into the binary
-   (`docs/agents/skills/playtest.md`, `docs/agents/skills/bugreport.md`, `AGENTS.md`,
-   `README.md`) — an agent connected to the MCP server can
-   read the playtesting playbook with zero setup: `read_guide` with no arguments returns the
-   index; `{"guide":"playtest","section":"6"}` returns one section.
+Add the crate, as a dev/QA-only dependency of your game:
 
-Headless support (`McpHarnessConfig::offscreen`): `OffscreenMode::Owned(size)` — every camera
-is retargeted into a shared offscreen texture (with the UI-camera ordering invariant
-maintained), captures read that texture, and the agent cursor overlay renders the mocked
-pointer's position/hover/press state into captures. `OffscreenMode::HostManaged(handle)` is
-for hosts with existing headless camera machinery: they keep their own target/resource and the
-harness adds only the cursor overlay. `no_render: true` additionally runs with no wgpu/Vulkan
-at all — UI layout, `game/ui`, hover, and clicks still work; screenshots return a clean error.
-
-Mouse-driven tests of the world itself (mesh or sprite picking, dragging a 3D model, clicking
-through a `ViewportNode`) and click-to-focus on text fields need a primary `Window` entity:
-bevy_picking 0.20 casts no ray without one, even for image targets, and bevy's click-to-focus
-does nothing. With `OffscreenMode::Owned` the harness spawns an inert one (no OS window
-without winit) when the host has none; a host may also compose its own with
-`WindowPlugin { primary_window: Some(Window::default()), .. }` (`examples/headless.rs
---render` does; details in the playtest guide, §4b).
-
-Customization beyond the config fields (`state_snapshot`, `client_info_host` for game-specific
-mode flags, `clickable` for non-`Interaction` UI conventions, `extra_tools`, `method_prefix`
-for non-game apps, `disabled_tools`, `register_game_method`): see `AGENTS.md` and the crate
-docs.
-
-## Cargo features
-
-All off by default — hosts opt into what they need:
-
-| Feature | Pulls | Enables |
-|---|---|---|
-| `render_debug` | `bevy_dev_tools`, `bevy_core_pipeline`, `bevy_pbr` | the `debug_view` / `debug_views` overlay modes and `wireframe` ([ADR 0009](docs/agents/adr/0009-render-debug-views-on-screenshots.md)) |
-| `fuzzing` | `arbitrary` | `bevy_mcp_harness::fuzz` — the crate's own test and fuzz glue (`#[doc(hidden)]`, not covered by semver; hosts don't need it) |
-
-The repository tests the network surface as hostile input — every BRP method and MCP tool
-with malformed and arbitrary arguments, a model of the input mocks, property tests of the
-validators, cargo-fuzz targets run nightly, and weekly mutation testing
-([ADR 0012](docs/agents/adr/0012-robustness-testing-property-fuzz-mutation.md);
-`cargo test --all-targets --features fuzzing`).
-
-The `physics_debug` feature (the `physics` Avian3D collider-gizmo view) is **absent on this
-bevy line**: the newest avian3d release requires bevy 0.19, so no avian3d version can compile
-against bevy 0.20 — `debug_view: "physics"` returns a clean error instead. The feature
-returns when avian3d updates.
-
-The base dependency is `bevy` with `default-features = false` and only the features this
-crate's code touches — hosts whose Bevy is minimal (headless dedicated servers) don't inherit
-`bevy_winit`/Wayland system deps. Hosts enable the rest of Bevy's features themselves.
-
-One bevy-0.20 caveat this crate can't move: **bevy_remote 0.20 unconditionally depends on
-`bevy_dev_tools`, which unconditionally depends on `bevy_audio` → cpal → alsa-sys** — so
-compiling *any* bevy-0.20 app that uses bevy_remote (this crate's BRP layer included) needs
-ALSA headers on Linux (`libasound2-dev` on Debian/Ubuntu). That is bevy-internal, applies to
-every bevy_remote host, and is unrelated to this crate's feature list; runtime audio is not
-initialized (the harness never touches `bevy_audio`).
-
-## Usage
-
-```toml
-[dependencies]
-bevy_mcp_harness = { path = "..." }
+```sh
+cargo add bevy_mcp_harness
 ```
+
+Add the plugin. For a normal windowed game, that's all it takes:
 
 ```rust
 use bevy::prelude::*;
-use bevy_mcp_harness::{BevyMcpHarnessPlugin, McpHarnessConfig};
+use bevy_mcp_harness::BevyMcpHarnessPlugin;
 
-// Windowed app — tool surfaces only:
-App::new().add_plugins(BevyMcpHarnessPlugin::default());
-
-// Headless agent host (compose without winit/render plugins yourself):
-App::new()
-    .add_plugins(BevyMcpHarnessPlugin {
-        config: McpHarnessConfig {
-            offscreen: bevy_mcp_harness::OffscreenMode::Owned(bevy_mcp_harness::DEFAULT_OFFSCREEN_SIZE),
-            no_render: false,
-            ..McpHarnessConfig::from_env() // reads --brp-port N / --mcp-port N / --no-render
-        },
-    });
+fn main() {
+    App::new()
+        .add_plugins((DefaultPlugins, BevyMcpHarnessPlugin::default()))
+        .run();
+}
 ```
 
-`examples/headless.rs` is a complete host with a small lit 3D scene of named primitives and one
-UI button — render-less by default, `--render` for real captures; run it and drive it with
-curl:
+Run the game, then connect your agent to the MCP server it starts at
+`http://127.0.0.1:15710/mcp`. With Claude Code:
 
-```text
-curl -s http://127.0.0.1:15702 -X POST -H 'Content-Type: application/json' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"game/ui","params":{}}'
+```sh
+claude mcp add --transport http bevy http://127.0.0.1:15710/mcp
 ```
 
-### Demo games
+Then ask the agent to play. It can call `read_guide` to load the playtesting playbook from the
+game itself, so it needs no other setup.
 
-Three small games show what an agent can do on real game shapes. Point an MCP client (Claude
-Code: `claude mcp add --transport http bevy http://127.0.0.1:15710/mcp`) at one and ask it to
-play; each file's doc comment lists the tool calls, and `tests/demos.rs` plays all three that
-way in CI.
+To try it without your own game, run one of the [demo games](#demo-games):
+
+```sh
+cargo run --example menu_ui -- --render
+```
+
+## What an agent can do
+
+| | Tools | What they do |
+|---|---|---|
+| **See** | `ui_tree` | Every UI element on screen: its text, its exact visible rectangle, whether it's clickable, and widget state. Widget state means a text field's contents, a slider's value, whether a checkbox is checked, and what has focus. Rows scrolled out of view are left out. |
+| | `screenshot` | A capture of the frame, optionally cropped or downscaled to save tokens. Every capture comes with the game state and the positions of objects on screen. |
+| | `entities_on_screen`, `cameras` | Where each named 3D or 2D object is on screen, and where the cameras are. |
+| | `game_state` | Your game's own summary of its state, if you register one. |
+| **Act** | `click_node` | Click a UI element by its text, name or id. Before pressing, it checks that nothing covers the element. |
+| | `type_text` | Type a string, including capitals, punctuation, Enter and Backspace. |
+| | `keyboard_input`, `mouse_input`, `gamepad_input` | Real input events: keys, mouse buttons and movement, the scroll wheel, a virtual gamepad. The game can't tell them apart from a person's input. |
+| | `input_sequence` | A timed series of inputs in one call (a combo, a held key). |
+| **Check** | `wait_until`, `game_assert` | Wait for a condition, then check expectations against the game state or the UI, server-side, in one call. |
+| | `plan_check` | Check ahead of time that a planned series of calls would be allowed. |
+| **Control time** | `time_control` | Pause, resume, or slow the game down. Menus, input and rendering keep working while the game is paused. |
+| | `step_frames` | Run exactly N frames with chosen keys held, then pause again, like a tool-assisted speedrun. Returns the new state and, optionally, a screenshot. |
+| **The world** | `find_entities`, `inspect`, `set_value` | Find entities by name or component, read any component or resource, change a field. Covers any type that derives `Reflect`. |
+| **Help** | `client_info`, `read_guide` | What this game instance supports, and the agent guides compiled into the plugin. |
+
+Your game can add its own tools next to these. See
+[Adding your own tools](#adding-your-own-tools).
+
+## Demo games
+
+Three small games in `examples/` show the tools on different kinds of game. Each file starts
+with a walkthrough of what an agent can do with it. `tests/demos.rs` follows those
+walkthroughs in CI, so they stay true.
 
 | Example | The game | What it shows |
 |---|---|---|
-| `menu_ui` | Main menu → settings (text field, slider, checkbox, 30-level scroll list) → HUD → pause menu | `ui_tree` widget state, `click_node` on classic and widget buttons, scrolling, `type_text`, `game_assert` |
-| `arena_2d` | Top-down 2D: collect coins, dodge patrolling enemies | `time_control` pause, `step_frames` with held keys (exact, deterministic), `find_entities` / `inspect` / `set_value` on a game with no state hook — only `Reflect` |
-| `fps_3d` | First-person room: shoot targets, open a door, reach the exit | `cameras`, aiming with `mouse_input` motion + `entities_on_screen`, mesh picking, stepping a walk |
+| `menu_ui` | Main menu → settings (text field, slider, checkbox, a scrolling list of 30 levels) → HUD → pause menu | Reading widget state, clicking classic and widget buttons, scrolling, typing, checking results |
+| `arena_2d` | Top-down 2D: collect coins and dodge patrolling enemies | Pausing, exact frame stepping with held keys, and reading a game that exposes nothing on purpose: it only derives `Reflect` |
+| `fps_3d` | First-person room: shoot targets, open a door, reach the exit | Cameras, aiming with mouse movement, clicking 3D objects, stepping a walk |
 
 ```sh
-cargo run --example menu_ui -- --render    # drop --render for a GPU-less run (no screenshots)
+cargo run --example menu_ui -- --render    # renders offscreen, so screenshots work
+cargo run --example arena_2d               # no --render: no GPU needed, no screenshots
+cargo run --example headless               # the minimal reference host, heavily commented
 ```
 
-## Extending with game-specific tools
+## Running without a window (headless)
 
-Both extension points are available to the host app at any time, before or after the plugin is
-added (the crate is a normal cargo dependency — no forking needed):
+For automated runs you usually don't want a window. The harness supports two headless setups:
 
-1. **Custom BRP methods** — attach a system to `bevy::remote::RemoteMethods`; handlers run in
-   the main world with `&mut World` access:
+- **Rendered headless.** The game renders into an offscreen image instead of a window. All
+  the tools work, screenshots included, and the agent's mouse cursor is drawn into captures.
+  This needs a GPU.
+- **Render-less.** No graphics at all: no GPU, no Vulkan. UI layout, clicks, input, time
+  control and the world tools all work; only screenshots don't.
 
-   ```rust
-   let id = app.register_system(my_game_state_method);
-   app.world_mut()
-       .resource_mut::<bevy::remote::RemoteMethods>()
-       .insert("game/my_state", bevy::remote::RemoteMethodSystemId::Instant(id));
-   ```
+```rust
+use bevy_mcp_harness::{BevyMcpHarnessPlugin, McpHarnessConfig, OffscreenMode, DEFAULT_OFFSCREEN_SIZE};
 
-2. **Custom MCP tools** — pass `HarnessTool`s via `McpHarnessConfig::extra_tools`. Arguments
-   deserialize into your own struct (schema generated via schemars); the callback gets a
-   `BrpClient` (loopback JSON-RPC to this app's BRP surface — including your custom methods
-   from step 1) and returns JSON:
+app.add_plugins(BevyMcpHarnessPlugin {
+    config: McpHarnessConfig {
+        offscreen: OffscreenMode::Owned(DEFAULT_OFFSCREEN_SIZE), // render into a 1280×800 image
+        no_render: false,                                        // true: no GPU at all
+        ..McpHarnessConfig::from_env() // reads --brp-port N, --mcp-port N, --no-render
+    },
+});
+```
 
-   ```rust
-   BevyMcpHarnessPlugin {
-       config: McpHarnessConfig {
-           extra_tools: vec![HarnessTool::new(
-               "my_state",
-               "Game-specific state snapshot.",
-               |client: BrpClient, args: MyToolArgs| async move {
-                   client.call("game/my_state", serde_json::json!({ "detailed": args.detailed }))
-                       .await
-               },
-           )],
-           ..Default::default()
-       },
-   }
-   ```
+You choose Bevy's plugins for a headless app yourself: no winit, and no render plugins in
+render-less mode. [`examples/headless.rs`](examples/headless.rs) shows both setups, with a
+comment on every line that matters, and
+[`examples/shared/host.rs`](examples/shared/host.rs) is the same setup in a compact form.
 
-   The host needs `rmcp`, `serde`, `schemars`, and `serde_json` as direct dependencies only
-   for the argument-struct derives. `examples/headless.rs` demonstrates both halves end to end
-   (`game/demo_button` + the `demo_button` MCP tool).
+## Making your game easy for an agent
 
-## Ports
+The harness works with any Bevy game. A few habits make agents noticeably better at yours:
 
-- BRP: 15702 (`bevy::remote::http::DEFAULT_PORT`); `--brp-port N` for fleet testing.
-- MCP: 15710 — deliberately NOT 15703, which is `bevy_remote`'s render-subapp BRP port
-  (binding the MCP listener there breaks the render app's BRP bind).
-- Fleet isolation: a non-default `brp_port` captures into a per-client
-  `screenshots/client-<port>/` directory so concurrent clients don't cross-contaminate.
+- **Register a state snapshot.** `McpHarnessConfig::state_snapshot` is a function that
+  returns a JSON summary of the game: current screen, score, health, player position. This is
+  what `game_state` serves. With it, the agent checks results against facts, not pixels.
+- **Derive `Reflect` on the types an agent should see** (`#[derive(Reflect)]`,
+  `#[reflect(Component)]` or `#[reflect(Resource)]`, then `app.register_type::<T>()`).
+  `inspect` and `set_value` can't reach types that skip this.
+- **Name things.** A `Name` component on a widget or an entity gives the agent a stable handle
+  to use: `click_node {"text_contains": "name_field"}`.
+- **Use real widgets.** Classic `Button` + `Interaction` buttons and the `bevy_ui_widgets`
+  widgets are recognized automatically. For a UI built some other way, tell the harness
+  what is clickable with `McpHarnessConfig::clickable`.
+
+## Adding your own tools
+
+Your game can add its own actions and queries, for example "start level 3" or "give the
+player 100 gold", without forking the crate. There are two halves: a BRP method that runs
+inside the game with full `World` access, and optionally an MCP tool that calls it.
+
+```rust
+use bevy::prelude::*;
+use bevy::remote::BrpResult;
+use bevy_mcp_harness::{register_game_method, BrpClient, HarnessTool, McpHarnessConfig};
+
+// 1. A method that runs inside the game, with `&mut World`.
+fn give_gold(In(params): In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+    let amount = params.and_then(|p| p["amount"].as_u64()).unwrap_or(0);
+    world.resource_mut::<Gold>().0 += amount;
+    Ok(serde_json::json!({ "gold": world.resource::<Gold>().0 }))
+}
+register_game_method(&mut app, "game/give_gold", give_gold);
+
+// 2. An MCP tool for it. Arguments are typed; their schema is generated for the agent.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct GiveGoldArgs {
+    /// How much gold to add.
+    amount: u64,
+}
+
+let config = McpHarnessConfig {
+    extra_tools: vec![HarnessTool::new(
+        "give_gold",
+        "Add gold to the player's purse. Returns the new total.",
+        |client: BrpClient, args: GiveGoldArgs| async move {
+            client.call("game/give_gold", serde_json::json!({ "amount": args.amount })).await
+        },
+    )],
+    ..McpHarnessConfig::from_env()
+};
+```
+
+`examples/headless.rs` has a complete, working example: the `game/demo_button` method and the
+`demo_button` tool. A method can also declare a precondition
+(`register_game_method_with_precondition`), which `plan_check` reports to the agent before it
+tries the call.
+
+Other options on `McpHarnessConfig`:
+- `client_info_host`: extra mode flags shown by `client_info`.
+- `method_prefix`: replaces `game/` with something else, for example `server/` on a dedicated
+  server.
+- `disabled_tools`: hides built-in tools that make no sense for your app.
+
+See [AGENTS.md](AGENTS.md) and the crate docs for the rest.
+
+## How it works
+
+```text
+ AI agent ──MCP──▶ MCP server (127.0.0.1:15710/mcp) ──HTTP──▶ BRP (127.0.0.1:15702) ──▶ your Bevy World
+                   tools: ui_tree, click_node, …              game/ui, game/mouse, …
+                   runs on its own thread                     runs inside the game's frame
+```
+
+- **BRP**, the [Bevy Remote Protocol](https://docs.rs/bevy/latest/bevy/remote/index.html), is
+  Bevy's built-in JSON-RPC interface to a running app. The harness adds its own `game/*`
+  methods to it: the UI dump, input mocking, screenshots, time control. Every read and write
+  of the game world happens in these methods, inside the game's normal frame.
+- **The MCP server** is what agents connect to. Each tool is a thin wrapper that calls BRP
+  over the loopback interface. Each call times out after 30 seconds, so a frozen game gives
+  the agent an error instead of a hang.
+- **Input is real.** Keys, mouse buttons, mouse movement and gamepad state are sent as the
+  same events the operating system or a controller would produce. Your game's input code,
+  bindings, dead zones and `just_pressed` all behave exactly as they would for a person.
+
+You can also call BRP directly from a script or curl:
+
+```sh
+curl -s http://127.0.0.1:15702 -X POST -H 'Content-Type: application/json' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"game/ui","params":{}}'
+```
+
+The full method reference, the playtesting playbook and the design records live in
+[docs/agents/skills/playtest.md](docs/agents/skills/playtest.md),
+[AGENTS.md](AGENTS.md) and [docs/agents/adr/](docs/agents/adr/README.md).
+
+## Installation details
+
+### Cargo features
+
+All features are off by default.
+
+| Feature | What it enables |
+|---|---|
+| `render_debug` | Debug views in screenshots: depth, normals, motion vectors, wireframe, and the deferred buffers (`debug_view` / `debug_views`). Pulls in `bevy_dev_tools` and `bevy_pbr`. |
+| `fuzzing` | The crate's own test and fuzzing helpers. Games don't need this. |
+
+The crate depends on Bevy with `default-features = false` and only the features it uses, so
+it doesn't pull winit or Wayland into a headless server. Your app picks the rest of Bevy's
+features itself.
+
+On Linux, every Bevy 0.20 app that uses `bevy_remote` needs the ALSA headers
+(`libasound2-dev` on Debian/Ubuntu) to compile, this crate included. That comes from inside
+Bevy; no audio is ever started.
+
+The `physics` debug view (Avian3D collider gizmos) isn't available on Bevy 0.20 yet. No
+Avian3D release supports 0.20, so `debug_view: "physics"` returns an error saying so.
+
+### Bevy compatibility
+
+| bevy_mcp_harness | Bevy |
+|---|---|
+| 0.4 | 0.20 |
+| 0.1 – 0.3 | 0.19.1 or later 0.19.x (not 0.19.0) |
+
+### Ports
+
+- **BRP:** 15702, Bevy's default. Change it with `--brp-port N`.
+- **MCP:** 15710. Change it with `--mcp-port N`. It must never be 15703, which Bevy's render
+  sub-app uses for its own BRP.
+- **Several game instances on one machine:** give each one its own ports. A non-default BRP
+  port also gets its own screenshot folder (`screenshots/client-<port>/`).
+
+## Security
+
+Use the harness only in development and QA builds, and only while you need it.
+
+- **Both servers listen only on `127.0.0.1`.** Other machines can't reach them.
+- **BRP has no authentication.** Anything running on your machine can control the game.
+- **Localhost is not a complete boundary for BRP.** `bevy_remote`'s HTTP server checks none
+  of the `Content-Type`, `Origin` or `Host` headers. Any web page open in your browser while
+  the game runs can send it a blind `text/plain` POST (no CORS preflight is needed). That page
+  can drive input and spawn or despawn entities. A DNS-rebinding page can also read the
+  answers.
+- **The MCP server is protected; BRP can't be from outside `bevy_remote`.** The MCP server
+  rejects requests with a foreign `Host` header (403).
+
+While a harness build is running, prefer a non-default `--brp-port`, and don't browse
+untrusted sites.
+
+Every request is treated as untrusted input. Malformed parameters get an error, never a crash.
+The test suites send hostile input to every method and tool. Fuzzers run nightly, and mutation
+testing runs weekly ([ADR 0012](docs/agents/adr/0012-robustness-testing-property-fuzz-mutation.md)).
+
+## Status
+
+The crate is young: `0.x`, and breaking changes are possible between minor versions. Check
+[CHANGELOG.md](CHANGELOG.md) before upgrading. Some tools above are on `main` and not yet in a
+release: `type_text`, `find_entities` / `inspect` / `set_value`, `time_control` and
+`step_frames`. Screenshots are tested on NVIDIA/Vulkan and in render-less mode. For an example
+of the harness in use, see [this repo](https://github.com/nchashch/p19).
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or
+  <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
+in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above,
+without any additional terms or conditions.
