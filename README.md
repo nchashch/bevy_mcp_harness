@@ -1,11 +1,12 @@
 # bevy_mcp_harness
 
-![A frame of the quest_3d demo annotated by an AI agent: the hero, two goblins, the Ring of Opening and the castle gate boxed and labelled, a dashed route from the hero to the ring and on to the gate, a caption with the plan, and a stamp naming the model and the commit](./docs/screenshots/quest_3d-annotated.png)
+![A frame of the quest_3d demo annotated by an AI agent: the hero, two goblins, the Ring of Opening and the castle gate boxed and labelled, a dashed route from the hero to the ring and on to the gate, a caption with the plan, and a stamp naming the model, the commit, the time in UTC and the harness version](./docs/screenshots/quest_3d-annotated.png)
 
 Above: a frame of the `quest_3d` demo game, annotated by an LLM agent (Claude Code) while it
 played the game through this plugin's MCP tools. The agent paused the game, opened the chest
 with a click, took the screenshot, and drew the boxes, labels, route and caption with the
-`annotate` tool. Each shape is anchored to an entity's screen position, which the harness
+`annotate` tool. The stamp under the HUD on the right records who annotated the frame, at which
+commit, when, and with which version of the harness. Each shape is anchored to an entity's screen position, which the harness
 recorded with that frame, so nothing was placed by hand. Then the agent played its plan: it
 walked to the Ring of Opening in short steps, reading the hero's position between them, and went
 up the path and through the gate without losing a heart. The game's own log of that run, as the

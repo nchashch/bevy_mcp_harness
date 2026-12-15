@@ -725,7 +725,8 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
    ```
 
    Size the plate by the panel rule above; pick a corner clear of the game's HUD and your
-   other panels. Raw captures are never stamped: they stay the untouched record, and their
+   other panels. If the HUD spans the top of the frame, put the plate just below it
+   rather than over it. Raw captures are never stamped: they stay the untouched record, and their
    sidecar and file name (a millisecond timestamp) already carry the time.
 5. **Naming and provenance**: the result is `<capture>-<label>.png` beside the capture (full
    resolution; `label` defaults to `annotated`), with the exact SVG drawn as
