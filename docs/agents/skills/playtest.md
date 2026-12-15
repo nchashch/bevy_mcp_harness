@@ -7,7 +7,7 @@
 Read this before driving an app as an agent. It is the distilled, battle-tested
 playbook for launching a Bevy app headlessly, driving it through the QA tool API,
 observing state, capturing what you see, and avoiding every trap hit so far.
-Written for **any Bevy 0.19 project** that hosts `BevyMcpHarnessPlugin` (this
+Written for **any Bevy 0.20 project** that hosts `BevyMcpHarnessPlugin` (this
 repository is the harness; `examples/headless.rs` is the reference fixture).
 Supplements (does not replace) this repo's `AGENTS.md`.
 
@@ -56,8 +56,8 @@ here, without trusting whatever launch line someone else used.
 
 | Composition | Configuration | Renders? | Screenshots? | Notes |
 |---|---|---|---|---|
-| Rendered headless | `offscreen_size: Some(...)` | yes, into a shared offscreen texture | ✓ (crop, unchanged-suppression) | All cameras are retargeted into one texture; agent-cursor crosshair overlay is drawn into captures |
-| **Render-less headless** | `no_render: true` (typically with `offscreen_size` too) | **no** (no Vulkan needed at all) | ✗ clean error — use `game/ui` + BRP queries | UI layout, `game/ui`, hover/clicks, input mocking all work; worlds/meshes never render |
+| Rendered headless | `offscreen: OffscreenMode::Owned(size)` | yes, into a shared offscreen texture | ✓ (crop, unchanged-suppression) | All cameras are retargeted into one texture; agent-cursor crosshair overlay is drawn into captures |
+| **Render-less headless** | `no_render: true` (typically with `OffscreenMode::Owned` too) | **no** (no Vulkan needed at all) | ✗ clean error — use `game/ui` + BRP queries | UI layout, `game/ui`, hover/clicks, input mocking all work; worlds/meshes never render |
 | Windowed | neither (default `McpHarnessConfig`) | real window | ✓ primary window | OS cursor is visible (no crosshair overlay); `game/mouse` targets the window's pixel space |
 | Fleet member | `--brp-port N --mcp-port N` (via `from_env`) | per above | ✓ (isolated `screenshots/client-N/` dir) | Many instances, one machine (§8) |
 
@@ -137,18 +137,18 @@ Custom `game/*` methods provided by the harness (the host may register more — 
 | `game/client_info` | — | This host's effective launch configuration: `no_render`, ports, `screenshots_dir`, `screenshots_available`, offscreen `target_size`. Call first on a fresh session |
 | `game/cameras` | — | Lists camera entities and their poses — the ids `game/screenshot {"camera": <id>}` accepts |
 | `game/screenshot` | `{"label":"..."}`, `{"crop":[x,y,w,h]}`, `{"camera":<id>}`, `{"max_dimension":640}`, `{"debug_view":"depth"\|"normals"\|"motion_vectors"\|"wireframe"\|...}` optional | Async capture; the file written into the configured screenshots dir is **always the full-resolution, uncropped frame** (persistent, never consumed — the human-browsable record, and the thing to annotate/embed in reports: coordinate tables map onto it 1:1). `crop` and `max_dimension` shape only the **served view** (`png_base64` — what you look at): `crop` saves only that sub-rect — same pixel space as `game/ui` rects — and `max_dimension` downscales the view's long edge (aspect preserved) — ~640 for overview checks costs ~4× fewer vision tokens; `crop` is applied before the resize so a cropped region keeps full effective resolution. `debug_view` renders debug overlays into the capture: `depth` / `normals` / `motion_vectors` / `wireframe` / `deferred*` / `depth_pyramid` — the overlay + its prepass pipelines are applied deferred (a few warm-up frames) so the debug view appears on the FIRST capture; the camera restores after. Requires the `render_debug` cargo feature |
-| `game/screenshot/get` | — | `{"ready":true,"png_base64":...,"path":...,"state":{...game/state...},"entities":[...],"alignment":{...}}` for the newest capture. The `state` is sampled at poll time, so every capture arrives with its ground truth attached — never OCR the HUD. `entities` is the per-frame entity-projection table (same as `game/entities_on_screen`, but for the captured frame). `alignment` says how the coordinate tables map onto the file (`png_size` — always the full-res capture, 1:1) and onto the served view (`view.coordinate_scale`, `view.crop`, `view.size`). The same payload is written to a `<capture>.json` sidecar next to the PNG, so the record is self-contained for post-hoc annotation. If the newest capture is pixel-identical to the last one served in full, responds `{"ready":true,"unchanged":true,"path","state","entities","alignment"}` WITHOUT `png_base64` — don't re-request; read the state |
+| `game/screenshot/get` | `{"path":"<from game/screenshot>"}`, `{"refresh":true}` optional | `{"ready":true,"png_base64":...,"path":...,"state":{...game/state...},"entities":[...],"alignment":{...}}` for the capture named by `path` (default: the most recent request's capture — pass `path` so a poll can never be answered with the previous capture while the new one encodes; `ready:false` until that file exists). The `state` is sampled at poll time, so every capture arrives with its ground truth attached — never OCR the HUD. `entities` is the per-frame entity-projection table (same as `game/entities_on_screen`, but for the captured frame). `alignment` says how the coordinate tables map onto the file (`png_size` — always the full-res capture, 1:1) and onto the served view (`view.coordinate_scale`, `view.crop`, `view.size`). The same payload is written to a `<capture>.json` sidecar next to the PNG, so the record is self-contained for post-hoc annotation. If the served view (after crop/downscale) is byte-identical to the last image served in full, responds `{"ready":true,"unchanged":true,"path","state","entities","alignment"}` WITHOUT `png_base64` — don't re-request; read the state (`refresh:true` forces the image). A crop or downscale of an unchanged frame is a new view and is served. The MCP `screenshot` tool returns all of this as a JSON text block followed by the image (text only when `unchanged`) |
 | `game/ui` | `{"clickable_only":true}`, `{"text_contains":"Play"}`, `{"refresh":true}` optional | Accessibility-tree-style UI dump: every visible UI node's `rect` `[x,y,w,h]` **in the same pixel space `game/mouse move_to` consumes**, its text (button labels), `clickable: true` on interactive nodes (`bevy_ui::Interaction` holders), `interaction` (`Pressed`\|`Hovered`\|`Idle`), `pointer_hovered`, hovered-entity set, and the mocked pointer's position. Back-to-front render order. Read this to decide *what to click and where* — and crop screenshots to these rects — instead of estimating from pixels. **Headless caveat**: `interaction` stays `Idle` for all nodes on an offscreen target (bevy's `ui_focus_system` only updates `Interaction` for window-target cameras); `pointer_hovered`/`hovered_entities` are the reliable headless hover/press signal. **Unchanged suppression**: a re-read whose filtered node list is identical to the previous one answers `{unchanged: true, node_count, pointer, hovered_entities}` WITHOUT `nodes` — re-reads after inputs are cheap; pass `refresh: true` to force a full dump (e.g. after losing the earlier one to context compaction). Filters: `clickable_only` is the find-the-button read; `text_contains` matches case-insensitively |
 | `game/gamepad` | see §4a | Device-level gamepad mock (buttons/axes); drives UI navigation |
-| `game/keyboard` | see §4b | Device-level keyboard mock (`ButtonInput<KeyCode>`) |
+| `game/keyboard` | see §4b | Device-level keyboard mock: injected `KeyboardInput` messages → `ButtonInput<KeyCode>`/`ButtonInput<Key>`, `just_pressed` included |
 | `game/mouse` | see §4b | Device-level mouse mock: buttons, `move_to`, relative motion, wheel; drives real UI clicks through `bevy_picking` |
 | `click_node` (MCP only) | `{"text_contains":"Connect"}` or `{"entity":…}` or `{"rect":[…]}` — exactly one | **Compound UI click — one call instead of the dump/move/press/release/re-dump sequence.** Server-side: dump `game/ui` → match a CLICKABLE node (`text_contains` is a case-insensitive substring of the node's aggregated text) → `move_to` its center → press Left → release Left (spaced `step_delay_ms`, default 50) → return the **post-click full `game/ui` dump**. Fails readably when no clickable node matches. Follow with a `wait_until` for the transition the click should cause (UI state may settle a frame or two after the returned dump) |
 | `wait_until` (MCP only) | `{"source":"game_state"\|"game_ui", "path":"game_state", "equals":"InGame", "timeout_ms":10000, "interval_ms":200}` or `{"source":"game_ui","text_contains":"Paused"}` | **Server-side polling with a timeout — one call instead of a sleep/re-poll loop.** Polls the chosen payload every `interval_ms` until a condition is met or `timeout_ms` elapses; returns `{met, attempts, elapsed_ms, last}` where `last` is the final payload (for `game_ui` already filtered to matching nodes). Conditions: `path` + `equals` (dot-separated key path into the payload; numbers compare numerically), or `text_contains` for `game_ui`. Always prefer this over sleeping between calls — the connect→play→InGame transition is one `wait_until`, not a blind sleep |
-| `game/entities_on_screen` | `{"camera":<id>}` optional | Projects all visible `Aabb` entities through the capture camera into screenspace. Returns `{entity, name, center: [x,y], bounding_box: [x,y,w,h], depth}` per entity, sorted by depth (nearest first). Lets the agent correlate pixels on a screenshot to entity ids without OCR. Also embedded in `game/screenshot/get` responses |
+| `game/entities_on_screen` (MCP `entities_on_screen`; `game/cameras` is MCP `cameras`) | `{"camera":<id>}` optional | Projects all visible `Aabb` entities through a camera into screenspace (physical pixels, the screenshot's space). Default camera: the topmost active 3D camera on the capture target — never the harness's own UI camera; the screenshot `entities` table uses the same one. Returns `{entity, name, center: [x,y], bounding_box: [x,y,w,h], depth}` per entity, sorted by depth (nearest first). Lets the agent correlate pixels on a screenshot to entity ids without OCR. Also embedded in `game/screenshot/get` responses |
 | `plan_check` | `{"calls":["game/trigger",{"method":"game/input","params":{...}}]}` | Pre-flight check an intended call sequence: per-call `ok`/`reason` against **declared preconditions** (unknown methods reported with the registered list). Methods without a declared precondition report `ok: true, precondition: "none"` — the harness vouches only for what the host declared. See §10 step 6 |
 | `game_assert` (MCP only) | `{"expectations":[{"source":"game_state","path":"hit_points","op":"eq","value":100},{"source":"game_ui","text_contains":"Paused"}]}` | **Declarative verification — write expectations instead of reading full dumps and reasoning over them.** ops: `eq`/`ne`/`gt`/`gte`/`lt`/`lte` (numeric-lenient) over a `path` into the payload, `exists`, and `text_contains` (game_ui, case-insensitive). Returns `{passed, passed_count, failed_count, failures: [{expectation, actual}], payloads}` — only the mismatches come back with actuals, so verification is one compact call. Pairs with `plan_check` (plan says "this should work"; assert says "it did") and `wait_until` (wait for it, then assert it) |
 
-Bevy builtins are **`world.*`-named** in 0.19 (`world.query`, `world.get_components`,
+Bevy builtins are **`world.*`-named** since 0.19.1 (`world.query`, `world.get_components`,
 `world.list_resources`, `world.get_resources`, `world.list_components`,
 `world.mutate_components`, `world.spawn_entity`, `world.insert_components`,
 `world.remove_components`, `world.reparent_entities`, `world.trigger_event`, …).
@@ -174,8 +174,10 @@ explicitly targets those devices — §4b documents their extra gotchas.
 Device-level mocks are the only kind in this crate: `game/gamepad` mocks a real
 gamepad's button/axis state (`bevy_input::gamepad::Gamepad` on a synthetic,
 lazily-spawned entity — created on first use, not at boot), `game/keyboard`
-mocks `ButtonInput<KeyCode>`, `game/mouse` mocks `ButtonInput<MouseButton>` plus
-real cursor motion/position through `bevy_picking`'s own event pipeline. The
+and `game/mouse` inject the `KeyboardInput`/`MouseButtonInput` messages winit
+would send (so `ButtonInput` state, `just_pressed` included, comes from bevy's
+own input systems), and `game/mouse` drives cursor motion/position through
+`bevy_picking`'s own event pipeline. The
 point of device-level mocking: the value flows through the app input crate's
 *real* binding resolution — dead zones, which context currently owns a shared
 physical input, per-context device selection — exactly like a human's
@@ -207,15 +209,17 @@ Standard button names (19, matches `GamepadButton`, `Other(u8)` not exposed):
 (6, matches `GamepadAxis`): `LeftStickX`, `LeftStickY`, `LeftZ`, `RightStickX`,
 `RightStickY`, `RightZ`.
 
-**The one trap that will cost you real debugging time if you don't know it
-going in**: input crates' gamepad-button readers call `Gamepad::get`, which reads
-the **`analog`** field — *not* `digital`/`ButtonInput`, despite that being the
-obviously-correct-looking choice for a boolean button (confirmed by testing
-against bevy_enhanced_input 0.26: an implementation using `digital_mut().press()`
-compiled fine, ran with no error, and the UI simply never reacted — silent, not
-a panic). `game/gamepad`'s own implementation already gets this right; this note
-is here so nobody "fixes" it back to `digital` on a future refactor without
-re-reading this.
+**The trap behind the gamepad mock's design**: input crates' gamepad-button
+readers (bevy_enhanced_input 0.26 confirmed) call `Gamepad::get`, which reads the
+**`analog`** field; bevy-idiomatic game code calls `Gamepad::pressed`/
+`just_pressed`, which read **`digital`**. A mock that writes only one of them
+works for one kind of consumer and silently does nothing for the other (an
+early `digital_mut().press()` version never opened a bevy_enhanced_input pause
+menu; the later analog-only version never fired `Gamepad::just_pressed`).
+`game/gamepad` therefore injects `RawGamepadEvent`s — what `bevy_gilrs` sends for
+a physical pad — and bevy's own `gamepad_event_processing_system` sets both maps
+plus the edges, with the dead zones of the pad's `GamepadSettings`. Don't "fix"
+it to write either map directly.
 
 **A UI element only reacts if the app gave it an `Interaction` component** (in
 bevy, `Button` requires one via `#[require]`; hand-rolled widgets must insert
@@ -231,7 +235,7 @@ focus ring (`bevy_ui::Outline`) — BRP
 `world.query` with `"filter":{"with":["bevy_ui::ui_node::Outline"]}` finds the
 focused element if the app draws one.
 
-Whether a gamepad press moves focus depends on the app's bindings (bevy 0.19
+Whether a gamepad press moves focus depends on the app's bindings (bevy
 has `bevy_ui::FocusPolicy`, directional-navigation helpers, and input-crate
 `UiNavigate`-style actions; bevy's `bevy_ui::widget::Button` + `Interaction`
 pair is the minimum). If nothing moves: check with BRP what actions/bindings the
@@ -257,15 +261,19 @@ directly via `KeyCode`'s own `serde` impl (the harness enables bevy's
 hand-picked subset. Level-triggered like `game/gamepad`, not duration-based —
 budget a release call, or use `{"reset":true}`.
 
-**Edge-triggered consumers are unreachable** (confirmed in prototype_19,
-playtest 0021 F2, and it is a bevy-mechanics fact, not an app one): the mock
-writes land in `RemoteLast` (end of frame), and the next frame's
-`keyboard_input_system` clears `just_pressed`/`just_released` before any
-`Update` system runs — so `just_pressed`-reading consumers (a console toggle on
-backtick is the classic case) can never fire from this mock. Only
-level-triggered reads (`pressed`) work. Closest workaround: the app exposes a
-custom BRP method/trigger for the behavior (§11), or use a real desktop window
-(§4c).
+**Edge-triggered consumers work** (`just_pressed`/`just_released` — a console
+toggle on backtick, jump, pause on Escape). The mock injects the `KeyboardInput`
+message winit would send; bevy's `keyboard_input_system` applies it on the next
+frame's `PreUpdate`, so `Update` systems see the edge for exactly one frame.
+(Before review_0001 A01 the mock wrote `ButtonInput` directly from `RemoteLast`,
+and the next frame's `clear()` wiped `just_pressed` before any reader ran —
+prototype_19 playtest 0021 F2.) A press and a release sent in the same frame (an
+`input_sequence` tap with no `ticks` between) read as `just_pressed` *and*
+`just_released` with `pressed` false — as for a very fast physical tap; put
+`{"ticks":2}` between them when the consumer polls `pressed`. The message also
+carries a US-layout logical key and text (`KeyA` → `"a"`, `Digit1` → `"1"`,
+`Space` → `" "`), so text inputs reading `KeyboardInput` receive characters;
+modifiers aren't applied (`ShiftLeft`+`KeyA` types `"a"`).
 
 `game/mouse` is discriminated by `input`:
 
@@ -276,8 +284,9 @@ custom BRP method/trigger for the behavior (§11), or use a real desktop window
 # `game/ui` (its rects are in this exact space) rather than estimating from pixels.
 {"input":"move_to","x":640,"y":400}
 
-# press then release Left — this is a REAL click: it updates both
-# ButtonInput<MouseButton> (for mouse-bound gameplay actions) AND fires a
+# press then release Left — this is a REAL click: it injects a
+# MouseButtonInput message (→ ButtonInput<MouseButton>, just_pressed included,
+# for mouse-bound gameplay actions) AND fires a
 # bevy_picking PointerInput on the pointer bevy_picking's own
 # spawn_mouse_pointer already spawns at Startup (headless or not) — so it
 # actually clicks whatever UI node is under the cursor, through the real
@@ -297,7 +306,7 @@ custom BRP method/trigger for the behavior (§11), or use a real desktop window
 ```
 
 Button names: `Left`, `Right`, `Middle`, `Back`, `Forward` (matches
-`MouseButton`). `Back`/`Forward` update `ButtonInput` only (no picking
+`MouseButton`). `Back`/`Forward` reach `ButtonInput` only (no picking
 equivalent). Wheel `unit` is `Line` (default) or `Pixel`.
 
 **Verified live** (prototype_19, playtest 0022): clicking a menu button at its
@@ -355,7 +364,8 @@ Everything above mocks input at the ECS level: no real window, no real OS input
 device. Sometimes you need the *other* thing — a real windowed app driven by
 genuine synthetic OS input (a real uinput/Wayland device, indistinguishable from
 actual hardware to the app) — e.g. to close the loop on something ECS-level
-mocking can't test: an edge-triggered `just_pressed` consumer (§4b). The
+mocking can't test: OS-level behaviour (window focus, IME composition, key
+repeat, layouts and modifiers producing text). The
 harness's BRP/MCP surfaces work identically in a windowed host —
 `game/state`, `game/screenshot` (falls back to the primary window when no
 offscreen target exists), `game/keyboard`/`game/gamepad`, all BRP queries;
@@ -455,10 +465,10 @@ not the global compositor space, unless that output happens to sit at `(0,0)`).
 Type paths must be **exact and fully qualified**. When in doubt, grep the source:
 
 ```sh
-grep -rn "pub struct Mesh3d" ~/.cargo/registry/src/*/bevy_mesh-0.19*/src/
+grep -rn "pub struct Mesh3d" ~/.cargo/registry/src/*/bevy_mesh-0.20*/src/
 ```
 
-Known-correct paths (bevy 0.19): `bevy_camera::camera::Camera`,
+Known-correct paths (bevy 0.19–0.20): `bevy_camera::camera::Camera`,
 `bevy_camera::camera::RenderTarget`, `bevy_camera::components::Camera3d`/`Camera2d`,
 `bevy_camera::projection::Projection`, `bevy_mesh::components::Mesh3d`,
 `bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>`,
@@ -512,8 +522,8 @@ your report (§9) instead of squelching it with screenshots.
 - `game/screenshot {"label":"ingame"}` →
   `<screenshots_dir>/<millistamp>-ingame.png` (persistent, never consumed —
   the human-browsable record, **always the full-resolution, uncropped
-  frame**). Poll `game/screenshot/get` until `ready:true` (~1–3s), or just
-  `ls` the configured screenshots dir.
+  frame**). Poll `game/screenshot/get {"path": <the path game/screenshot returned>}`
+  until `ready:true` (~1–3s), or just `ls` the configured screenshots dir.
 - In headless mode the capture reads the **shared offscreen texture** = exactly
   what the agent "sees". `{"crop":[x,y,w,h]}` (read the rect off `game/ui`) and
   `{"max_dimension":640}` shape **only the served view** (`png_base64` — what

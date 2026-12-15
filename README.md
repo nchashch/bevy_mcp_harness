@@ -5,6 +5,14 @@ A localhost MCP + BRP tool surface for agent-driven QA playtesting of Bevy apps.
 **Dev/QA tooling only — never enable in player-facing builds.** BRP is unauthenticated by
 design; both surfaces bind to `127.0.0.1` only.
 
+**Localhost is not a full boundary for BRP.** `bevy_remote`'s HTTP server checks neither
+`Content-Type`, `Origin` nor `Host`, so any web page open in your browser while the app runs
+can send it a blind `text/plain` POST (no CORS preflight) — driving input, spawning or
+despawning entities — and a DNS-rebinding page can also read the answers. The MCP listener
+rejects foreign `Host` headers (403); BRP can't, from outside `bevy_remote`. Run harness builds
+only while you need them, prefer a non-default `--brp-port`, and don't browse untrusted sites
+meanwhile.
+
 For an example of this being used in a demo see [this repo](https://github.com/nchashch/p19).
 
 ## License
@@ -43,8 +51,9 @@ Three layers:
      (persistent, human-browsable, with a `.json` state sidecar) → base64 on poll. Optional
      `label`, `crop` `[x,y,w,h]`, and `camera` params; `crop` and `max_dimension` shape only
      the **served view** (the token-efficient image the agent looks at) — the file on disk is
-     always the full-resolution, uncropped frame. Pixel-identical polls answer `unchanged:
-     true` without re-sending the image. With the `render_debug` feature, a `debug_view` param
+     always the full-resolution, uncropped frame. Polls name their capture by `path`; a
+     poll whose served view (after crop/downscale) is identical to the last one served
+     answers `unchanged: true` without re-sending the image (`refresh: true` forces it). With the `render_debug` feature, a `debug_view` param
      renders rendering internals into the capture (`depth`, `normals`, `motion_vectors`,
      `deferred*`, `depth_pyramid`, `wireframe`; the `physics` collider-gizmo view needs
      `avian3d` and returns a clean error on this line until avian3d supports bevy 0.20 —
@@ -54,27 +63,33 @@ Three layers:
      nearest-first) — see
      [ADR 0008](docs/agents/adr/0008-entity-to-pixel-correlation.md).
    - `game/entities_on_screen` — the same entity-projection table standalone, without a
-     capture.
+     capture (default camera: the topmost active 3D camera on the capture target).
    - `game/ui` — accessibility-tree dump: every laid-out node in back-to-front render order
      with its rect in screenshot pixel space, text, clickability (`bevy_ui` `Interaction`),
      pressed/hovered state, the hovered-entity set, and the mocked pointer's position. Read
      this instead of OCR-ing screenshots.
    - `game/gamepad` — mocks a real gamepad's button/axis state on a synthetic gamepad entity,
      so injected state flows through the app's real binding resolution (dead zones, device
-     selection) exactly like a human's controller. Level-triggered; `{"input":"reset"}` to
-     release everything.
-   - `game/keyboard` — mocks `ButtonInput<KeyCode>` by exact `KeyCode` variant name
-     (`{"key":"KeyW","pressed":true}`, or `{"reset":true}`).
-   - `game/mouse` — mocks `ButtonInput<MouseButton>` + real `MouseMotion`/`MouseWheel` events,
+     selection) exactly like a human's controller: it sends the `RawGamepadEvent`s a
+     controller backend would, so both `Gamepad::get` (analog) and `Gamepad::pressed`/
+     `just_pressed` (digital) work. Level-triggered; `{"input":"reset"}` to release
+     everything.
+   - `game/keyboard` — a real key by exact `KeyCode` variant name
+     (`{"key":"KeyW","pressed":true}`, or `{"reset":true}`), injected as the `KeyboardInput`
+     message winit would send — `ButtonInput<KeyCode>` including `just_pressed`, plus
+     `ButtonInput<Key>` and text for text inputs.
+   - `game/mouse` — real `MouseButtonInput`/`MouseMotion`/`MouseWheel` messages (so
+     `ButtonInput<MouseButton>` edges and the accumulators come from bevy's own systems),
      and drives `bevy_picking`'s `PointerInput` pipeline for cursor position and UI clicks
-     (`button` / `motion` / `move_to` / `wheel` / `reset`). Note: the accumulators can't be
-     set directly — real events are injected instead (Bevy's own accumulation systems overwrite
-     the resources every frame).
-3. **MCP server** (`rmcp`, Streamable HTTP, stateless) on `127.0.0.1:15710/mcp`: tools
-   `client_info`, `game_state`, `ui_tree`, `screenshot`, `keyboard_input`, `gamepad_input`,
-   `mouse_input`, `input_sequence`, `click_node`, `wait_until`, `game_assert`, `plan_check`,
-   `read_guide` — thin proxies to the BRP methods over loopback HTTP. The `screenshot` tool
-   accepts `debug_views: ["depth", …]` to capture several render-debug views in one call —
+     (`button` / `motion` / `move_to` / `wheel` / `reset`). Writing the input resources
+     directly doesn't work: bevy's input systems clear or overwrite them every frame.
+3. **MCP server** (`rmcp`, Streamable HTTP with sessions) on `127.0.0.1:15710/mcp`: tools
+   `client_info`, `game_state`, `ui_tree`, `screenshot`, `cameras`, `entities_on_screen`,
+   `keyboard_input`, `gamepad_input`, `mouse_input`, `input_sequence`, `click_node`,
+   `wait_until`, `game_assert`, `plan_check`, `read_guide` — thin proxies to the BRP methods
+   over loopback HTTP (each call times out after 30 s, so a frozen app gives an error, not a
+   hang). The `screenshot` tool returns a JSON text block (`path`, `state`, `entities`,
+   `alignment`, `unchanged`) followed by the image, and accepts `debug_views: ["depth", …]` to capture several render-debug views in one call —
    one tool call returns N image blocks of the same scene moment, with path-matched polling
    so captures can't be attributed to the wrong view
    ([ADR 0010](docs/agents/adr/0010-batched-debug-views.md)). `plan_check` pre-flights

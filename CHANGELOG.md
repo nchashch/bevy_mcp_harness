@@ -11,6 +11,55 @@ The design history behind these changes lives in
 
 ## [Unreleased]
 
+Fixes from [review_0001](docs/agents/reviews/review_0001.md) (finding ids in brackets).
+
+### Added
+
+- MCP tools `cameras` and `entities_on_screen` (proxies to `game/cameras` and
+  `game/entities_on_screen`, which a pure-MCP agent couldn't reach before) [A16].
+- `game/screenshot/get` takes optional `path` (poll that capture) and `refresh` (serve the
+  image even when unchanged); the MCP `screenshot` tool takes `refresh` [A03, A13].
+
+### Fixed
+
+- **Mocked keys and mouse buttons now produce `just_pressed`/`just_released`** [A01]. They
+  are injected as `KeyboardInput`/`MouseButtonInput` messages instead of being written to
+  `ButtonInput` from `RemoteLast`, where the next frame's `clear()` wiped the edge before any
+  `Update` system could read it. Keys also carry a US-layout logical key and text, so
+  `ButtonInput<Key>` and text inputs see them.
+- **The gamepad mock sets digital state too** [A01]: it injects `RawGamepadEvent`s, so
+  `Gamepad::pressed`/`just_pressed` work alongside `Gamepad::get` (analog), with the pad's
+  dead zones applied.
+- The screenshot unchanged-suppression hashes the served view, so a crop or downscale of an
+  unchanged frame is served instead of answering `unchanged` with no image [A02].
+- The MCP `screenshot` tool returns a JSON text block (`path`, `state`, `entities`,
+  `alignment`, `unchanged`) before the image, never an empty result; it polls its own
+  capture by path (never the previous one), and a poll timeout is an error [A03].
+- `entities_on_screen`, the screenshot `entities` table and `debug_view` share one default
+  camera: the topmost active 3D camera on the capture surface, never the harness's UI
+  camera (which projected the scene to a 1×1 box at the centre) [A04]. Projections are in
+  physical pixels, like the screenshot and `game/ui` [A09].
+- `input_sequence` validates the whole script before sending anything, clamps `tick_ms`
+  (a negative value panicked the handler and hung the client), enforces the 3600-tick
+  budget across all steps, and reports a failing step with what already ran [A05].
+- `game_assert` accepts only the `game_state`/`game_ui` sources; any other source used to
+  call the matching `game/*` method (a capture, an input mock) [A06].
+- Camera-targeted captures show that camera's view alone: the other content cameras on the
+  target are deactivated for the capture, and the UI stays on top in the same frame [A08].
+  `keep_ui_camera_drawn_last` only considers active cameras. `debug_view` with `camera`
+  restores the camera's order afterwards.
+- The MCP→BRP client reuses one connection pool and times out after 30 s instead of hanging
+  on a frozen app [A10].
+- `click_node` waits a frame after the release before reading the post-click UI [A11].
+- `wait_until` rejects `text_contains` together with `path`+`equals`, and an omitted `path`
+  compares the whole payload; equality compares integers exactly (entity ids above 2^53)
+  [A12].
+- Capture labels are sanitized (a `/` made the capture vanish), same-millisecond captures
+  sort after the original, and captures are encoded off the main thread and renamed into
+  place; polls without a crop or downscale serve the file without re-encoding [A14, A15].
+- BRP input errors (unknown key, bad crop, …) are JSON-RPC `invalid params` (-32602), not
+  internal errors.
+
 ### Changed
 
 - `examples/headless.rs --render` composes with a primary `Window` entity (no OS window:
@@ -18,6 +67,10 @@ The design history behind these changes lives in
   targets, so mouse clicks on a headless host reached UI nodes but never meshes or sprites.
   The README, `AGENTS.md` and the playtest guide (§4b, §7, §11) describe the setup for hosts
   whose tests click the world.
+- The README and `AGENTS.md` state that BRP accepts cross-origin `text/plain` POSTs and
+  foreign `Host` headers (`bevy_remote` checks neither), so a web page can drive a running
+  harness build; the MCP listener rejects them [A07]. Agent docs updated for bevy 0.20, the
+  test suite, the 16-tool list and the session-based MCP transport [A16].
 
 ## [0.4.0] - 2026-10-09
 

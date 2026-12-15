@@ -5,25 +5,24 @@
 //! Three layers:
 //!
 //! 1. **BRP** (the Bevy Remote Protocol, `bevy_remote`) as the data layer: JSON-RPC 2.0 over
-//!    HTTP on `127.0.0.1:15702`. The built-in methods (`bevy/query`, `bevy/get_components`,
-//!    `bevy/list+watch`, `bevy/spawn`, …) expose the whole reflected ECS for free.
+//!    HTTP on `127.0.0.1:15702`. The built-in methods (`world.query`, `world.get_components`,
+//!    `world.list_components`, `world.spawn_entity`, …) expose the whole reflected ECS for free.
 //! 2. **Custom BRP methods** as the game tools: `game/state` (an optional host-registered
 //!    snapshot hook — agents work better with a small structured view than raw ECS dumps),
 //!    `game/screenshot` + `game/screenshot/get` (capture via bevy's `Screenshot` → PNG on disk
-//!    → base64 on poll), `game/gamepad` (mocks `bevy_input::gamepad::Gamepad`'s own button/axis
-//!    state on a synthetic gamepad entity, so injected state flows through input crates' *real*
+//!    → base64 on poll), `game/gamepad` (injects the `RawGamepadEvent`s a controller backend
+//!    sends, for a synthetic gamepad entity, so the state flows through input crates' *real*
 //!    binding resolution — dead zones, shared-device ownership, per-context device selection —
-//!    exactly like a human's controller), `game/keyboard` (mocks `ButtonInput<KeyCode>`
-//!    directly — see `game/keyboard`), and `game/mouse` (mocks
-//!    `ButtonInput<MouseButton>` plus real `MouseMotion`/`MouseWheel` events, and drives
+//!    exactly like a human's controller), `game/keyboard` (injects `KeyboardInput` messages,
+//!    so `ButtonInput<KeyCode>` including `just_pressed` comes from bevy's own system), and
+//!    `game/mouse` (injects `MouseButtonInput`/`MouseMotion`/`MouseWheel` messages, and drives
 //!    `bevy_picking`'s own `PointerInput` pipeline for cursor position and UI clicks — see
-//!    `game/mouse`'s doc comment, including a real gotcha found by testing:
-//!    `AccumulatedMouseMotion`/`AccumulatedMouseScroll` can't be set directly, only injected as
-//!    events). `game/ui` is the vision aid that pairs with all of this: an accessibility-tree
+//!    `game/mouse`'s doc comment: bevy's input systems clear or overwrite the input resources
+//!    every frame, so they can't be written directly). `game/ui` is the vision aid that pairs with all of this: an accessibility-tree
 //!    dump of labeled rects + text in screenshot pixel space, so the model reads rows instead
 //!    of OCR-ing pixels.
-//! 3. **An in-process MCP server** (`rmcp`, Streamable HTTP on `127.0.0.1:15710`, stateless
-//!    mode) whose tools proxy to the BRP methods over loopback HTTP — the MCP layer owns only
+//! 3. **An in-process MCP server** (`rmcp`, Streamable HTTP with sessions on
+//!    `127.0.0.1:15710`) whose tools proxy to the BRP methods over loopback HTTP — the MCP layer owns only
 //!    the protocol surface (tool listing + schemas), never the `World` (the handlers are async
 //!    and run outside Bevy's world; all `World` access stays in BRP's systems). `read_guide`
 //!    serves the agent guides bundled into the binary at compile time — an agent connected to

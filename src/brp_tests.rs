@@ -998,3 +998,242 @@ fn button_row_interactions_helper_reads_rows() {
     let dump = json!({"nodes": []});
     assert!(button_row_interactions(&dump).is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Tier 2: input mocks are injected as real messages, so the edge-triggered
+// reads (`just_pressed`/`just_released`) and the gamepad's digital state work
+// (review_0001 A01 — a direct `ButtonInput::press` from `RemoteLast` lost
+// `just_pressed` to the next frame's `clear()`).
+// ---------------------------------------------------------------------------
+
+/// A booted render-less app (a few frames, so the plugins' startup work is done).
+fn booted_app() -> App {
+    let mut app = no_render_app();
+    for _ in 0..3 {
+        app.update();
+    }
+    app
+}
+
+#[test]
+fn keyboard_mock_produces_press_and_release_edges() {
+    let mut app = booted_app();
+    super::keyboard_method(In(Some(json!({"key": "KeyW"}))), app.world_mut()).unwrap();
+    app.update();
+    let keys = app.world().resource::<ButtonInput<KeyCode>>();
+    assert!(keys.just_pressed(KeyCode::KeyW), "the frame after the call sees just_pressed");
+    assert!(keys.pressed(KeyCode::KeyW));
+    // The logical key comes along (US layout): `ButtonInput<Key>` sees the character.
+    let logical = app.world().resource::<ButtonInput<bevy::input::keyboard::Key>>();
+    assert!(logical.pressed(bevy::input::keyboard::Key::Character("w".into())));
+
+    app.update();
+    let keys = app.world().resource::<ButtonInput<KeyCode>>();
+    assert!(!keys.just_pressed(KeyCode::KeyW), "an edge lasts one frame");
+    assert!(keys.pressed(KeyCode::KeyW), "level-triggered: held until released");
+
+    super::keyboard_method(In(Some(json!({"reset": true}))), app.world_mut()).unwrap();
+    app.update();
+    let keys = app.world().resource::<ButtonInput<KeyCode>>();
+    assert!(keys.just_released(KeyCode::KeyW), "reset releases with a release edge");
+    assert!(!keys.pressed(KeyCode::KeyW));
+}
+
+#[test]
+fn keyboard_mock_rejects_unknown_keys_as_invalid_params() {
+    let mut app = booted_app();
+    let err = super::keyboard_method(In(Some(json!({"key": "KeyWW"}))), app.world_mut())
+        .unwrap_err();
+    assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS);
+}
+
+#[test]
+fn logical_keys_follow_a_us_layout() {
+    use bevy::input::keyboard::Key;
+    assert_eq!(
+        super::logical_key_for(KeyCode::KeyA, "KeyA"),
+        (Key::Character("a".into()), Some("a".to_owned()))
+    );
+    assert_eq!(
+        super::logical_key_for(KeyCode::Digit7, "Digit7"),
+        (Key::Character("7".into()), Some("7".to_owned()))
+    );
+    assert_eq!(super::logical_key_for(KeyCode::Space, "Space").0, Key::Space);
+    assert_eq!(super::logical_key_for(KeyCode::ShiftLeft, "ShiftLeft").0, Key::Shift);
+    assert_eq!(super::logical_key_for(KeyCode::Escape, "Escape").0, Key::Escape);
+    assert_eq!(super::logical_key_for(KeyCode::ArrowUp, "ArrowUp").0, Key::ArrowUp);
+    assert_eq!(super::logical_key_for(KeyCode::Enter, "Enter").1, Some("\r".to_owned()));
+}
+
+#[test]
+fn mouse_mock_produces_press_and_release_edges() {
+    let mut app = booted_app();
+    let press = json!({"input": "button", "button": "Left", "pressed": true});
+    super::mouse_method(In(Some(press)), app.world_mut()).unwrap();
+    app.update();
+    let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+    assert!(buttons.just_pressed(MouseButton::Left));
+    let release = json!({"input": "button", "button": "Left", "pressed": false});
+    super::mouse_method(In(Some(release)), app.world_mut()).unwrap();
+    app.update();
+    let buttons = app.world().resource::<ButtonInput<MouseButton>>();
+    assert!(buttons.just_released(MouseButton::Left));
+    assert!(!buttons.pressed(MouseButton::Left));
+}
+
+#[test]
+fn gamepad_mock_sets_analog_and_digital_state() {
+    let mut app = booted_app();
+    let press = json!({"input": "button", "button": "South", "pressed": true});
+    super::gamepad_method(In(Some(press)), app.world_mut()).unwrap();
+    app.update();
+    let mut pads = app.world_mut().query::<&Gamepad>();
+    let pad = pads.single(app.world()).unwrap();
+    assert_eq!(pad.get(GamepadButton::South), Some(1.0), "analog (bevy_enhanced_input reads it)");
+    assert!(pad.just_pressed(GamepadButton::South), "digital edge (Gamepad::just_pressed)");
+    assert!(pad.pressed(GamepadButton::South));
+
+    let axis = json!({"input": "axis", "axis": "LeftStickX", "value": 0.8});
+    super::gamepad_method(In(Some(axis)), app.world_mut()).unwrap();
+    app.update();
+    let pad = pads.single(app.world()).unwrap();
+    assert!(pad.get(GamepadAxis::LeftStickX).is_some_and(|value| value > 0.7));
+
+    super::gamepad_method(In(Some(json!({"input": "reset"}))), app.world_mut()).unwrap();
+    app.update();
+    let pad = pads.single(app.world()).unwrap();
+    assert!(pad.just_released(GamepadButton::South));
+    assert_eq!(pad.get(GamepadButton::South), Some(0.0));
+    assert_eq!(pad.get(GamepadAxis::LeftStickX), Some(0.0));
+}
+
+// ---------------------------------------------------------------------------
+// Tier 2: screenshot/get — the unchanged suppression keys on the SERVED view
+// (review_0001 A02), and polls name their capture by path.
+// ---------------------------------------------------------------------------
+
+/// A world with just what `screenshot_get_method` reads, capturing into a fresh directory.
+fn capture_world(name: &str) -> (World, std::path::PathBuf) {
+    let dir = std::env::temp_dir()
+        .join("bevy_mcp_harness_tests")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut world = World::new();
+    world.insert_resource(crate::McpHarnessConfig {
+        screenshots_dir: dir.clone(),
+        ..Default::default()
+    });
+    world.init_resource::<super::LastServedCapture>();
+    (world, dir)
+}
+
+fn poll(world: &mut World, params: serde_json::Value) -> serde_json::Value {
+    super::screenshot_get_method(In(Some(params)), world).unwrap()
+}
+
+#[test]
+fn screenshot_unchanged_suppression_keys_on_the_served_view() {
+    let (mut world, dir) = capture_world("served-view");
+    let path = dir.join("1-capture.png");
+    std::fs::write(&path, tiny_png(32, 16)).unwrap();
+    let request = |crop, max_dimension| super::LastCaptureParams {
+        path: path.clone(),
+        crop,
+        max_dimension,
+    };
+
+    world.insert_resource(request(None, None));
+    assert!(poll(&mut world, json!({}))["png_base64"].is_string(), "first read serves the image");
+    let again = poll(&mut world, json!({}));
+    assert_eq!(again["unchanged"], json!(true));
+    assert!(again.get("png_base64").is_none());
+    assert!(again["state"].is_object(), "state still comes along");
+
+    // Same file, different view: the agent has NOT seen this image.
+    world.insert_resource(request(Some([0, 0, 8, 8]), None));
+    assert!(poll(&mut world, json!({}))["png_base64"].is_string(), "a crop is a new view");
+    world.insert_resource(request(None, Some(64)));
+    // 32x16 fits within 64: the served view equals the full frame served first — but the
+    // crop came in between, so this is again a new image to the agent.
+    assert!(poll(&mut world, json!({}))["png_base64"].is_string());
+    // `refresh` forces the image even when unchanged.
+    assert!(poll(&mut world, json!({"refresh": true}))["png_base64"].is_string());
+}
+
+#[test]
+fn screenshot_poll_by_path_waits_for_that_capture() {
+    let (mut world, dir) = capture_world("by-path");
+    std::fs::write(dir.join("1-old.png"), tiny_png(4, 4)).unwrap();
+    let pending = dir.join("2-new.png");
+    let response = poll(&mut world, json!({"path": pending.display().to_string()}));
+    assert_eq!(response["ready"], json!(false), "the older capture on disk is not served");
+    std::fs::write(&pending, tiny_png(4, 4)).unwrap();
+    let response = poll(&mut world, json!({"path": pending.display().to_string()}));
+    assert_eq!(response["ready"], json!(true));
+    assert_eq!(response["path"], json!(pending.display().to_string()));
+    let outside = poll_err(&mut world, json!({"path": "/etc/passwd"}));
+    assert_eq!(outside.code, bevy::remote::error_codes::INVALID_PARAMS);
+}
+
+fn poll_err(world: &mut World, params: serde_json::Value) -> bevy::remote::BrpError {
+    super::screenshot_get_method(In(Some(params)), world).unwrap_err()
+}
+
+#[test]
+fn capture_labels_are_sanitized_and_collisions_sort_after() {
+    assert_eq!(super::sanitize_label("a/b c"), "a_b_c");
+    assert_eq!(super::sanitize_label(""), "capture");
+    assert_eq!(super::sanitize_label(&"x".repeat(100)).len(), 64);
+    let (_, dir) = capture_world("labels");
+    let first = super::next_screenshot_path(&dir, Some("same"));
+    std::fs::write(&first, b"").unwrap();
+    let second = super::next_screenshot_path(&dir, Some("same"));
+    assert_ne!(first, second);
+    assert!(
+        second.file_name() > first.file_name(),
+        "a same-millisecond collision must sort AFTER the original: {first:?} vs {second:?}"
+    );
+    assert_eq!(second.parent(), Some(dir.as_path()), "the label can't escape the directory");
+}
+
+// ---------------------------------------------------------------------------
+// Tier 2: the default scene camera — never the harness's bootstrap UI camera
+// (review_0001 A04).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn default_scene_camera_skips_the_bootstrap_ui_camera() {
+    let mut app = booted_app();
+    let bootstrap = app
+        .world_mut()
+        .query_filtered::<Entity, With<crate::HeadlessUiCameraBootstrap>>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!(
+        super::default_scene_camera(app.world_mut()),
+        None,
+        "only the bootstrap UI camera exists: no scene camera, not the UI camera"
+    );
+    let scene = app.world_mut().spawn(Camera3d::default()).id();
+    app.update(); // retargeted onto the offscreen target
+    assert_eq!(super::default_scene_camera(app.world_mut()), Some(scene));
+    let order = |app: &App, entity| app.world().get::<Camera>(entity).unwrap().order;
+    assert!(order(&app, bootstrap) > order(&app, scene), "the UI camera is drawn last");
+}
+
+#[test]
+fn ui_camera_maintenance_ignores_inactive_cameras() {
+    let mut app = booted_app();
+    let first = app.world_mut().spawn(Camera3d::default()).id();
+    let second = app.world_mut().spawn(Camera3d::default()).id();
+    app.update();
+    let clear = |app: &App, entity| app.world().get::<Camera>(entity).unwrap().clear_color;
+    assert!(matches!(clear(&app, first), ClearColorConfig::Default));
+    assert!(matches!(clear(&app, second), ClearColorConfig::None));
+    // The lowest-order camera goes inactive: the next active camera must take the clear, or
+    // nothing clears the shared target.
+    app.world_mut().get_mut::<Camera>(first).unwrap().is_active = false;
+    app.update();
+    assert!(matches!(clear(&app, second), ClearColorConfig::Default));
+}

@@ -561,6 +561,51 @@ Ordered by how many findings each would have prevented.
 
 ## Filed
 
-Nothing filed yet. Each finding from A01 to A15 is written to be
-turned into a `docs/agents/bug_reports/` entry. A16 is records drift,
-not a defect.
+No bug reports were filed; the findings were fixed in the following
+session instead (2026-12-15, the commit after this report). CHANGELOG
+"Unreleased" maps each fix to its finding id.
+
+**Fixed and verified live** with the same probe setup (rendered probe
+example plus `examples/headless.rs`):
+
+- A01: probe counters showed `key_just_pressed: 1`,
+  `mouse_just_pressed: 1` and `pad_digital_just_pressed: 1`.
+- A02/A03: crop after full read → text + image; same crop again →
+  text with `unchanged: true`; `refresh` → image.
+- A04: default camera is `side3d`; its box matches the rendered
+  square's pixels.
+- A05: `tick_ms: -1` clamps; 7 200 ticks are refused; a failing step
+  returns `isError` with the steps that ran.
+- A06: `game_screenshot` is rejected before any capture.
+- A08: `camera` captures of the two cameras each show one view, with
+  the HUD and cursor on top.
+- A14: a label `a/b` is saved as `…-a_b.png`.
+- The MCP tool list has 16 tools.
+
+**Fixed, covered by unit tests:** A09 (scaling only, which is 1 on the
+probed targets), A11, A12, A15. A10 has no automated test.
+
+**Fixed in the docs only:**
+
+- A07: README and AGENTS.md now document the hole. The harness can't
+  close it from outside `bevy_remote`. Reporting it upstream is still
+  open.
+- A13: documented as a single-agent assumption; `refresh` added as the
+  escape hatch.
+- A16: drift corrected.
+
+**Changed beyond the findings:**
+
+- `keep_ui_camera_drawn_last` ignores inactive cameras (found while
+  fixing A08).
+- `debug_view` + `camera` restores the camera's order (another A08-area
+  gap).
+- BRP caller mistakes return `invalid params`.
+- Added MCP tools `cameras` and `entities_on_screen`.
+- Added 13 regression tests (10 in `brp_tests.rs`, 3 in `mcp.rs`).
+
+**Not done:**
+
+- The `brp.rs` module split, typed param structs, and table-driven
+  registration (Refactoring 1, 4, 5).
+- An automated MCP round-trip test (Refactoring 7).

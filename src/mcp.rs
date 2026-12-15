@@ -1,4 +1,4 @@
-//! The in-process MCP server (rmcp, Streamable HTTP, stateless) — the protocol surface whose
+//! The in-process MCP server (rmcp, Streamable HTTP with sessions) — the protocol surface whose
 //! tools proxy to the BRP methods in [`crate::brp`] over loopback HTTP. The MCP layer owns only
 //! the protocol surface (tool listing + schemas), never the `World` (the handlers are async and
 //! run outside Bevy's world; all `World` access stays in BRP's systems).
@@ -130,6 +130,14 @@ pub struct PlanCheckParams {
     pub calls: Vec<serde_json::Value>,
 }
 
+/// The `entities_on_screen` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct EntitiesOnScreenParams {
+    /// Camera entity id (from `cameras`) to project through. Default: the scene camera the
+    /// screenshot `entities` table uses (the topmost active 3D camera on the capture target).
+    pub camera: Option<u64>,
+}
+
 /// The `ui_tree` tool's parameters — all optional.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct UiTreeParams {
@@ -151,7 +159,7 @@ pub struct WaitUntilParams {
     /// What to poll: `game_state` (the app's state snapshot) or `game_ui` (the UI dump).
     pub source: String,
     /// Dot-separated key path into the polled payload (e.g. `game_state`, `position.x`,
-    /// `host.mcp`). Required for `equals`.
+    /// `host.mcp`), compared with `equals`. Omitted = the whole payload.
     pub path: Option<String>,
     /// Wait until the value at `path` equals this (JSON equality; numbers compare
     /// numerically).
@@ -168,11 +176,15 @@ pub struct WaitUntilParams {
 
 enum WaitCondition {
     UiText(String),
-    PathEquals(Option<String>, serde_json::Value),
+    PathEquals(String, serde_json::Value),
 }
 
-/// Extracts a dot-separated key path (numeric segments index arrays) from a JSON payload.
+/// Extracts a dot-separated key path (numeric segments index arrays) from a JSON payload. An
+/// empty path is the whole payload.
 fn json_path<'a>(payload: &'a serde_json::Value, path: &str) -> Option<&'a serde_json::Value> {
+    if path.is_empty() {
+        return Some(payload);
+    }
     let mut current = payload;
     for segment in path.split('.') {
         match current {
@@ -186,10 +198,17 @@ fn json_path<'a>(payload: &'a serde_json::Value, path: &str) -> Option<&'a serde
     Some(current)
 }
 
-/// JSON equality with numeric leniency: `100 == 100.0`.
+/// JSON equality with numeric leniency: `100 == 100.0`. Integers compare exactly first —
+/// through `f64`, two different u64 entity ids above 2^53 would compare equal.
 fn values_equal(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+    if let (Some(x), Some(y)) = (a.as_u64(), b.as_u64()) {
+        return x == y;
+    }
+    if let (Some(x), Some(y)) = (a.as_i64(), b.as_i64()) {
+        return x == y;
+    }
     if let (Some(x), Some(y)) = (a.as_f64(), b.as_f64()) {
-        return (x - y).abs() < f64::EPSILON || x == y;
+        return x == y;
     }
     a == b
 }
@@ -216,8 +235,18 @@ pub struct InputSequenceParams {
     /// the inner object is that mock's full params) or a wait (`{"ticks": 60}` — 60 frames ≈
     /// 1 s at 60 Hz). Max 100 steps; total wait budget 3600 ticks.
     pub steps: Vec<serde_json::Value>,
-    /// Milliseconds per tick for `ticks` steps. Default 16.7 (60 Hz).
+    /// Milliseconds per tick for `ticks` steps. Default 16.7 (60 Hz), clamped 1..=1000.
     pub tick_ms: Option<f64>,
+}
+
+/// `input_sequence` limits: steps per call, and the total of all `ticks` waits.
+const MAX_SEQUENCE_STEPS: usize = 100;
+const MAX_SEQUENCE_TICKS: u64 = 3600;
+
+/// One validated `input_sequence` step.
+enum SequenceStep {
+    Wait(u64),
+    Device(String, Value),
 }
 
 /// The `game_assert` tool's parameters.
@@ -246,17 +275,33 @@ fn node_texts(payload: &serde_json::Value) -> impl Iterator<Item = &str> {
 
 /// A loopback HTTP client to the app's BRP surface — the handle handed to every
 /// [`HarnessTool`] callback. Custom tools drive the app the same way the built-in ones do:
-/// JSON-RPC methods over `127.0.0.1:<brp_port>` (built-ins like `bevy/query` work, and so do
+/// JSON-RPC methods over `127.0.0.1:<brp_port>` (built-ins like `world.query` work, and so do
 /// custom methods the host registered — see the crate docs' "Extending" section).
+///
+/// One HTTP client (connection pool) is shared by every clone. Each call times out after
+/// [`BRP_CALL_TIMEOUT`]: BRP requests are answered once per frame, so a stalled app (a
+/// debugger breakpoint, a long blocking load) would otherwise hang every tool call forever.
 #[derive(Clone)]
 pub struct BrpClient {
     url: String,
+    http: reqwest::Client,
 }
+
+/// How long one BRP round-trip may take before [`BrpClient::call`] gives up.
+pub const BRP_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl BrpClient {
     fn new(brp_port: u16) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(BRP_CALL_TIMEOUT)
+            .build()
+            .unwrap_or_else(|err| {
+                error!("brp client: {err}; falling back to a client without a timeout");
+                reqwest::Client::new()
+            });
         Self {
             url: format!("http://127.0.0.1:{brp_port}"),
+            http,
         }
     }
 
@@ -267,12 +312,23 @@ impl BrpClient {
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        let response = reqwest::Client::new()
+        let response = self
+            .http
             .post(&self.url)
             .json(&body)
             .send()
             .await
-            .map_err(|err| format!("brp unreachable: {err}"))?;
+            .map_err(|err| {
+                if err.is_timeout() {
+                    format!(
+                        "the app did not answer {method} within {} s (frozen, paused in a \
+                         debugger, or blocked in a long load?)",
+                        BRP_CALL_TIMEOUT.as_secs()
+                    )
+                } else {
+                    format!("brp unreachable: {err}")
+                }
+            })?;
         let envelope: serde_json::Value = response
             .json()
             .await
@@ -547,6 +603,41 @@ pub struct ScreenshotParams {
     /// `depth_pyramid` — the same views F1 cycles in normal play. All captures show the
     /// same scene state (taken within a few frames of each other).
     pub debug_views: Option<Vec<String>>,
+    /// Always return the image, even when it is identical to the last one served (the default
+    /// answers `unchanged: true` without the image — you already have it).
+    pub refresh: Option<bool>,
+}
+
+/// How many times [`GameTools::capture`] polls, and how long it waits between polls.
+const CAPTURE_POLLS: u32 = 60;
+const CAPTURE_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The content blocks for one finished capture: a text block with everything but the image
+/// (`path`, `state`, `entities`, `alignment`, and `unchanged: true` when the image is omitted
+/// because the agent already holds it), then the image when there is one.
+fn screenshot_blocks(debug_view: Option<&str>, mut result: Value) -> Vec<ContentBlock> {
+    let png = result
+        .as_object_mut()
+        .and_then(|object| object.remove("png_base64"))
+        .and_then(|value| value.as_str().map(str::to_owned));
+    if let Some(object) = result.as_object_mut() {
+        object.remove("ready");
+        if let Some(view) = debug_view {
+            object.insert("debug_view".into(), json!(view));
+        }
+        if object.get("unchanged") == Some(&json!(true)) {
+            object.insert(
+                "note".into(),
+                json!("image omitted: identical to the last image you were served"),
+            );
+        }
+    }
+    let text = serde_json::to_string_pretty(&result).unwrap_or_else(|_| result.to_string());
+    let mut blocks = vec![ContentBlock::text(text)];
+    if let Some(png) = png {
+        blocks.push(ContentBlock::image(png, "image/png"));
+    }
+    blocks
 }
 
 /// The tool definitions live in this block; the handlers proxy to BRP.
@@ -565,27 +656,57 @@ impl GameTools {
             .map_err(|err| rmcp::ErrorData::internal_error(err, None))
     }
 
-    async fn text_result(result: serde_json::Value) -> Result<CallToolResult, ErrorData> {
+    fn text_result(result: serde_json::Value) -> Result<CallToolResult, ErrorData> {
         Ok(CallToolResult::success(vec![ContentBlock::text(
             serde_json::to_string_pretty(&result)
                 .map_err(|err| rmcp::ErrorData::internal_error(format!("{err}"), None))?,
         )]))
     }
 
+    /// Starts one capture and polls `screenshot/get` for exactly that capture (by the `path`
+    /// the start returned — never the previous capture still on disk) until it is ready.
+    /// `unchanged: true` counts as ready. Not ready after [`CAPTURE_POLLS`] polls is an error.
+    async fn capture(&self, params: Value) -> Result<Value, ErrorData> {
+        let start = self.brp(&self.method("screenshot"), params.clone()).await?;
+        let path = start
+            .get("path")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ErrorData::internal_error("screenshot start returned no path", None))?
+            .to_owned();
+        let mut poll = json!({"path": path});
+        if params.get("refresh") == Some(&json!(true)) {
+            poll["refresh"] = json!(true);
+        }
+        for _ in 0..CAPTURE_POLLS {
+            tokio::time::sleep(CAPTURE_POLL_INTERVAL).await;
+            let result = self.brp(&self.method("screenshot/get"), poll.clone()).await?;
+            if result.get("ready").and_then(Value::as_bool) == Some(true) {
+                return Ok(result);
+            }
+        }
+        Err(ErrorData::internal_error(
+            format!(
+                "screenshot {path} not ready after {} ms (is the game rendering?)",
+                CAPTURE_POLLS as u128 * CAPTURE_POLL_INTERVAL.as_millis()
+            ),
+            None,
+        ))
+    }
+
     /// The host's `game/state` snapshot (empty unless the app registered a snapshot hook).
     #[rmcp::tool(description = "Snapshot of the current game state as registered by the host app (app state, player entity/position/health, whatever the game exposes). Empty object if the host registered no snapshot hook. Call this before/after other tools to see what changed.")]
     async fn game_state(&self) -> Result<CallToolResult, ErrorData> {
         let result = self.brp(&self.method("state"), json!({})).await?;
-        Self::text_result(result).await
+        Self::text_result(result)
     }
 
     /// Captures a screenshot of the game (PNG) and returns it as image content PLUS the game's
     /// ground-truth state as JSON. The capture is async (one render frame), so this polls
     /// `game/screenshot/get` briefly. Optional `crop` targets a region of interest.
-    #[rmcp::tool(description = "Capture a screenshot of the game. Returns the PNG as image content PLUS the game's ground-truth state as JSON text (same payload as game_state), so you never need to read numbers off the HUD. Optional `crop` [x,y,w,h] captures just a region (read the rect off game/ui first) — cheaper and sharper than a full frame. Optional `max_dimension` (64..=4096) downscales the encoded PNG to fit that many pixels on the long edge — use ~640 for overview checks (did it render, is the menu up) to cut vision tokens ~4×; omit for full-resolution detail reads. A visible crosshair marks your mocked mouse cursor when running headless (red = idle, yellow = hovering, white = left held). If the response says unchanged:true, the pixels are IDENTICAL to the last image you were served — do not ask for it again; read the included state instead.")]
+    #[rmcp::tool(description = "Capture a screenshot of the game. Returns a JSON text block (path of the full-resolution PNG on disk, the game's ground-truth `state` — same payload as game_state, so you never need to read numbers off the HUD — the on-screen `entities` table, and `alignment`) followed by the PNG as image content. Optional `crop` [x,y,w,h] serves just a region (read the rect off ui_tree first) — cheaper and sharper than a full frame. Optional `max_dimension` (64..=4096) downscales the served PNG to fit that many pixels on the long edge — use ~640 for overview checks (did it render, is the menu up) to cut vision tokens ~4×; omit for full-resolution detail reads. The file on disk is always the full frame. A visible crosshair marks your mocked mouse cursor when running headless (red = idle, yellow = hovering, white = left held). If the text block says unchanged:true, there is no image: the served view is IDENTICAL to the last image you were served — read the included state instead, or pass refresh:true if you really need the image again. `debug_views` (render_debug builds) returns one text+image pair per view.")]
     async fn screenshot(
         &self,
-        Parameters(ScreenshotParams { label, crop, max_dimension, debug_views }): Parameters<ScreenshotParams>,
+        Parameters(ScreenshotParams { label, crop, max_dimension, debug_views, refresh }): Parameters<ScreenshotParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let mut base_params = json!({});
         if let Some(label) = label {
@@ -604,78 +725,59 @@ impl GameTools {
             base_params["max_dimension"] = json!(max_dimension.clamp(64, 4096));
         }
 
-        let views: Vec<String> = debug_views
-            .unwrap_or_default()
-            .into_iter()
-            .map(|s| s.trim().to_owned())
-            .filter(|s| !s.is_empty())
-            .collect();
+        if refresh == Some(true) {
+            base_params["refresh"] = json!(true);
+        }
+
+        let views: Vec<Option<String>> = match debug_views {
+            Some(views) => views
+                .into_iter()
+                .map(|s| s.trim().to_owned())
+                .filter(|s| !s.is_empty())
+                .map(Some)
+                .collect(),
+            None => Vec::new(),
+        };
+        let views = if views.is_empty() { vec![None] } else { views };
 
         let mut blocks: Vec<ContentBlock> = Vec::new();
         for view in &views {
             let mut params = base_params.clone();
-            params["debug_view"] = json!(view);
-            let start = self.brp(&self.method("screenshot"), params).await?;
-            let expected_path = start
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let mut png_base64 = None;
-            for _ in 0..60 {
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                let result = self.brp(&self.method("screenshot/get"), json!({})).await?;
-                if result.get("ready").and_then(serde_json::Value::as_bool) != Some(true) {
-                    continue;
-                }
-                let returned_path = result
-                    .get("path")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or_default();
-                if returned_path != expected_path {
-                    continue;
-                }
-                png_base64 = result
-                    .get("png_base64")
-                    .and_then(serde_json::Value::as_str)
-                    .map(|s| s.to_owned());
-                break;
+            if let Some(view) = view {
+                params["debug_view"] = json!(view);
             }
-            let Some(png) = png_base64 else {
-                return Err(rmcp::ErrorData::internal_error(
-                    format!("screenshot timed out for debug_view {view:?} (is the game rendering?)"),
-                    None,
-                ));
-            };
-            blocks.push(ContentBlock::text(format!("debug_view: {view}")));
-            blocks.push(ContentBlock::image(png, "image/png"));
-        }
-
-        if blocks.is_empty() {
-            self.brp(&self.method("screenshot"), base_params).await?;
-            for _ in 0..60 {
-                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
-                let result = self.brp(&self.method("screenshot/get"), json!({})).await?;
-                if result.get("ready").and_then(serde_json::Value::as_bool) == Some(true) {
-                    let png_base64 = result
-                        .get("png_base64")
-                        .and_then(serde_json::Value::as_str)
-                        .map(|s| s.to_owned());
-                    if let Some(png) = png_base64 {
-                        blocks.push(ContentBlock::image(png, "image/png"));
-                    }
-                    break;
-                }
-            }
+            let result = self.capture(params).await?;
+            blocks.extend(screenshot_blocks(view.as_deref(), result));
         }
         Ok(CallToolResult::success(blocks))
+    }
+
+    /// Lists every camera (`game/cameras`).
+    #[rmcp::tool(description = "List every camera: entity id (pass it as screenshot's camera via BRP, or to entities_on_screen), name, position, forward vector, yaw/pitch (radians), and whether it is active.")]
+    async fn cameras(&self) -> Result<CallToolResult, ErrorData> {
+        let result = self.brp(&self.method("cameras"), json!({})).await?;
+        Self::text_result(result)
+    }
+
+    /// Projects the visible entities through a camera (`game/entities_on_screen`).
+    #[rmcp::tool(description = "Project every visible entity with a bounding box through a camera into screenshot pixel space: entity id, name, center [x,y], bounding_box [x,y,w,h], depth — nearest first. Use it to say which entity is at a pixel without guessing from the image. The current frame; a screenshot's own table (in its text block) is the captured frame.")]
+    async fn entities_on_screen(
+        &self,
+        Parameters(EntitiesOnScreenParams { camera }): Parameters<EntitiesOnScreenParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let params = match camera {
+            Some(camera) => json!({"camera": camera}),
+            None => json!({}),
+        };
+        let result = self.brp(&self.method("entities_on_screen"), params).await?;
+        Self::text_result(result)
     }
 
     /// Reports this harness's launch configuration: mode flags and surface ports.
     #[rmcp::tool(description = "Report this harness's launch configuration: no_render flag, brp_port, mcp_port, screenshots_dir, whether screenshots are available, and the offscreen target size (headless). Call this FIRST on any session — it tells you which tools are meaningful here (e.g. no_render clients have no screenshots and never load world visuals) and which port each surface is on when testing several clients at once.")]
     async fn client_info(&self) -> Result<CallToolResult, ErrorData> {
         let result = self.brp(&self.method("client_info"), json!({})).await?;
-        Self::text_result(result).await
+        Self::text_result(result)
     }
 
     /// Serves the agent guides bundled into the harness binary at compile time: the headless
@@ -703,7 +805,7 @@ impl GameTools {
         let result = self
             .brp(&self.method("plan_check"), json!({ "calls": calls }))
             .await?;
-        Self::text_result(result).await
+        Self::text_result(result)
     }
 
     /// Server-side polling with a timeout: one call instead of a sleep/re-poll loop, so
@@ -723,14 +825,28 @@ impl GameTools {
                 ))
             }
         };
-        let condition = match (path.as_deref().filter(|p| !p.is_empty()), equals.as_ref(), text_contains.as_deref().filter(|t| !t.is_empty())) {
-            (None, None, Some(needle)) if source == "game_ui" => WaitCondition::UiText(needle.to_lowercase()),
-            (path, Some(expected), _) => WaitCondition::PathEquals(path.map(str::to_owned), expected.clone()),
-            _ => {
+        let needle = text_contains.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        let condition = match (needle, equals) {
+            (Some(_), Some(_)) => {
                 return Err(ErrorData::invalid_params(
-                    "provide path+equals, or text_contains (game_ui only)".to_owned(),
+                    "provide either path+equals or text_contains, not both",
                     None,
-                ))
+                ));
+            }
+            (Some(_), None) if source != "game_ui" => {
+                return Err(ErrorData::invalid_params(
+                    "text_contains only applies to source game_ui (use path+equals for game_state)",
+                    None,
+                ));
+            }
+            (Some(needle), None) => WaitCondition::UiText(needle.to_lowercase()),
+            // An omitted/empty path compares the whole payload.
+            (None, Some(expected)) => WaitCondition::PathEquals(path.unwrap_or_default(), expected),
+            (None, None) => {
+                return Err(ErrorData::invalid_params(
+                    "provide path+equals, or text_contains (game_ui only)",
+                    None,
+                ));
             }
         };
         let interval = std::time::Duration::from_millis(interval_ms.unwrap_or(200).clamp(50, 2000));
@@ -754,10 +870,7 @@ impl GameTools {
                     .and_then(serde_json::Value::as_array)
                     .is_some_and(|nodes| !nodes.is_empty()),
                 WaitCondition::PathEquals(path, expected) => {
-                    let empty = serde_json::Value::Null;
-                    json_path(&payload, path.as_deref().unwrap_or(""))
-                        .or(Some(&empty))
-                        .is_some_and(|value| values_equal(value, expected))
+                    values_equal(json_path(&payload, path).unwrap_or(&Value::Null), expected)
                 }
             };
             if met || std::time::Instant::now() >= deadline {
@@ -767,7 +880,7 @@ impl GameTools {
                     "elapsed_ms": started.elapsed().as_millis() as u64,
                     "last": payload,
                 });
-                return Self::text_result(response).await;
+                return Self::text_result(response);
             }
             tokio::time::sleep(interval).await;
         }
@@ -861,6 +974,9 @@ impl GameTools {
             json!({"input": "button", "button": "Left", "pressed": false}),
         )
         .await?;
+        // The release is applied on the next frame and click observers run after it: wait
+        // before reading, or the post-click dump can predate the click's effect.
+        tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(50))).await;
 
         // 4. The post-click UI dump is the effect read — no extra call needed.
         let post = self.brp(&self.method("ui"), json!({"refresh": true})).await?;
@@ -869,7 +985,7 @@ impl GameTools {
             "node": node,
             "post_ui": post,
         });
-        Self::text_result(response).await
+        Self::text_result(response)
     }
 
     /// Scripted device-mock input with internal timing: one call instead of a chain of mock
@@ -879,26 +995,44 @@ impl GameTools {
         &self,
         Parameters(InputSequenceParams { steps, tick_ms }): Parameters<InputSequenceParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        if steps.len() > 100 {
+        if steps.len() > MAX_SEQUENCE_STEPS {
             return Err(ErrorData::invalid_params(
-                format!("too many steps ({}) — max 100", steps.len()),
+                format!("too many steps ({}) — max {MAX_SEQUENCE_STEPS}", steps.len()),
                 None,
             ));
         }
-        let tick = std::time::Duration::from_secs_f64(tick_ms.unwrap_or(16.7) / 1000.0);
-        let mut executed = Vec::new();
-        let started = std::time::Instant::now();
+        let tick_ms = tick_ms.unwrap_or(16.7);
+        if !tick_ms.is_finite() {
+            return Err(ErrorData::invalid_params("tick_ms must be a finite number", None));
+        }
+        let tick = std::time::Duration::from_secs_f64(tick_ms.clamp(1.0, 1000.0) / 1000.0);
+
+        // Validate the whole script before sending anything, so a typo in step 7 can't leave
+        // steps 0..6's presses held.
+        let mut plan = Vec::with_capacity(steps.len());
+        let mut total_ticks = 0u64;
         for (idx, step) in steps.iter().enumerate() {
             let Some(object) = step.as_object() else {
-                return Err(ErrorData::invalid_params(
-                    format!("step {idx} must be an object"),
-                    None,
-                ));
+                return Err(ErrorData::invalid_params(format!("step {idx} must be an object"), None));
             };
-            if let Some(ticks) = object.get("ticks").and_then(serde_json::Value::as_u64) {
-                let ticks = ticks.min(3600);
-                tokio::time::sleep(tick.mul_f64(ticks as f64)).await;
-                executed.push(json!({"step": idx, "waited_ticks": ticks}));
+            if let Some(ticks) = object.get("ticks") {
+                let ticks = ticks.as_u64().ok_or_else(|| {
+                    ErrorData::invalid_params(
+                        format!("step {idx}: ticks must be a non-negative integer"),
+                        None,
+                    )
+                })?;
+                total_ticks += ticks;
+                if total_ticks > MAX_SEQUENCE_TICKS {
+                    return Err(ErrorData::invalid_params(
+                        format!(
+                            "step {idx}: total wait {total_ticks} ticks exceeds the budget of \
+                             {MAX_SEQUENCE_TICKS}"
+                        ),
+                        None,
+                    ));
+                }
+                plan.push(SequenceStep::Wait(ticks));
                 continue;
             }
             let device = object
@@ -920,16 +1054,43 @@ impl GameTools {
                     None,
                 ));
             }
-            let method = self.method(device);
-            self.brp(&method, params).await?;
-            executed.push(json!({"step": idx, "device": device}));
+            plan.push(SequenceStep::Device(device.clone(), params));
+        }
+
+        let mut executed = Vec::new();
+        let started = std::time::Instant::now();
+        for (idx, step) in plan.into_iter().enumerate() {
+            match step {
+                SequenceStep::Wait(ticks) => {
+                    tokio::time::sleep(tick.mul_f64(ticks as f64)).await;
+                    executed.push(json!({"step": idx, "waited_ticks": ticks}));
+                }
+                SequenceStep::Device(device, params) => {
+                    if let Err(err) = self.brp(&self.method(&device), params).await {
+                        // A failed step is a tool error the agent reads, with what already ran —
+                        // presses from earlier steps are still held.
+                        let response = json!({
+                            "failed_step": idx,
+                            "error": err.message,
+                            "steps_executed": executed.len(),
+                            "steps": executed,
+                            "note": "earlier steps were applied; inputs they pressed are still held — reset or release them",
+                        });
+                        return Ok(CallToolResult::error(vec![ContentBlock::text(
+                            serde_json::to_string_pretty(&response)
+                                .unwrap_or_else(|_| response.to_string()),
+                        )]));
+                    }
+                    executed.push(json!({"step": idx, "device": device}));
+                }
+            }
         }
         let response = json!({
             "steps_executed": executed.len(),
             "elapsed_ms": started.elapsed().as_millis() as u64,
             "steps": executed,
         });
-        Self::text_result(response).await
+        Self::text_result(response)
     }
 
     /// Declarative verification: the agent writes compact expectations instead of reading a
@@ -947,11 +1108,26 @@ impl GameTools {
             ));
         }
 
-        // Fetch each referenced source once.
-        let sources: std::collections::HashSet<&str> = expectations
-            .iter()
-            .filter_map(|expectation| expectation.get("source").and_then(Value::as_str))
-            .collect();
+        // Validate every source before fetching anything: the fetch maps a source onto a BRP
+        // method, so an unchecked source would call arbitrary `{prefix}/*` methods (a capture,
+        // an input mock) from what should be a read.
+        let mut sources = std::collections::BTreeSet::new();
+        for (idx, expectation) in expectations.iter().enumerate() {
+            match expectation.get("source").and_then(Value::as_str) {
+                Some(source @ ("game_state" | "game_ui")) => {
+                    sources.insert(source);
+                }
+                other => {
+                    return Err(ErrorData::invalid_params(
+                        format!(
+                            "expectation {idx}: unknown source {} (expected game_state|game_ui)",
+                            other.map_or("(missing)".to_owned(), |source| format!("{source:?}"))
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
         let mut payloads = serde_json::Map::new();
         for source in &sources {
             let fetch_params = if *source == "game_ui" {
@@ -961,7 +1137,7 @@ impl GameTools {
             };
             payloads.insert(
                 (*source).to_owned(),
-                self.brp(&self.method(source.strip_prefix("game_").unwrap_or(source)), fetch_params)
+                self.brp(&self.method(if *source == "game_ui" { "ui" } else { "state" }), fetch_params)
                     .await?,
             );
         }
@@ -1045,7 +1221,7 @@ impl GameTools {
             "failures": failures,
             "payloads": payloads,
         });
-        Self::text_result(response).await
+        Self::text_result(response)
     }
 
     /// Dumps the UI tree: labeled rects + text for every visible UI node, in screenshot pixel
@@ -1067,7 +1243,7 @@ impl GameTools {
             params["refresh"] = json!(true);
         }
         let result = self.brp(&self.method("ui"), params).await?;
-        Self::text_result(result).await
+        Self::text_result(result)
     }
 
     /// Mocks real gamepad button/stick state (not an action-level mock — see the tool
@@ -1102,7 +1278,7 @@ impl GameTools {
             }
         };
         let result = self.brp(&self.method("gamepad"), params).await?;
-        Self::text_result(result).await
+        Self::text_result(result)
     }
 
     /// Mocks real keyboard key state (`ButtonInput<KeyCode>`). Held until explicitly
@@ -1121,7 +1297,7 @@ impl GameTools {
             json!({"key": key, "pressed": pressed.unwrap_or(true)})
         };
         let result = self.brp(&self.method("keyboard"), params).await?;
-        Self::text_result(result).await
+        Self::text_result(result)
     }
 
     /// Mocks real mouse button/motion/wheel state plus cursor position, driving both raw input
@@ -1171,7 +1347,7 @@ impl GameTools {
             }
         };
         let result = self.brp(&self.method("mouse"), params).await?;
-        Self::text_result(result).await
+        Self::text_result(result)
     }
 }
 
@@ -1183,11 +1359,56 @@ impl rmcp::ServerHandler for GameTools {
     fn get_info(&self) -> ServerConfig {
         let mut info = ServerConfig::default();
         info.instructions = Some(
-            "Tool API for a Bevy app (dev/QA only). Inspect with client_info, game_state, \
-             ui_tree, and screenshot; drive it with keyboard_input, gamepad_input, and \
-             mouse_input."
+            "Tool API for a Bevy app (dev/QA only). Start with read_guide (no arguments: the \
+             index; then guide \"playtest\") and client_info. Inspect with game_state, \
+             ui_tree, screenshot, cameras, and entities_on_screen; drive it with \
+             keyboard_input, gamepad_input, mouse_input, click_node, and input_sequence; check \
+             outcomes with wait_until and game_assert; pre-flight a plan with plan_check."
                 .into(),
         );
         info
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_equal_is_lenient_on_number_shape_but_exact_on_integers() {
+        assert!(values_equal(&json!(100), &json!(100.0)));
+        assert!(values_equal(&json!("InGame"), &json!("InGame")));
+        assert!(!values_equal(&json!(1), &json!("1")));
+        // Two distinct entity ids above 2^53 collapse to the same f64.
+        let (a, b) = (json!(9_007_199_254_740_993u64), json!(9_007_199_254_740_992u64));
+        assert!(!values_equal(&a, &b));
+    }
+
+    #[test]
+    fn json_path_walks_objects_and_arrays_and_empty_is_the_root() {
+        let payload = json!({"a": {"b": [10, {"c": true}]}});
+        assert_eq!(json_path(&payload, "a.b.0"), Some(&json!(10)));
+        assert_eq!(json_path(&payload, "a.b.1.c"), Some(&json!(true)));
+        assert_eq!(json_path(&payload, "a.x"), None);
+        assert_eq!(json_path(&payload, ""), Some(&payload));
+    }
+
+    #[test]
+    fn screenshot_blocks_carry_the_metadata_and_flag_unchanged() {
+        let served = json!({"ready": true, "path": "/p.png", "state": {"hp": 3}, "png_base64": "AAAA"});
+        let blocks = screenshot_blocks(None, served);
+        assert_eq!(blocks.len(), 2, "text + image");
+        let text = blocks[0].as_text().expect("text block").text.clone();
+        let meta: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(meta["state"], json!({"hp": 3}));
+        assert!(meta.get("png_base64").is_none() && meta.get("ready").is_none());
+
+        let unchanged = json!({"ready": true, "unchanged": true, "path": "/p.png", "state": {}});
+        let blocks = screenshot_blocks(Some("depth"), unchanged);
+        assert_eq!(blocks.len(), 1, "no image when unchanged — but never an empty result");
+        let meta: Value =
+            serde_json::from_str(&blocks[0].as_text().unwrap().text).unwrap();
+        assert_eq!(meta["unchanged"], json!(true));
+        assert_eq!(meta["debug_view"], json!("depth"));
     }
 }

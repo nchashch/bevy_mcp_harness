@@ -12,7 +12,10 @@ file in the same change; do not append changelog entries. Release-facing changes
 ## Rules
 
 - **This crate is a debug/QA tool surface. Never enable it in player-facing builds** and never
-  relax the localhost-only bind. BRP is unauthenticated by design.
+  relax the localhost-only bind. BRP is unauthenticated by design — and `bevy_remote`'s HTTP
+  server checks no `Content-Type`/`Origin`/`Host`, so a web page in the developer's browser
+  can drive it with a blind `text/plain` POST (or read it via DNS rebinding); the MCP listener
+  rejects foreign hosts (rmcp `allowed_hosts`). The README states this; keep it stated.
 - **`src/*.rs` doc comments are load-bearing**: they record why (e.g. why `init_asset` calls are
   `contains_resource`-guarded, why real `MouseMotion` events are injected instead of resource
   writes). Keep them true when you change behavior; that is where the next agent looks first.
@@ -22,14 +25,17 @@ file in the same change; do not append changelog entries. Release-facing changes
   works. If a feature can't be finished, say so instead of shipping a no-op.
 - **Verify by running.** A compiling change is not a done change: run
   `examples/headless.rs` and exercise the changed surface over BRP/MCP (recipes under
-  "Commands"). The crate has no unit-test suite by design — the example is the fixture.
+  "Commands"). `cargo test` covers the pure functions, `no_render` test scenes (UI dump,
+  input mocks, camera choice — `src/brp_tests.rs`, `src/brp_proptests.rs`) and the MCP
+  helpers; it does not cover the GPU capture pipeline or the HTTP layers — the example is the
+  live fixture for those.
 - **MCP handlers never touch the Bevy `World`.** They run on a separate thread; all `World`
   access lives in BRP handler systems. A new tool that "just reads one component" still goes
   through BRP.
 
 ## What this is
 
-`bevy_mcp_harness` — a reusable Bevy 0.19 (Rust, edition 2024) plugin that exposes a localhost
+`bevy_mcp_harness` — a reusable Bevy 0.20 (Rust, edition 2024) plugin that exposes a localhost
 tool surface so LLM agents can inspect state, capture screenshots, and drive input for automated
 QA playtesting. Ported from PROTOTYPE_19's `dev/tool_api` (ADR 0009) and generalized: the
 prototype-specific gameplay methods (`game/input` action mocks, `game/select`, `game/trigger`,
@@ -43,17 +49,18 @@ Three layers, in one data flow:
    custom methods are `game.*`. `RemoteMethods` is looked up per request, so methods can be
    attached any time.
 2. **Custom BRP methods** (`src/brp.rs`): the game tools — `game/state`, `game/client_info`,
-   `game/cameras`, `game/screenshot` + `game/screenshot/get`, `game/ui`, `game/gamepad`,
-   `game/keyboard`, `game/mouse`, `game/plan_check` (pre-flight for an intended call
-   sequence against declared preconditions). Handlers are plain systems registered into
-   `RemoteMethods` in `BevyMcpHarnessPlugin::build`.
-3. **MCP server** (`src/mcp.rs`): rmcp Streamable HTTP, stateless, on `127.0.0.1:15710/mcp`.
-   Tools (`client_info`, `game_state`, `ui_tree`, `screenshot`, `keyboard_input`,
+   `game/cameras`, `game/entities_on_screen`, `game/screenshot` + `game/screenshot/get`,
+   `game/ui`, `game/gamepad`, `game/keyboard`, `game/mouse`, `game/plan_check` (pre-flight
+   for an intended call sequence against declared preconditions). Handlers are plain systems
+   registered into `RemoteMethods` in `BevyMcpHarnessPlugin::build`.
+3. **MCP server** (`src/mcp.rs`): rmcp Streamable HTTP (session-based: rmcp's default
+   `LocalSessionManager`), on `127.0.0.1:15710/mcp`. Tools (`client_info`, `game_state`,
+   `ui_tree`, `screenshot`, `cameras`, `entities_on_screen`, `keyboard_input`,
    `gamepad_input`, `mouse_input`, `input_sequence`, `click_node`, `wait_until`,
    `game_assert`, `plan_check`, `read_guide`, plus host `extra_tools`) proxy to BRP over
-   loopback HTTP via [`BrpClient`]. `read_guide` serves the agent guides bundled into the
-   binary at compile time (`include_str!` of `docs/agents/skills/playtest.md`,
-   `docs/agents/skills/bugreport.md`,
+   loopback HTTP via [`BrpClient`] (one shared connection pool, 30 s per-call timeout).
+   `read_guide` serves the agent guides bundled into the binary at compile time
+   (`include_str!` of `docs/agents/skills/playtest.md`, `docs/agents/skills/bugreport.md`,
    `AGENTS.md`, `README.md`) — whole document, one `## ` section by number/title prefix, or an
    index. A pure-MCP agent can read the playbook from the server itself, zero setup.
 
@@ -98,8 +105,8 @@ frames, and brings up both surfaces. Drive it from another terminal:
 curl -s http://127.0.0.1:15702 -X POST -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"game/ui","params":{}}'
 
-# MCP (Streamable HTTP; stateless mode still mints a session id per connection —
-# capture it from the initialize response and send it as Mcp-Session-Id afterwards):
+# MCP (Streamable HTTP with sessions — capture the session id from the initialize
+# response and send it as Mcp-Session-Id afterwards):
 SID=$(curl -si http://127.0.0.1:15710/mcp -X POST -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26",
@@ -111,8 +118,9 @@ SID=$(curl -si http://127.0.0.1:15710/mcp -X POST -H 'Content-Type: application/
 Verification checklist when touching a surface: `game/client_info` (mode flags), `game/ui`
 (dump lists the example button), `game/keyboard` (`{"key":"KeyW","pressed":true}` then watch the
 example's own log lines flip `KeyW pressed=true`), `game/screenshot` (clean error in no_render;
-PNG + crop + `unchanged:true` suppression when rendered). MCP: `tools/list` shows 9 tools (8
-built-ins + the example's `demo_button`), `tools/call demo_button` round-trips,
+PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unchanged frame
+still serves an image). MCP: `tools/list` shows 16 tools (15 built-ins + the example's
+`demo_button`), `tools/call demo_button` round-trips,
 `tools/call read_guide {"guide":"playtest","section":"6"}` returns the Screenshots section.
 
 Operational notes for agent-driven sessions: run the example as a supervised background process
@@ -178,9 +186,18 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   The same applies to the `Mesh`/`SkinnedMeshInverseBindposes` inits.
 - **`game/keyboard` needs bevy's `serialize` feature** (this crate enables it): `KeyCode`
   variants deserialize by name through KeyCode's own serde impl.
-- **Gamepad mocking writes the `analog` map** (`gamepad.analog_mut().set(...)`), never
-  `digital` — input crates (bevy_enhanced_input 0.26 confirmed) read `Gamepad::get`, i.e.
-  analog; a `digital_mut().press()` compiles and silently does nothing.
+- **Keys and mouse buttons are injected as `KeyboardInput`/`MouseButtonInput` messages,
+  never written to `ButtonInput` directly.** BRP handlers run in `RemoteLast`; the next
+  frame's `keyboard_input_system`/`mouse_button_input_system` call `clear()` in `PreUpdate`,
+  so a direct `press()` is seen by `pressed()` only and `just_pressed` never fires (review_0001
+  A01, confirmed by probe; covered by `keyboard_mock_produces_press_and_release_edges`).
+- **Gamepad mocking injects `RawGamepadEvent`s** (what `bevy_gilrs` sends), never writes
+  `analog` or `digital` directly. Input crates (bevy_enhanced_input 0.26 confirmed) read
+  `Gamepad::get` = analog (a `digital_mut().press()`-only mock silently did nothing);
+  bevy-idiomatic code reads `pressed`/`just_pressed` = digital (an analog-only mock never
+  fired them). `gamepad_event_processing_system` sets both, with edges and the pad's
+  `GamepadSettings` dead zones. The virtual pad is a `Gamepad` (which requires
+  `GamepadSettings`) plus `AgentVirtualGamepad`.
 - **Mouse motion/scroll must be injected as real `MouseMotion`/`MouseWheel` events.** Bevy's
   `accumulate_mouse_motion_system` overwrites the `Accumulated*` resources every frame; a
   direct `insert_resource` is wiped before any reader sees it (confirmed live: `dx: 200`
@@ -193,12 +210,28 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - **Mouse pointer target** = offscreen image if present, else the primary window
   (`WindowRef::Primary.normalize(Some(entity))` — `NormalizedWindowRef` is a private-field
   newtype over `Entity`, not an enum). `move_to` errors when neither exists.
-- **`game/screenshot/get` unchanged-suppression** hashes PNG bytes (`DefaultHasher`): identical
-  pixels → identical bytes, so a byte hash is a frame hash. `unchanged: true` omits
-  `png_base64` on purpose; the agent already holds that image.
-- **Camera-targeted captures** (`{"camera": id}`) raise `Camera.order` to 900_000 and restore
-  via `CameraCaptureRestore` on `ScreenshotCaptured`; the capture reuses the shared offscreen
-  texture — a brand-new image is unknown to the render app and `Screenshot` warns forever.
+- **`game/screenshot/get` unchanged-suppression** hashes the *served view's* PNG bytes
+  (`DefaultHasher`) — after crop/downscale, not the file: a crop of an unchanged frame is an
+  image the agent hasn't seen (review_0001 A02). Identical pixels → identical bytes, so a byte
+  hash is an image hash. `unchanged: true` omits `png_base64` on purpose; `refresh: true`
+  forces it. Polls name their capture by `path` (the MCP tool always does), so a poll can't be
+  answered with the previous capture while the new one encodes.
+- **Captures are encoded off the main thread** (`AsyncComputeTaskPool`) to `<path>.tmp`, then
+  renamed: a poll sees no file or the whole file, never half of one.
+- **Camera-targeted captures** (`{"camera": id}`) raise `Camera.order` to 900_000, deactivate
+  the other content cameras on the same target, raise the `IsDefaultUiCamera` holder to
+  900_001 (UI and cursor stay in this frame's capture), and restore all of it via
+  `CameraCaptureRestore` on `ScreenshotCaptured` — raising the order alone composited the view
+  over the other cameras' frame (review_0001 A08). `keep_ui_camera_drawn_last` considers only
+  *active* cameras, or it would hand the clear to a deactivated one. The capture reuses the
+  shared offscreen texture — a brand-new image is unknown to the render app and `Screenshot`
+  warns forever.
+- **One default-camera rule** (`brp::default_scene_camera`): active, on the capture surface,
+  never `HeadlessUiCameraBootstrap`, `Camera3d` first, then highest order. The
+  `entities_on_screen` default, the screenshot `entities` table and `debug_view` all use it —
+  the UI camera is drawn last, so "highest order" alone projected the scene through it
+  (review_0001 A04). Entity projections are scaled to physical pixels
+  (`world_to_viewport` is logical) to share the screenshot's space.
 - **rmcp 3.5 API notes**: `ServerInfo` is a deprecated alias — use `ServerConfig`;
   `#[tool_handler(router = self.router)]` takes an arbitrary expr (that is how `extra_tools`
   join the router); dynamic routes are `ToolRoute::new_dyn` over `ToolCallContext` (public
@@ -232,6 +265,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   here.
 - Screenshots are verified on one real GPU (NVIDIA, Vulkan) and the render-less path; no
   lavapipe/software-Vulkan run has been done in this repo.
+- The unchanged suppression (`game/ui`, `game/screenshot/get`) is one state per process: it
+  assumes one agent per harness instance. A second client's first read can come back
+  `unchanged` for a view only the other client saw; `refresh: true` forces it.
+- `game/keyboard`'s logical key and text follow a US layout with no modifiers applied
+  (`ShiftLeft` + `KeyA` types `"a"`).
 
 ## Dependency notes
 
@@ -240,7 +278,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `mcp-server` thread — spawned in `start_mcp_server`, two worker threads, never `async` into
   Bevy.
 - `reqwest` (rustls, no default features) is the loopback HTTP client for MCP→BRP; keep it
-  dependency-light.
+  dependency-light. One `reqwest::Client` per `BrpClient` (clones share its pool), with a
+  `BRP_CALL_TIMEOUT` (30 s) so a frozen app surfaces as an error instead of a hung tool call.
 - `image` 0.25 (`png` only) is the same line bevy_render pulls for screenshots — capture crops
   (`imageops::crop_imm`) and PNG encoding happen on the host side of the `ScreenshotCaptured`
   observer.

@@ -213,8 +213,13 @@ pub fn keep_ui_camera_drawn_last(
     let Some(offscreen) = offscreen else {
         return;
     };
-    let on_our_target = |target: &RenderTarget| {
-        matches!(target, RenderTarget::Image(image) if image.handle == offscreen.0)
+    // Only *active* cameras on the shared target count: an inactive camera renders nothing,
+    // so letting it be "lowest" would leave the target with no clearer at all (and a
+    // camera-targeted capture, which deactivates the other content cameras, would have its
+    // clear taken away — review_0001 A08).
+    let on_our_target = |target: &RenderTarget, camera: &Camera| {
+        camera.is_active
+            && matches!(target, RenderTarget::Image(image) if image.handle == offscreen.0)
     };
 
     // Phase 1: bump the UI camera above whatever else currently exists, if anything does.
@@ -224,13 +229,13 @@ pub fn keep_ui_camera_drawn_last(
     // yet — nothing to bump above, so the UI camera keeps its initial claim order.
     let highest_non_ui_order = cameras
         .iter()
-        .filter(|(_, target, _, is_ui_camera)| on_our_target(target) && !is_ui_camera)
+        .filter(|(_, target, camera, is_ui_camera)| on_our_target(target, camera) && !is_ui_camera)
         .map(|(_, _, camera, _)| camera.order)
         .max();
     if let Some(highest_non_ui_order) = highest_non_ui_order {
         let wanted = highest_non_ui_order + 1;
         for (_, target, mut camera, is_ui_camera) in &mut cameras {
-            if is_ui_camera && on_our_target(target) && camera.order != wanted {
+            if is_ui_camera && on_our_target(target, &camera) && camera.order != wanted {
                 camera.order = wanted;
             }
         }
@@ -242,7 +247,7 @@ pub fn keep_ui_camera_drawn_last(
     // unrendered-to (not cleared) for that one tick.
     let Some(lowest_order) = cameras
         .iter()
-        .filter(|(_, target, ..)| on_our_target(target))
+        .filter(|(_, target, camera, _)| on_our_target(target, camera))
         .map(|(_, _, camera, _)| camera.order)
         .min()
     else {
@@ -255,7 +260,7 @@ pub fn keep_ui_camera_drawn_last(
     // bootstrap-alone case). Once a non-UI camera also exists and Phase 1 has bumped the UI
     // camera above it, the UI camera naturally stops being lowest on its own.
     for (entity, target, mut camera, _) in &mut cameras {
-        if !on_our_target(target) {
+        if !on_our_target(target, &camera) {
             continue;
         }
         let wants_default = camera.order == lowest_order;
