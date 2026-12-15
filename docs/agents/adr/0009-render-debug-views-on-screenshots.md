@@ -66,6 +66,15 @@ The `physics` mode is persistent — the gizmos stay on for subsequent captures 
 view, not a one-shot visual overlay). The agent captures as many frames as needed with the
 colliders visible.
 
+> **Superseded for `physics` (0.4 line, avian3d 0.8).** `physics` is now one-shot like
+> `wireframe`: on for one capture, the host's settings restored after it. The harness no
+> longer adds `PhysicsDebugPlugin`: the host does. Added by the harness, the plugin started
+> enabled, so players saw the wireframes. Its `change_mesh_visibility` also ran on the first
+> frame and wrote `Visibility::Inherited` on every rigid body. The toggle writes the gizmo
+> store with `bypass_change_detection`, because avian rewrites every rigid body's visibility
+> whenever the store changes, and bevy's gizmo renderer reads the store every frame either
+> way. See `src/brp/physics_debug.rs`.
+
 **Feature gating**: two cargo features control which debug views are available:
 
 - `render_debug` = `bevy_dev_tools` + `bevy_core_pipeline` + `bevy_pbr` (for the F1 overlay

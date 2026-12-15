@@ -31,7 +31,8 @@ pub(super) const SCREENSHOT: &str = "\
     text, center) — act on a mark's center instead of estimating pixels. Headless, a crosshair \
     shows your cursor (red idle, yellow hovering, white pressed). `unchanged: true` = no image: \
     identical to the last one you were served (refresh:true forces it). `debug_views` \
-    (render_debug builds): depth, normals, wireframe, … one image each.";
+    (render_debug builds): depth, normals, wireframe, …; physics (physics_debug builds): \
+    Avian3D collider wireframes over the scene. One image each.";
 
 /// `cameras`.
 pub(super) const CAMERAS: &str = "\

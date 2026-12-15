@@ -595,6 +595,11 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
         app.add_systems(Update, brp::render_debug::wireframe_runner);
     }
 
+    // The `physics` debug view (`physics_debug` feature) drives the host's own
+    // `PhysicsDebugPlugin` — never added here: see `brp::physics_debug` for why.
+    #[cfg(feature = "physics_debug")]
+    app.add_systems(Update, brp::physics_debug::runner);
+
     // A plain screenshot requested while render pipelines compile waits for them.
     app.add_systems(Update, brp::plain_capture_runner);
 

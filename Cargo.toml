@@ -46,10 +46,10 @@ render_debug = [
 # BRP harness, fuzz entry points and wrappers over the internal parsers, for `testing/fuzz/`
 # and the robustness tests under `tests/`.
 fuzzing = ["dep:arbitrary"]
-# Physics debug views (`physics_debug`): NOT on this line. avian3d 0.7 — the newest release —
-# requires bevy ^0.19, so no avian3d release can compile against bevy 0.20 and the feature is
-# removed until avian3d updates (the `physics` debug_view then errors cleanly instead of
-# pulling an incompatible dependency graph).
+# The `physics` screenshot `debug_view`: Avian3D's collider gizmos, drawn by the host's own
+# `PhysicsDebugPlugin` (see `src/brp/physics_debug.rs`). The host's avian3d must be the same
+# minor as this crate's (0.8), so the plugin is one type.
+physics_debug = ["dep:avian3d", "bevy/bevy_gizmos"]
 
 [dependencies]
 # `bevy_remote` is the BRP data layer; `serialize` lets `game/keyboard` deserialize `KeyCode`
@@ -96,10 +96,19 @@ schemars = "1.0"
 # Render-debug views (`render_debug` feature): `bevy_dev_tools`' overlay reads prepass/gbuffer
 # textures, so it needs the render-pipeline crates — none of which pull winit/wayland.
 bevy_dev_tools = { version = "0.20", optional = true }
+# `physics_debug`: the debug plugin's API. avian3d 0.8's debug renderer doesn't compile
+# without a collider backend, so this takes `parry-f32` (avian's default); an `f64` host can't
+# enable the feature.
+avian3d = { version = "0.8", optional = true, default-features = false, features = ["3d", "parry-f32", "debug-plugin"] }
 arbitrary = { version = "1.4", optional = true }
 
 # Examples build against the full bevy feature set (the `--render` branch uses `DefaultPlugins`)
 # — dev-dependency features only affect examples/tests, never host builds of the lib.
+# The physics demo needs avian3d, which only the `physics_debug` feature brings.
+[[example]]
+name = "physics_3d"
+required-features = ["physics_debug"]
+
 [dev-dependencies]
 bevy = { version = "0.20" }
 proptest = "1"

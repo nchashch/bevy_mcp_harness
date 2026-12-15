@@ -216,6 +216,14 @@ click the chest. In `fps_3d`, click into the window to capture the mouse, look w
 walk with WASD, shoot with the left button, open the door with E, and release the mouse with
 Esc.
 
+A fifth example, `physics_3d`, needs the `physics_debug` feature: crates and a barrel slide
+down a ramp, and the physics debug view shows the colliders. The barrel's collider is a box,
+a bug you can only see that way. Space drops a crate, R resets, C shows the colliders.
+
+```sh
+cargo run --example physics_3d --release --features physics_debug
+```
+
 ## Running without a window (headless)
 
 For automated runs you usually don't want a window. The harness supports two headless setups:
@@ -364,6 +372,7 @@ All features are off by default.
 | Feature | What it enables |
 |---|---|
 | `render_debug` | Debug views in screenshots: depth, normals, motion vectors, wireframe, and the deferred buffers (`debug_view` / `debug_views`). Pulls in `bevy_dev_tools` and `bevy_pbr`. |
+| `physics_debug` | The `physics` debug view: a screenshot with Avian3D's collider wireframes drawn over the scene. Your game needs avian3d 0.8 (f32, the default) and adds avian's `PhysicsDebugPlugin` itself; the harness turns its wireframes on for the one capture and back off. Without the plugin the view says what to add. |
 | `fuzzing` | The crate's own test and fuzzing helpers. Games don't need this. |
 
 The crate depends on Bevy with `default-features = false` and only the features it uses, so
@@ -373,9 +382,6 @@ features itself.
 On Linux, every Bevy 0.20 app that uses `bevy_remote` needs the ALSA headers
 (`libasound2-dev` on Debian/Ubuntu) to compile, this crate included. That comes from inside
 Bevy; no audio is ever started.
-
-The `physics` debug view (Avian3D collider gizmos) isn't available on Bevy 0.20 yet. No
-Avian3D release supports 0.20, so `debug_view: "physics"` returns an error saying so.
 
 ### Bevy compatibility
 

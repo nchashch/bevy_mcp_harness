@@ -116,7 +116,9 @@ and are played over MCP by `tests/demos.rs`: `menu_ui` (menus, widgets, a scroll
 typing), `arena_2d` (real-time 2D, no state hook — pause, step, inspect), `fps_3d`
 (first-person 3D — camera, aiming, mesh picking), `quest_3d` (third-person 3D, no state hook —
 set_value set-ups, the log as a run's record; the README's annotated screenshot). They share `examples/shared/host.rs`; each
-file's doc comment lists the agent walkthrough the test runs.
+file's doc comment lists the agent walkthrough the test runs. A fifth, `physics_3d`
+(`required-features = ["physics_debug"]`, not in `tests/demos.rs`), is the live fixture for
+the `physics` debug view: Avian3D bodies on a ramp, the barrel's collider a box.
 
 ## Extension points (host apps)
 
@@ -147,6 +149,7 @@ cargo run -q --example headless        # render-less host: no wgpu, no window
 cargo run -q --example headless -- --render   # + render plugins (real Vulkan, offscreen)
 cargo run -q --example menu_ui                # also arena_2d, fps_3d, quest_3d: a window, human-playable
 cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); --no-render: no GPU
+cargo run -q --example physics_3d --features physics_debug -- --offscreen   # the physics view's fixture
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 scripts/fuzz.sh <brp|pure> [seconds]   # cargo-fuzz (nightly + cargo-fuzz installed)
 scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
@@ -347,6 +350,20 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   added row carries `after` (the previous row's id in the new list) so the full list is
   reconstructible (`fuzz::apply_ui_diff` is the property's oracle). A diff is sent only
   when its JSON is smaller than the node list.
+- **The `physics` debug view drives the host's `PhysicsDebugPlugin` and never adds it**
+  (`brp/physics_debug.rs`, feature `physics_debug`, avian3d 0.8 with `parry-f32` — its debug
+  renderer doesn't compile without a collider backend). Added by the harness, the plugin
+  starts enabled, so players see wireframes. Its `change_mesh_visibility` also runs on the
+  first frame and writes `Visibility::Inherited` on every rigid body. The capture writes
+  `GizmoConfigStore` through `bypass_change_detection`: avian rewrites rigid-body visibility
+  whenever the store changes, and `extract_gizmo_data` reads it every frame either way. It is
+  one capture: the host's `enabled` and `collider_color` are restored on `ScreenshotCaptured`
+  (a second request while one is pending keeps the first's saved settings). Before turning
+  anything on it checks that `PhysicsPlugins` resources exist (`PhysicsLengthUnit`,
+  `ColliderTrees`, `SolverBodies`, `Time<Substeps>`): avian's enabled draw systems read them,
+  and a missing one would fail validation, which panics the game. Verified live on
+  `physics_3d --offscreen`: physics captures carry the wireframes (1117 orange px), and the
+  plain capture after them has none.
 - **Set-of-marks** (`brp/marks.rs`): marks are collected when the capture is *requested*
   (the frame being captured), stored in `LastCaptureParams`, and drawn on the served view
   after crop/downscale (scaled by the view's `coordinate_scale`, offset by the crop) —

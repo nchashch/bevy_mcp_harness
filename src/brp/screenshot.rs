@@ -9,6 +9,32 @@ use super::*;
 /// with a warning.
 pub(crate) const MAX_WARMUP_FRAMES: u32 = 300;
 
+/// Frames between applying a debug view (overlay, wireframe, physics gizmos) and spawning
+/// the capture — enough for its pipelines to compile and produce their first pass.
+#[cfg(any(feature = "render_debug", feature = "physics_debug"))]
+pub(crate) const WARMUP_FRAMES: u32 = 5;
+
+/// Whether a deferred capture `frames` frames into its warm-up should wait longer: always
+/// before [`WARMUP_FRAMES`] (the render app must extract the view and queue its pipelines
+/// first), then while pipelines are still compiling, up to [`MAX_WARMUP_FRAMES`].
+#[cfg(any(feature = "render_debug", feature = "physics_debug"))]
+pub(crate) fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
+    if frames < WARMUP_FRAMES {
+        return true;
+    }
+    let compiling = pipelines_compiling(world);
+    if compiling == 0 {
+        return false;
+    }
+    if frames < MAX_WARMUP_FRAMES {
+        return true;
+    }
+    warn!(
+        "{what} capture: {compiling} pipelines still compiling after {frames} frames; capturing anyway"
+    );
+    false
+}
+
 /// Render-world pipelines still compiling (`PipelineCache::waiting_pipelines`), mirrored into
 /// the main world every frame by [`mirror_pending_pipelines`]. Captures wait on it: the first
 /// plain capture of a 3D scene taken while its material pipelines compiled showed the UI over
@@ -271,6 +297,17 @@ pub(crate) fn screenshot_start_method(
                  ready:false for a few hundred ms while the wireframe pipeline compiles",
             ))
         }
+        #[cfg(feature = "physics_debug")]
+        DebugView::Physics => {
+            physics_debug::begin_capture(world, path)?;
+            Some((
+                "physics".to_owned(),
+                "collider wireframes from the game's avian3d debug renderer, in its colours \
+                 (green when it sets none), for this capture only — the first \
+                 game/screenshot/get poll may return ready:false while the gizmo pipeline \
+                 compiles",
+            ))
+        }
         #[cfg(feature = "render_debug")]
         DebugView::Overlay { name, mode } => {
             render_debug::begin_overlay_capture(world, mode, capture_camera, path)?;
@@ -332,6 +369,9 @@ enum DebugView {
     /// bevy_pbr's global `WireframeConfig` toggle (not a bevy_dev_tools overlay mode).
     #[cfg(feature = "render_debug")]
     Wireframe,
+    /// Avian3D's collider gizmos, drawn by the host's `PhysicsDebugPlugin`.
+    #[cfg(feature = "physics_debug")]
+    Physics,
     /// A bevy_dev_tools F1 overlay (depth / normals / motion vectors / deferred buffers).
     #[cfg(feature = "render_debug")]
     Overlay {
@@ -344,13 +384,14 @@ impl DebugView {
     fn parse(name: Option<&str>) -> Result<Self, BrpError> {
         match name {
             None => Ok(Self::Plain),
-            // `debug_view: "physics"` (Avian3D collider gizmos) needs the `physics_debug` cargo
-            // feature, which this line does not ship: the newest avian3d release requires bevy
-            // 0.19, so no avian3d version can compile against bevy 0.20 — the feature returns
-            // when avian3d updates. A plain capture would be a silent lie; error instead.
+            #[cfg(feature = "physics_debug")]
+            Some("physics") => Ok(Self::Physics),
+            // Without the feature a plain capture would be a silent lie: error instead.
+            #[cfg(not(feature = "physics_debug"))]
             Some("physics") => Err(invalid_params(
-                "debug_view \"physics\" requires the physics_debug cargo feature, which is \
-                 unavailable on this bevy line (avian3d has no bevy-0.20-compatible release yet)",
+                "debug_view \"physics\" requires bevy_mcp_harness's physics_debug cargo \
+                 feature (Avian3D collider wireframes; the game needs avian3d 0.8 and its \
+                 PhysicsDebugPlugin)",
             )),
             Some(name) => Self::parse_render_debug(name),
         }

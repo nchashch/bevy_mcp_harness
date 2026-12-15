@@ -25,6 +25,14 @@ with the bugs it found.
 
 ### Added
 
+- **The `physics` debug view is back** (`physics_debug` feature, avian3d 0.8 on Bevy 0.20).
+  `debug_view: "physics"` captures the frame with Avian3D's collider wireframes drawn over
+  it, for that capture only. The game adds avian's `PhysicsDebugPlugin` itself. The harness
+  doesn't, because adding it would show the wireframes to players and un-hide hidden rigid
+  bodies. Without the plugin, or without physics running, the view answers with what to add.
+  The toggle never marks the gizmo store changed, so the game's mesh visibility is left
+  alone. The new `physics_3d` example shows it: the barrel's box collider is visible only in
+  that view.
 - `examples/quest_3d.rs`, a fourth demo game: a third-person castle courtyard (goblins, a ring,
   a gate, a chest) played over MCP by `tests/demos.rs`. The README opens with a frame of it
   annotated by an agent, and the game's log of that run.

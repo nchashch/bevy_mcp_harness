@@ -57,6 +57,7 @@ jobs:
         run: |
           cargo clippy --lib -- -D warnings
           cargo clippy --lib --features fuzzing -- -D warnings
+          cargo clippy --lib --features physics_debug -- -D warnings
 
       - name: Doc (no warnings)
         run: cargo doc --no-deps
@@ -97,6 +98,11 @@ jobs:
 
       - name: Clippy (all targets)
         run: cargo clippy --all-targets --features fuzzing -- -D warnings
+
+      - name: Physics debug (avian3d; the physics_3d example and the module's tests)
+        run: |
+          cargo clippy --all-targets --features fuzzing,physics_debug -- -D warnings
+          cargo test --lib --features physics_debug physics_debug
 
       - name: Publish dry-run (standalone compile, package contents)
         run: cargo publish --dry-run

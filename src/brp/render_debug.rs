@@ -14,30 +14,6 @@
 use super::*;
 use bevy_dev_tools::render_debug::{RenderDebugMode, RenderDebugOverlay};
 
-/// Frames between applying the overlay and spawning the capture — enough for the overlay
-/// and prepass pipelines to compile and produce their first pass.
-pub(crate) const WARMUP_FRAMES: u32 = 5;
-
-/// Whether a deferred capture `frames` frames into its warm-up should wait longer: always
-/// before [`WARMUP_FRAMES`] (the render app must extract the view and queue its pipelines
-/// first), then while pipelines are still compiling, up to [`MAX_WARMUP_FRAMES`].
-fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
-    if frames < WARMUP_FRAMES {
-        return true;
-    }
-    let compiling = pipelines_compiling(world);
-    if compiling == 0 {
-        return false;
-    }
-    if frames < MAX_WARMUP_FRAMES {
-        return true;
-    }
-    warn!(
-        "{what} capture: {compiling} pipelines still compiling after {frames} frames; capturing anyway"
-    );
-    false
-}
-
 /// Valid `debug_view` names → modes. `depth_pyramid` additionally needs
 /// `OcclusionCulling` on the camera to produce meaningful data.
 pub(crate) fn parse_mode(name: &str) -> Result<RenderDebugMode, BrpError> {
