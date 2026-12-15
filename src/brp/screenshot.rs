@@ -102,7 +102,7 @@ pub(crate) fn screenshot_precondition(
 }
 
 /// This session's capture directory: the configured [`McpHarnessConfig::screenshots_dir`].
-fn screenshots_dir(world: &World) -> Option<PathBuf> {
+pub(crate) fn screenshots_dir(world: &World) -> Option<PathBuf> {
     world
         .get_resource::<McpHarnessConfig>()
         .map(|config| config.screenshots_dir.clone())
@@ -144,7 +144,7 @@ pub(crate) fn sanitize_label(label: &str) -> String {
 
 /// The newest capture currently on disk (what `game/screenshot/get` reports). The filenames are
 /// millisecond timestamps, so lexicographic max = chronological max.
-fn newest_screenshot(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn newest_screenshot(dir: &Path) -> Option<PathBuf> {
     let mut newest: Option<(std::ffi::OsString, PathBuf)> = None;
     for entry in std::fs::read_dir(dir).ok()?.flatten() {
         let path = entry.path();
@@ -285,7 +285,7 @@ impl ScreenshotParams {
 }
 
 /// `crop` through [`parse_crop`] (an explicit `null` is an error, as any other non-rect).
-fn deserialize_crop<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn deserialize_crop<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<[u32; 4]>, D::Error> {
     let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
@@ -758,7 +758,10 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
     // cropped/downscaled rendering of it. Without this block a post-hoc annotator silently
     // draws at the wrong scale.
     let alignment = screenshot_get_alignment(world, &bytes, view_size, crop, max_dimension);
-    write_sidecar(&path, &state, &entities, &alignment);
+    if !path.with_extension("json").exists() {
+        let ui = sidecar_ui_table(world);
+        write_sidecar(&path, &state, &entities, &alignment, &ui, marks_table.as_ref());
+    }
 
     // Unchanged-view suppression: hash the bytes actually *served* (the view), not the file —
     // a crop or downscale of an unchanged frame is a different image the agent has not seen
@@ -841,27 +844,57 @@ fn served_view(
         .unwrap_or_else(|| (bytes.to_vec(), None))
 }
 
+/// The sidecar's `ui` table: every visible UI row with a rect, compacted to what an anchor
+/// needs (`game/annotate`'s `ui:` anchors resolve against it) — `{entity, rect, name?, text?,
+/// role?}`. Read with the same snapshot `game/ui` uses, without its suppression bookkeeping.
+fn sidecar_ui_table(world: &mut World) -> serde_json::Value {
+    let dump = ui_dump_snapshot(world, &UiFilter::default());
+    let rows: Vec<serde_json::Value> = dump["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["rect"].is_array())
+        .map(|row| {
+            let mut compact = json!({"entity": row["entity"], "rect": row["rect"]});
+            for key in ["name", "text", "role"] {
+                if !row[key].is_null() {
+                    compact[key] = row[key].clone();
+                }
+            }
+            compact
+        })
+        .collect();
+    json!(rows)
+}
+
 /// Writes `<capture>.json` on the first poll that finds the capture, whether or not the view is
-/// suppressed: `entities` and `alignment` are included so it is a self-contained annotation
-/// source — the per-frame entity table and the encode geometry live only in the poll response
-/// otherwise, and a post-hoc annotator (a later session, a human, the report flow) can't
-/// re-derive either: `entities_on_screen` projects the *current* frame, not the captured one.
+/// suppressed: `entities`, `ui`, `marks` and `alignment` are included so it is a self-contained
+/// annotation source — the per-frame tables and the encode geometry live only in the poll
+/// response otherwise, and a post-hoc annotator (`game/annotate`'s anchors, a later session, a
+/// human) can't re-derive them: `entities_on_screen` projects the *current* frame, not the
+/// captured one.
 fn write_sidecar(
     path: &Path,
     state: &serde_json::Value,
     entities: &serde_json::Value,
     alignment: &serde_json::Value,
+    ui: &serde_json::Value,
+    marks: Option<&serde_json::Value>,
 ) {
     let sidecar = path.with_extension("json");
     if sidecar.exists() {
         return;
     }
-    let record = json!({
+    let mut record = json!({
         "screenshot": path.display().to_string(),
         "state": state,
         "entities": entities,
+        "ui": ui,
         "alignment": alignment,
     });
+    if let Some(marks) = marks {
+        record["marks"] = marks.clone();
+    }
     if let Ok(text) = serde_json::to_string_pretty(&record) {
         let _ = std::fs::write(&sidecar, text);
     }

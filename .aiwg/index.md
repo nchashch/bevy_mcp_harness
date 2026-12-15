@@ -21,4 +21,4 @@ Derived pages cite their sources with `@path` mentions; provenance records are i
 - [Defect register](testing/defect-register.md) — bug_0001 open (S2)
 
 ## Architecture (1)
-- [Architecture](architecture/README.md) — pointer to `AGENTS.md` and ADRs 0001–0014
+- [Architecture](architecture/README.md) — pointer to `AGENTS.md` and ADRs 0001–0015

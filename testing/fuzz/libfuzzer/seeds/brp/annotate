@@ -1,0 +1,1 @@
+{"svg": "<rect x='{{image.cx-5}}' y='2' width='10' height='{{image.h-4}}' fill='red' stroke='#00f' stroke-dasharray='3 2'/><line x1='0' y1='0' x2='{{image.right}}' y2='9' stroke='white' marker-end='url(#arrow)'/><text x='3' y='12' paint-order='stroke' stroke='black'>hi \u2192</text>", "label": "seed"}

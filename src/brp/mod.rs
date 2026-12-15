@@ -34,6 +34,7 @@ use serde_json::json;
 use crate::headless::CaptureTarget;
 use crate::{McpHarnessConfig, NoRenderMode, PreconditionFn};
 
+mod annotate;
 mod cursor;
 mod info;
 mod input;
@@ -46,6 +47,8 @@ mod time;
 mod ui;
 mod world;
 
+pub use annotate::Annotations;
+pub(crate) use annotate::*;
 pub(crate) use cursor::*;
 pub(crate) use info::*;
 pub(crate) use input::*;

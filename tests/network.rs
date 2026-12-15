@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 /// Built-in tools a session lists at first (`ToolProfile::Core`), and in all.
 const CORE_TOOLS: usize = 12;
-const BUILTIN_TOOLS: usize = 25;
+const BUILTIN_TOOLS: usize = 26;
 
 struct Server {
     brp: String,
@@ -497,6 +497,32 @@ fn mcp_tools_do_what_they_say() {
 
         let info = tool(&mut mcp, "client_info", json!({})).await;
         assert_eq!(info["no_render"], json!(true), "{info}");
+
+        // annotate (render-less is fine: it draws on a file): a capture and its sidecar in the
+        // screenshots dir, an anchored box, the drawn file and the image shown back.
+        let dir = std::path::PathBuf::from(info["screenshots_dir"].as_str().unwrap());
+        std::fs::create_dir_all(&dir).unwrap();
+        let capture = dir.join("5-annotate.png");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::new(40, 30).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        std::fs::write(&capture, png.into_inner()).unwrap();
+        let sidecar = json!({"entities": [{"entity": 3, "name": "crate", "bounding_box": [4, 5, 6, 7]}]});
+        std::fs::write(capture.with_extension("json"), sidecar.to_string()).unwrap();
+        let svg = "<rect x='{{e:crate.x}}' y='{{e:crate.y}}' width='{{e:crate.w}}' height='{{e:crate.h}}' fill='white'/>";
+        let annotated = mcp
+            .request("tools/call", json!({"name": "annotate", "arguments": {"svg": svg, "path": capture}}))
+            .await;
+        let content = &annotated["result"]["content"];
+        assert_eq!(content[1]["type"], json!("image"), "{annotated}");
+        let meta: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!((meta["anchors"].clone(), meta["size"].clone()), (json!(4), json!([40, 30])), "{meta}");
+        let drawn = image::open(dir.join("5-annotate-annotated.png")).unwrap().to_rgb8();
+        assert_eq!((drawn.get_pixel(4, 5).0, drawn.get_pixel(9, 11).0), ([255; 3], [255; 3]));
+        assert_eq!((drawn.get_pixel(3, 5).0, drawn.get_pixel(10, 12).0), ([0; 3], [0; 3]));
+        let refused = mcp
+            .request("tools/call", json!({"name": "annotate", "arguments": {"svg": "<use href='#a'/>", "path": capture}}))
+            .await;
+        assert_eq!(refused["result"]["isError"], json!(true), "{refused}");
         assert_eq!(server.mcp, format!("http://127.0.0.1:{}/mcp", info["mcp_port"]));
         assert_eq!(
             tool(&mut mcp, "game_state", json!({})).await,

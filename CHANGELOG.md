@@ -25,6 +25,16 @@ with the bugs it found.
 
 ### Added
 
+- **Annotated screenshots** — `game/annotate` + `game/annotate/get` (MCP `annotate`, group
+  `report`): the agent writes SVG in the capture's pixels, with anchors
+  (`{{e:enemy_0.cx}}`, `{{ui:Play.bottom+8}}`, `{{m:3.x}}`, `{{image.w-200}}`) resolved from
+  the capture's sidecar, and the harness draws it onto a copy of the capture
+  (`<capture>-<label>.png`, plus the drawn `.svg`) and shows the result. Only a checked SVG
+  subset is accepted (no references, files, filters or scale transforms; bounded size, depth
+  and dash cost), because the overlay is rendered in the game process. Text that runs past an
+  edge is reported. Text renders in the bundled DejaVu Sans (regular and bold), falling back
+  to system fonts. New dependency: `resvg` 0.50.
+- The screenshot sidecar (`<capture>.json`) also records the frame's `ui` rows and `marks`.
 - **Fewer tools listed, more available**: an MCP session lists 12 core tools plus the host's
   own; `enable_tools` adds groups (`scene`, `world`, `time`, `input`, `checks`, `all`) and
   notifies the client (`tools.listChanged`). Unlisted tools stay callable.

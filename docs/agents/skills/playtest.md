@@ -129,7 +129,7 @@ Hard rules learned the hard way:
 tool list changed) — `scene` (`cameras`, `entities_on_screen`, `click_entity`, `aim_at`),
 `world` (`find_entities`, `inspect`, `set_value`), `time` (`time_control`,
 `step_frames`), `input` (`gamepad_input`, `input_sequence`), `checks` (`game_assert`,
-`plan_check`), or `all`. `enable_tools {}` describes the groups without adding any. An
+`plan_check`), `report` (`annotate`), or `all`. `enable_tools {}` describes the groups without adding any. An
 unlisted tool can still be called by name — a client that never refreshes its list loses
 nothing but the schema.
 
@@ -163,6 +163,7 @@ Custom `game/*` methods provided by the harness (the host may register more — 
 | `click_entity` (MCP, group `scene`) | `{"name":"blue_orb"}` or `{"entity":<id>}`, `"button"`, `"skip_hover_check"` | Click a 2D/3D object: finds it in `entities_on_screen`, moves the pointer to its center (then to points around it), and presses only where **bevy_picking hovers that entity** — a UI node in front (a crosshair, a HUD panel) is named in the error, nothing pressed. Needs the game's picking backend (`MeshPickingPlugin`, sprite picking); `skip_hover_check: true` clicks the center regardless. Returns `{clicked, entity, at, state}` |
 | `aim_at` (MCP, group `scene`) | `{"name":"target_1"}` or `{"entity":<id>}`, `"tolerance_px":4`, `"max_moves":10`, `"counts_per_px":[gx,gy]` | Mouse-look aiming, closed loop: relative motion, 3 frames, re-project, correct. Probes the gain (motion counts per pixel) per axis, then corrects by secant; returns `{centered, error_px, moves, counts_per_px, target}` — pass `counts_per_px` back on the next call to skip the probe. Pause first for exact results (it steps frames while paused) |
 | `game/entities_on_screen` (MCP `entities_on_screen`; `game/cameras` is MCP `cameras`) | `{"camera":<id>}` optional | Projects all visible `Aabb` entities through a camera into screenspace (physical pixels, the screenshot's space). Default camera: the topmost active 3D camera on the capture target — never the harness's own UI camera; the screenshot `entities` table uses the same one. Returns `{entity, name, center: [x,y], bounding_box: [x,y,w,h], depth}` per entity, sorted by depth (nearest first). Lets the agent correlate pixels on a screenshot to entity ids without OCR. Also embedded in `game/screenshot/get` responses |
+| `game/annotate` + `game/annotate/get` (MCP `annotate`, group `report`) | `{"svg":"<rect x='{{e:enemy_0.x}}' …/>", "path":<capture>, "label":"annotated"}`; poll `{"path":<result>, "max_dimension", "crop"}` | Draws a checked SVG subset, positioned by anchors into the capture's sidecar tables, onto a copy of a capture: `<capture>-<label>.png` (+ the drawn `.svg`). The poll answers `ready:false` while it renders off-thread, then the image (view-shaped), `size` and `warnings` (text past an edge). See §6a |
 | `plan_check` | `{"calls":["game/trigger",{"method":"game/input","params":{...}}]}` | Pre-flight check an intended call sequence: per-call `ok`/`reason` against **declared preconditions** (unknown methods reported with the registered list). Methods without a declared precondition report `ok: true, precondition: "none"` — the harness vouches only for what the host declared. See §10 step 6 |
 | `game_assert` (MCP only) | `{"expectations":[{"source":"game_state","path":"hit_points","op":"eq","value":100},{"source":"game_ui","text_contains":"Paused"}]}` | **Declarative verification — write expectations instead of reading full dumps and reasoning over them.** ops: `eq`/`ne`/`gt`/`gte`/`lt`/`lte` (numeric-lenient) over a `path` into the payload, `exists`, and `text_contains` (game_ui, case-insensitive). Returns `{passed, passed_count, failed_count, failures: [{expectation, actual}], payloads}` — only the mismatches come back with actuals, so verification is one compact call. Pairs with `plan_check` (plan says "this should work"; assert says "it did") and `wait_until` (wait for it, then assert it) |
 
@@ -626,49 +627,57 @@ your report (§9) instead of squelching it with screenshots.
 
 ## 6a. Annotating captures (for reports and bug filings)
 
-The harness gives every capture a machine-readable geometry so annotations are drawn
-**from data, not from vision estimates** — boxes land exactly because their coordinates come
-from the same tables `game/mouse` clicks in:
+When a finding needs a picture for a human — "this enemy clips through the wall", "the
+label overflows here" — draw on the capture with the **`annotate` tool** (group `report`:
+`enable_tools {"groups":["report"]}`). It needs no Python, no image library and no pixel
+arithmetic: boxes land exactly because their coordinates come from the capture's own tables.
 
-1. **Take coordinates from the tables, never from the image.** Entity rects come from the
-   capture response's (or sidecar's) `entities` table — `{entity, name, center,
-   bounding_box: [x,y,w,h], depth}`; UI element rects come from `game/ui`. Both are in
-   full-resolution capture pixel space. Your reasoning decides *which* of them the annotation
-   illustrates; the drawing itself is mechanical.
-2. **Annotate the file on disk, not the served view.** The `<capture>.png` is ALWAYS the
-   full-resolution, uncropped frame, so the coordinate tables map onto it 1:1 — no scaling
-   math. The `png_base64` you were served may be a cropped/downscaled *view* (token-saving);
-   `alignment.view` (`size`, `crop`, `coordinate_scale`) documents it, but that's for
-   correlating what you saw, not for drawing. For a human report, embed the annotated
-   full-resolution file — optionally downscale the annotated *copy* afterwards if the report
-   needs lighter images.
-3. **Draw with a real imaging library** (PIL/Pillow), not ASCII art or invented markup:
+1. **Take the screenshot first** (`marks: true` if you'll point at numbered things). Its
+   poll writes `<capture>.json` — the sidecar with that frame's `entities`, `ui` and `marks`
+   tables, which anchors resolve against. Anchors use the frame you captured, not the live
+   game, so they stay right while the game moves on.
+2. **Write SVG in the capture's pixels, with anchors for positions**:
 
-   ```python
-   from PIL import Image, ImageDraw
-   d = json.load(open(sidecar))            # <capture>.json — self-contained
-   img = Image.open(d["screenshot"])       # full-res file; tables map 1:1
-   draw = ImageDraw.Draw(img)
-   for e in d["entities"]:
-       x, y, w, h = e["bounding_box"]
-       draw.rectangle([x, y, x + w, y + h], outline="red", width=2)
-       draw.text((x, y - 12), f'{e["name"]} (depth {e["depth"]:.1f})', fill="red")
-   img.save(capture_path.replace(".png", "-annotated.png"))
+   ```xml
+   <rect x="{{e:enemy_0.x-4}}" y="{{e:enemy_0.y-4}}" width="{{e:enemy_0.w+8}}"
+         height="{{e:enemy_0.h+8}}" fill="none" stroke="#ff3b30" stroke-width="4" rx="6"/>
+   <line x1="{{e:enemy_0.right+160}}" y1="{{e:enemy_0.y-80}}" x2="{{e:enemy_0.right+8}}"
+         y2="{{e:enemy_0.cy}}" stroke="#ff3b30" stroke-width="4" marker-end="url(#arrow)"/>
+   <text x="{{e:enemy_0.right+166}}" y="{{e:enemy_0.y-86}}" font-size="24" font-weight="bold"
+         fill="white" stroke="black" stroke-width="5" paint-order="stroke">clips into the wall</text>
    ```
-4. **Naming and provenance**: annotate a *copy*, `<name>-annotated.png` beside the original
-   — the raw capture is the human-browsable record of what actually rendered, and the
-   annotated copy is the illustration. In reports reference the annotated copy and say in the
-   caption what the marks mean ("red: projected AABB of `Mesh.Material.001`, from
-   `entities`"). Both files persist in the screenshots dir; curate into the report's
-   `screenshots/playtest_NNNN/` dir per §9, annotated copy alongside its original.
-5. **Post-hoc annotation works too**: the `<capture>.json` sidecar carries `state`,
-   `entities`, and `alignment` for its exact frame — a later session (or a human) can
-   annotate an existing capture without re-deriving anything. Don't call
-   `game/entities_on_screen` for this — it projects the *current* frame, not the captured
-   one.
+
+   - Anchors: `{{e:<entity id or exact name>.<field>}}` (the `entities` table),
+     `{{ui:<id, exact name or exact text>.<field>}}`, `{{m:<mark>.<field>}}`,
+     `{{image.<field>}}`. Fields `x y w h cx cy right bottom`, plus an offset (`+8`,
+     `-4.5`). An unknown or ambiguous name is an error that lists what the capture has.
+   - Elements: `g rect circle ellipse line polyline polygon path text tspan`. Presentation
+     attributes or `style="…"`; `transform` with `translate`/`rotate`;
+     `marker-end="url(#arrow)"` for an arrowhead in the line's colour. Not allowed: other
+     `url()`s, `href`, `<use>`, `<image>`, filters, masks, `<style>`, `class`, scale
+     transforms — the overlay is drawn inside the game process, so only a checked subset is
+     accepted (each refusal names the element or attribute).
+   - Text: DejaVu Sans 16 px by default (bold available; other scripts fall back to the
+     system's fonts). `stroke` + `paint-order="stroke"` gives an outline that reads on any
+     background. Text that runs past the image comes back as a `warnings` entry saying which
+     edge and by how much — move it and annotate again (the same `label` overwrites).
+3. **Look at what you made.** The tool returns the result (downscaled to `max_dimension`,
+   1024 by default) — check that it says what you meant before you put it in a report.
+4. **Naming and provenance**: the result is `<capture>-<label>.png` beside the capture (full
+   resolution; `label` defaults to `annotated`), with the exact SVG drawn as
+   `<capture>-<label>.svg` next to it. The raw capture stays the record of what rendered; the
+   annotated copy is the illustration. In reports reference the annotated copy and say in
+   the caption what the marks mean ("red: projected AABB of `enemy_0`, from `entities`").
+   Curate both into the report's `screenshots/playtest_NNNN/` dir per §9.
+5. **Post-hoc annotation works too**: any capture with a sidecar can be annotated later, by
+   a later session or a human — `annotate {"path": "<capture>.png", …}`.
 6. **What annotations are for**: illustrating a finding, not replacing the data. A report
    cites the exact numbers (`bounding_box`, `depth`, `game/state` values) in prose and uses
    the image as the human-readable pointer. Never encode data *only* in the annotation.
+
+Outside MCP (a script, a human's notebook) the same sidecar drives any imaging library:
+its tables are in full-resolution capture pixels, 1:1 with the PNG file, so draw on the file,
+not on a cropped/downscaled view (`alignment.view` documents a view's scale and crop).
 
 ## 7. Known failure modes & recovery
 

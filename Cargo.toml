@@ -15,6 +15,7 @@ categories = ["game-development", "development-tools::testing"]
 # `[[test]]` targets below are dropped from the published manifest (their files aren't packaged).
 include = [
     "/src/**/*.rs",
+    "/assets/fonts/*",
     "/examples/headless.rs",
     "/docs/agents/skills/playtest.md",
     "/docs/agents/skills/bugreport.md",
@@ -80,6 +81,11 @@ base64 = "0.22"
 # Same 0.25 line bevy_render pulls transitively for screenshot encoding — declared so captures
 # can be cropped (`imageops::crop_imm`) and PNG-encoded here.
 image = { version = "0.25", default-features = false, features = ["png"] }
+# `game/annotate`: the agent's SVG overlay, rasterized on the CPU onto a capture. Same line as
+# bevy_markup's `svg` feature (one copy when both are in a tree). `text` for `<text>` (fontdb,
+# shaping) and `system-fonts` for glyphs the bundled DejaVu Sans lacks (CJK, emoji); no
+# `raster-images` — annotations embed no images (src/annotate.rs refuses every reference).
+resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts"] }
 serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 # Names the offending field in a BRP `invalid params` error (`brp::parse_params`). Already in
@@ -115,6 +121,10 @@ required-features = ["fuzzing"]
 
 [[test]]
 name = "mcp_properties"
+required-features = ["fuzzing"]
+
+[[test]]
+name = "annotate"
 required-features = ["fuzzing"]
 
 [[test]]

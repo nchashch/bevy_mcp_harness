@@ -1638,3 +1638,116 @@ fn screenshot_suppression_is_per_client() {
     assert!(poll(&mut world, json!({"client": "b"}))["png_base64"].is_string(), "b never saw it");
     assert_eq!(poll(&mut world, json!({"client": "a"}))["unchanged"], json!(true));
 }
+
+// ---------------------------------------------------------------------------
+// game/annotate: anchors from the sidecar, the allowlist, the render, the poll.
+// ---------------------------------------------------------------------------
+
+/// A black `width`×`height` RGB PNG.
+fn black_png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbImage::new(width, height).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+fn annotate_until_ready(world: &mut World, params: serde_json::Value) -> Result<serde_json::Value, String> {
+    let started = super::annotate_method(In(Some(params)), world).map_err(|err| err.message)?;
+    for _ in 0..600 {
+        let polled = super::annotate_get_method(In(Some(json!({"path": started["path"]}))), world)
+            .map_err(|err| err.message)?;
+        if polled["ready"] == json!(true) {
+            return Ok(polled);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("annotation never finished");
+}
+
+#[test]
+fn annotate_draws_anchored_shapes_on_a_copy_of_the_capture() {
+    let (mut world, dir) = capture_world("annotate");
+    let capture = dir.join("1-capture.png");
+    std::fs::write(&capture, black_png(64, 40)).unwrap();
+    std::fs::write(
+        capture.with_extension("json"),
+        json!({
+            "entities": [{"entity": 7, "name": "enemy.1", "bounding_box": [10, 8, 12, 6]}],
+            "ui": [{"entity": 9, "text": "Play", "rect": [40, 20, 10, 10]}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // Filled rects on whole pixels: the oracle is exact — those pixels, and no others.
+    let svg = "<rect x='{{e:enemy.1.x}}' y='{{e:enemy.1.y}}' width='{{e:enemy.1.w}}' height='{{e:enemy.1.h}}' fill='#ff0000'/>\
+               <rect x='{{ui:Play.x}}' y='{{ui:Play.bottom-4}}' width='2' height='4' style='fill: rgb(0, 0, 255)'/>";
+    let done = annotate_until_ready(&mut world, json!({"path": capture, "svg": svg, "label": "check"})).unwrap();
+    let output = dir.join("1-capture-check.png");
+    assert_eq!(done["path"], json!(output.display().to_string()));
+    assert_eq!(done["size"], json!([64, 40]));
+    assert!(done.get("warnings").is_none(), "{done}");
+    let image = image::open(&output).unwrap().to_rgb8();
+    for (x, y, pixel) in image.enumerate_pixels() {
+        let red = (10..22).contains(&x) && (8..14).contains(&y);
+        let blue = (40..42).contains(&x) && (26..30).contains(&y);
+        let expected = if red { [255, 0, 0] } else if blue { [0, 0, 255] } else { [0, 0, 0] };
+        assert_eq!(pixel.0, expected, "pixel ({x}, {y})");
+    }
+    let svg_written = std::fs::read_to_string(output.with_extension("svg")).unwrap();
+    assert!(svg_written.contains("x=\"10\"") && svg_written.contains("fill=\"rgb(0, 0, 255)\""), "{svg_written}");
+    assert_eq!(std::fs::read(&capture).unwrap(), black_png(64, 40), "the capture is untouched");
+
+    // A view for the agent: downscaled, the file stays full size.
+    let view = super::annotate_get_method(In(Some(json!({"path": output, "max_dimension": 32}))), &mut world).unwrap();
+    assert_eq!((view["size"].clone(), view["view_size"].clone()), (json!([64, 40]), json!([32, 20])));
+
+    // Text past the edge is reported; the default path is the newest capture.
+    let warned = annotate_until_ready(
+        &mut world,
+        json!({"svg": "<text x='50' y='20' font-size='20'>far too long</text>"}),
+    )
+    .unwrap();
+    let warnings = warned["warnings"].as_array().unwrap();
+    assert!(warnings[0].as_str().unwrap().contains("\"far too long\" runs past the right edge"), "{warned}");
+
+    // Caller mistakes, each named.
+    let error = |world: &mut World, params: serde_json::Value| annotate_until_ready(world, params).unwrap_err();
+    assert!(error(&mut world, json!({"svg": "<rect x='{{e:ghost.x}}'/>"})).contains("\"e:ghost\": not in this capture"));
+    assert!(error(&mut world, json!({"svg": "<rect x='{{e:enemy.1.z}}'/>"})).contains("field one of"));
+    assert!(error(&mut world, json!({"svg": "<image href='/etc/passwd'/>"})).contains("<image> is not allowed"));
+    assert!(error(&mut world, json!({"svg": "<rect style='filter: url(#x)'/>"})).contains("style property \"filter\""));
+    assert!(error(&mut world, json!({"svg": "<line x2='9000' stroke='red' stroke-dasharray='0.01'/>"})).contains("dasharray too fine"));
+    assert!(error(&mut world, json!({"svg": "<rect/>", "path": "/etc/passwd.png"})).contains("is not a capture"));
+    assert!(error(&mut world, json!({"svg": "<rect/>", "path": dir.join("missing.png")})).contains("no capture at"));
+    let oversized = "<g/>".repeat(crate::annotate::MAX_SVG_BYTES / 4 + 1);
+    assert!(error(&mut world, json!({"svg": oversized})).contains("bytes; at most"));
+    let unknown = super::annotate_get_method(In(Some(json!({"path": dir.join("nope.png")}))), &mut world).unwrap_err();
+    assert!(unknown.message.contains("no annotation at"), "{}", unknown.message);
+}
+
+#[test]
+fn the_screenshot_sidecar_carries_the_ui_and_marks_tables_for_anchors() {
+    let mut app = no_render_app();
+    app.add_systems(Startup, |mut commands: Commands| {
+        spawn_button(&mut commands);
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    let dir = app.world().resource::<crate::McpHarnessConfig>().screenshots_dir.clone();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join(format!("9{}-sidecar.png", std::process::id()));
+    std::fs::write(&path, tiny_png(16, 16)).unwrap();
+    let marks = json!([{"mark": 1, "kind": "ui", "rect": [1, 2, 3, 4]}]);
+    app.world_mut().insert_resource(super::LastCaptureParams {
+        path: path.clone(),
+        marks_table: Some(marks.clone()),
+        ..Default::default()
+    });
+    poll(app.world_mut(), json!({"path": path}));
+    let sidecar: serde_json::Value = serde_json::from_slice(&std::fs::read(path.with_extension("json")).unwrap()).unwrap();
+    let ui = sidecar["ui"].as_array().unwrap();
+    assert!(ui.iter().any(|row| row["text"] == json!("Play") && row["rect"].is_array()), "{sidecar}");
+    assert_eq!(sidecar["marks"], marks);
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("json"));
+}

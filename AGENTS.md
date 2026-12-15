@@ -7,7 +7,8 @@ decisions — the extraction from prototype_19, the generalization boundary, hea
 ownership, the bundled guides, the extension ergonomics, the pre-flight precondition design,
 the token-efficiency tool set, robustness testing, and playing real games — time control,
 world access, widget state — and the agent-ergonomics set: tool groups, per-session state,
-logs, step scripts, no built-in save states). When a change alters behavior described here, update this
+logs, step scripts, no built-in save states — and annotated screenshots: a checked SVG
+subset rendered on the CPU). When a change alters behavior described here, update this
 file in the same change; do not append changelog entries. Release-facing changes go in
 [`CHANGELOG.md`](CHANGELOG.md) in the same change.
 
@@ -66,13 +67,15 @@ Three layers, in one data flow:
    `game/ui`, `game/gamepad`, `game/keyboard`, `game/type`, `game/mouse`, `game/find` +
    `game/inspect` + `game/set` (reflected world data), `game/time` (pause, speed, exact frame
    steps with scripted inputs, recorded values and a stop condition), `game/logs` (the
-   captured log), `game/plan_check` (pre-flight for an intended call sequence against
+   captured log), `game/annotate` + `game/annotate/get` (an SVG overlay drawn onto a copy of
+   a capture), `game/plan_check` (pre-flight for an intended call sequence against
    declared preconditions). One module per surface (`info`, `screenshot` + `marks` +
-   `render_debug`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all re-exported at
+   `render_debug`, `annotate`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all
+   re-exported at
    `crate::brp`; `brp/mod.rs` keeps the shared helpers. Handlers are plain systems
    registered into `RemoteMethods` in `BevyMcpHarnessPlugin::build`.
 3. **MCP server** (`src/mcp/`): rmcp Streamable HTTP (session-based: rmcp's default
-   `LocalSessionManager`), on `127.0.0.1:15710/mcp`. 25 built-in tools plus host
+   `LocalSessionManager`), on `127.0.0.1:15710/mcp`. 26 built-in tools plus host
    `extra_tools`, proxying to BRP over loopback HTTP via [`BrpClient`] (one shared connection
    pool, 30 s per-call timeout). Results are compact JSON text; a failed BRP call (the game
    said no) is a tool result with `isError: true`, a malformed call a JSON-RPC error.
@@ -82,25 +85,26 @@ Three layers, in one data flow:
    `extra_tools`; `enable_tools` adds `TOOL_GROUPS` to that session's list (`scene`:
    `cameras`, `entities_on_screen`, `click_entity`, `aim_at`; `world`: `find_entities`,
    `inspect`, `set_value`; `time`: `time_control`, `step_frames`; `input`: `gamepad_input`,
-   `input_sequence`; `checks`: `game_assert`, `plan_check`) and sends
+   `input_sequence`; `checks`: `game_assert`, `plan_check`; `report`: `annotate`) and sends
    `notifications/tools/list_changed`. Every tool stays *callable* whether listed or not
    (`call_tool` routes through the full router; only `list_tools` uses the session's
    filtered one) — a client that never refreshes its list loses nothing but the schema.
    `McpHarnessConfig::tool_profile` (`ToolProfile::Core` default, `With(groups/tools)`,
    `All`) sets the starting list. Schemas are compacted (`compact_schema`: no `$schema`,
    `format`, `minimum: 0`; whitespace-collapsed descriptions) — the default `tools/list` is
-   ≈ 3k tokens, all 25 ≈ 6k. Each `GameTools` (one per MCP session) carries a `session` key
+   ≈ 3k tokens, all 26 ≈ 6.3k. Each `GameTools` (one per MCP session) carries a `session` key
    (`mcp-<n>`) that it passes as `client` to `game/ui`, `game/screenshot/get` and
    `game/logs`, so their read-state is per session.
    Each tool's description (what the agent reads in `tools/list`) is a const in
    `mcp/descriptions.rs`; change it with the tool. The play tools (`enable_tools`, `logs`,
-   `click_entity`, `aim_at`, world `wait_until`) live in `mcp/play.rs`.
+   `click_entity`, `aim_at`, world `wait_until`, `annotate`) live in `mcp/play.rs`.
    `read_guide` serves the agent guides bundled into the binary at compile time
    (`include_str!` of `docs/agents/skills/playtest.md`, `docs/agents/skills/bugreport.md`,
    `AGENTS.md`, `README.md`) — whole document, one `## ` section by number/title prefix, or an
    index. A pure-MCP agent can read the playbook from the server itself, zero setup.
 
-`src/lib.rs` owns `BevyMcpHarnessPlugin` + `McpHarnessConfig` (`build` = the two listeners +
+`src/annotate.rs` owns the annotation pipeline as pure functions (anchors → allowlist →
+usvg parse → render); `src/lib.rs` owns `BevyMcpHarnessPlugin` + `McpHarnessConfig` (`build` = the two listeners +
 `install`, which adds everything else — split so the fuzz glue can install the methods
 without binding ports); `src/headless.rs` owns the render-less/offscreen support machinery;
 `src/fuzz.rs` (feature `fuzzing`, `#[doc(hidden)]`, not semver) is the test/fuzz glue:
@@ -148,7 +152,8 @@ scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutant
 Tests (`tests/*.rs` need `--features fuzzing`): `brp_robustness` (hostile params to every
 `game/*` method in-process), `input_model` (proptest-state-machine model of keyboard/mouse/
 gamepad: held sets, one-frame edges, reset counts), `mcp_properties` (MCP validators against
-independent oracles), `arbtest` (arbitrary bytes through both fuzz targets), `fuzz_corpus`
+independent oracles), `annotate` (anchors against arithmetic, the SVG allowlist as data,
+renders against pixel sets), `arbtest` (arbitrary bytes through both fuzz targets), `fuzz_corpus`
 (replays `testing/fuzz/libfuzzer/seeds/` — add every fuzz finding there), `network` (the real
 listeners over loopback: malformed bodies, hostile tool arguments, broken sessions, foreign
 `Host`; `mcp_tools_do_what_they_say` checks every tool's effect against the app — extend it
@@ -186,10 +191,12 @@ PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unc
 still serves an image), `game/entities_on_screen` (the example's five meshes, `red_cube` left of
 center and `metal_sphere` right — render-less too), `debug_view` `depth` then `normals` with
 `--features render_debug -- --render` (both show the scene, neither is black). MCP:
-`tools/list` shows 13 tools (12 core + the example's `demo_button`; 26 after `enable_tools
+`tools/list` shows 13 tools (12 core + the example's `demo_button`; 27 after `enable_tools
 {"groups":["all"]}`), `tools/call
 demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"6"}` returns
-the Screenshots section. For UI, input, time or world changes, also run `tests/demos.rs` and
+the Screenshots section, `tools/call annotate` with an anchored `<rect>` on a capture
+writes `<capture>-annotated.png` with the box where the sidecar says (render-less too, on a
+PNG placed in the screenshots dir). For UI, input, time or world changes, also run `tests/demos.rs` and
 play the touched demo `--render` (a screenshot of `fps_3d` right after start shows the scene,
 not only the HUD).
 
@@ -339,6 +346,28 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   never on the file on disk. Every pixel write is bounds-checked; a mark off the view is
   skipped. The tag sits above the box (inside it at the top edge), so it doesn't cover the
   object.
+- **Annotations never hand the agent's SVG to usvg** (`src/annotate.rs`, ADR 0015). The
+  overlay is network input rendered in the game process, and SVG rendering can kill a process
+  outright: bevy_markup's ADR 0038 measured usvg's converter overflowing the stack (an abort —
+  nothing to catch) on a few KB of nested references, filter chains running 30 s+, and
+  `href`s reading files from disk. `sanitize_svg` parses with roxmltree (no DTD, 50 000-node
+  limit), keeps an allowlist (`ELEMENTS`; attributes by value kind in `attribute_kind`;
+  `style` declarations checked like attributes and written back as attributes), bounds
+  elements (2000), depth (16), numbers (±100 000), list sizes, text and opacity layers, and
+  writes a **new** document from what it kept — no `url()`/`href` survives except the
+  built-in `marker-end="url(#arrow)"`; transforms are `translate`/`rotate` only (a user unit
+  stays a capture pixel). `parse_overlay` then gives usvg no resources dir and an image
+  resolver that refuses both closures, and checks a dash budget on the parsed geometry (a
+  fine dasharray on a long path is millions of segments). Widening the allowlist means
+  re-deriving these bounds — read ADR 0038's probe first.
+- **Annotations are drawn off the frame and off the capture.** `game/annotate` does the
+  cheap checks synchronously (so mistakes answer at once) and spawns the parse, render and
+  PNG encode on `AsyncComputeTaskPool` (`Annotations` holds ≤ 4 in flight); the output is
+  `<capture stem>-<label>.png` + the rendered `.svg` beside it via `.tmp` + rename. Anchors
+  resolve against the capture's **sidecar** (`entities`, `ui`, `marks` of that frame —
+  `write_sidecar` adds `ui` and `marks` for this), never the live game. Fonts: the bundled
+  DejaVu Sans (regular + bold, `assets/fonts/`, *not* in LFS — `include_bytes!` of an LFS
+  pointer would compile) is every generic family; system fonts load once as a fallback.
 - **Step scripts** (`game/time` `step` `inputs`/`record`/`until`): everything is validated
   before anything is mutated (`input::validate_device_call` runs the device methods' own
   param parsing; `world::ValueRef::resolve` checks names and takes a first reading). A
@@ -435,6 +464,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   lavapipe/software-Vulkan run has been done in this repo.
 - Log capture needs the host's one-line `LogPlugin` change; events logged before `LogPlugin`
   builds, and logs from other processes, are not captured.
+- `annotate` draws a subset of SVG: no gradients, filters, masks, clip paths, patterns,
+  images, `<use>`, stylesheets or custom markers (one built-in arrowhead), and no
+  scale/skew/matrix transforms. Text is laid out by usvg (no wrapping — one line per
+  `<text>`/`<tspan>`); overflow past the image is reported for text only. The richer
+  HTML/CSS route (bevy_markup) is not built.
 - `aim_at` assumes mouse-look: relative motion turns the camera. A game that aims with a
   gamepad stick or keys needs `step_frames` with a held input instead.
 - `game/keyboard` / `game/type` follow a US layout; Shift is the only modifier applied
@@ -458,6 +492,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - `reqwest` (rustls, no default features) is the loopback HTTP client for MCP→BRP; keep it
   dependency-light. One `reqwest::Client` per `BrpClient` (clones share its pool), with a
   `BRP_CALL_TIMEOUT` (30 s) so a frozen app surfaces as an error instead of a hung tool call.
+- `resvg` 0.50 (`text`, `system-fonts`; no `raster-images`) — the same line as bevy_markup's
+  `svg` feature, so one copy when both are in a tree. Only `src/annotate.rs` uses it.
 - `image` 0.25 (`png` only) is the same line bevy_render pulls for screenshots — capture crops
   (`imageops::crop_imm`) and PNG encoding happen on the host side of the `ScreenshotCaptured`
   observer.

@@ -121,6 +121,7 @@
 //!     .run();
 //! ```
 
+mod annotate;
 pub mod brp;
 mod compare;
 mod logs;
@@ -615,6 +616,8 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     let set_method = app.register_system(brp::set_method);
     let time_method = app.register_system(brp::time_method);
     let logs_method = app.register_system(brp::logs_method);
+    let annotate_method = app.register_system(brp::annotate_method);
+    let annotate_get_method = app.register_system(brp::annotate_get_method);
     let mut methods = app
         .world_mut()
         .resource_mut::<bevy::remote::RemoteMethods>();
@@ -640,6 +643,8 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     methods.insert(format!("{prefix}/set"), instant(set_method));
     methods.insert(format!("{prefix}/time"), instant(time_method));
     methods.insert(format!("{prefix}/logs"), instant(logs_method));
+    methods.insert(format!("{prefix}/annotate"), instant(annotate_method));
+    methods.insert(format!("{prefix}/annotate/get"), instant(annotate_get_method));
     // The one built-in with a meaningful declared precondition — a screenshot host that
     // can't render (or has no capture target) fails before the agent burns a poll cycle.
     app.world_mut()

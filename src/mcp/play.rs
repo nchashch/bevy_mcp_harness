@@ -34,6 +34,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ("time", "pause, slow down, and step the game frame by frame with scripted input", &["time_control", "step_frames"]),
     ("input", "gamepad, and timed multi-device input scripts", &["gamepad_input", "input_sequence"]),
     ("checks", "batched assertions and pre-flight checks", &["game_assert", "plan_check"]),
+    ("report", "draw boxes, arrows and text on a screenshot, anchored to entities and UI, for a human", &["annotate"]),
 ];
 
 /// The built-in tools a profile lists (host `extra_tools` are always listed).
@@ -78,6 +79,21 @@ pub struct LogsParams {
     pub since: Option<u64>,
     /// Most entries to return (default 50, at most 500); the newest are kept.
     pub limit: Option<u32>,
+}
+
+/// The `annotate` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct AnnotateParams {
+    /// SVG elements in the capture's pixel space; `{{e:name.cx}}`-style anchors become numbers.
+    pub svg: String,
+    /// The capture to draw on (the `path` a screenshot returned); default: the latest.
+    pub path: Option<String>,
+    /// Output name suffix: `<capture>-<label>.png` (default `annotated`; same label overwrites).
+    pub label: Option<String>,
+    /// Downscale the image you are shown to this long edge (default 1024; the file stays full size).
+    pub max_dimension: Option<u32>,
+    /// Show only this region `[x, y, w, h]` of the result (capture pixels).
+    pub crop: Option<Vec<f64>>,
 }
 
 /// The `click_entity` tool's parameters: an entity id or a name.
@@ -266,6 +282,44 @@ impl GameTools {
         });
         let result = self.brp(&self.method("logs"), params).await?;
         Self::text_result(result)
+    }
+
+    /// Draws an SVG overlay onto a copy of a capture (`game/annotate`) and shows the result.
+    #[rmcp::tool(description = descriptions::ANNOTATE)]
+    async fn annotate(
+        &self,
+        Parameters(AnnotateParams { svg, path, label, max_dimension, crop }): Parameters<AnnotateParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut view = json!({"max_dimension": max_dimension.unwrap_or(1024).clamp(64, 4096)});
+        if let Some(crop) = crop {
+            if crop.len() != 4 || crop.iter().any(|v| !v.is_finite() || *v < 0.0) {
+                return Err(ErrorData::invalid_params("crop must be [x, y, w, h]".to_owned(), None));
+            }
+            view["crop"] = json!(crop);
+        }
+        let started = self
+            .brp(&self.method("annotate"), json!({"svg": svg, "path": path, "label": label}))
+            .await?;
+        view["path"] = started["path"].clone();
+        for _ in 0..300 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let mut result = self.brp(&self.method("annotate/get"), view.clone()).await?;
+            if result["ready"] != json!(true) {
+                continue;
+            }
+            let png = result.as_object_mut().and_then(|object| object.remove("png_base64"));
+            if let Some(object) = result.as_object_mut() {
+                object.remove("ready");
+                object.insert("capture".into(), started["capture"].clone());
+                object.insert("anchors".into(), started["anchors"].clone());
+            }
+            let mut blocks = vec![ContentBlock::text(result.to_string())];
+            if let Some(png) = png.as_ref().and_then(Value::as_str) {
+                blocks.push(ContentBlock::image(png.to_owned(), "image/png"));
+            }
+            return Ok(CallToolResult::success(blocks));
+        }
+        Err(ErrorData::internal_error(format!("annotation {} not ready after 30 s", started["path"]), None))
     }
 
     /// Clicks a 2D/3D entity: project, point, verify the hover, press and release.

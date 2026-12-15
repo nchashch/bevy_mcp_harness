@@ -114,18 +114,48 @@ cargo run --example menu_ui -- --render
 | **Control time** | `time_control` | Pause, resume, or slow the game down. Menus, input and rendering keep working while the game is paused. |
 | | `step_frames` | Run exactly N frames, then pause again, like a tool-assisted speedrun. Inputs can be scripted for exact frames, values recorded on every frame, and the step can stop on the frame a condition comes true. Returns the new state and, optionally, a screenshot. |
 | **The world** | `find_entities`, `inspect`, `set_value` | Find entities by name or component, read any component or resource (or one field of it), change a field. Covers any type that derives `Reflect`. |
+| **Report** | `annotate` | Draw boxes, arrows and text on a copy of a screenshot to show a person what the agent found, positioned on the objects and UI elements the capture recorded. |
 | **Help** | `client_info`, `read_guide`, `enable_tools` | What this game instance supports, the agent guides compiled into the plugin, and more tools. |
 
 Every tool description the agent is shown costs it context on every turn, so a session starts
 with the core tools: `client_info`, `game_state`, `ui_tree`, `screenshot`, `click_node`,
 `keyboard_input`, `type_text`, `mouse_input`, `wait_until`, `logs`, `read_guide` and
 `enable_tools`. The agent lists the rest by group when it needs them: `scene` (cameras,
-entities on screen, clicking and aiming at them), `world`, `time`, `input` and `checks`.
+entities on screen, clicking and aiming at them), `world`, `time`, `input`, `checks` and
+`report`.
 `McpHarnessConfig::tool_profile` changes what a session starts with, for example
 `ToolProfile::All` for an MCP client that doesn't refresh its tool list when told to.
 
 Your game can add its own tools next to these. See
 [Adding your own tools](#adding-your-own-tools).
+
+### Annotated screenshots
+
+An agent that finds a problem can show it to you. It writes a few lines of SVG, and instead
+of guessing coordinates it anchors each shape to something the capture recorded:
+`{{e:enemy_0.cx}}` is the centre of the entity named `enemy_0` in that frame,
+`{{ui:volume_slider.right+10}}` is 10 pixels right of a UI element, `{{m:3.y}}` is the top of
+numbered mark 3. The harness draws it onto a copy of the capture and shows the result back to
+the agent, so it can check the picture says what it meant before putting it in a report.
+
+![An annotated capture of the menu_ui settings screen: the volume slider boxed in orange with an arrow and the note "Volume: no value label", and the level list outlined in blue with "5 of 30 levels visible, scroll to reach the rest"](./docs/screenshots/annotated.png)
+
+```xml
+<rect x="{{ui:volume_slider.x-6}}" y="{{ui:volume_slider.y-6}}"
+      width="{{ui:volume_slider.w+12}}" height="{{ui:volume_slider.h+12}}"
+      rx="6" fill="none" stroke="#ff9f0a" stroke-width="3"/>
+<line x1="{{ui:volume_slider.right+150}}" y1="{{ui:volume_slider.cy-70}}"
+      x2="{{ui:volume_slider.right+10}}" y2="{{ui:volume_slider.cy}}"
+      stroke="#ff9f0a" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="{{ui:volume_slider.right+40}}" y="{{ui:volume_slider.cy-80}}" font-size="22"
+      font-weight="bold" fill="#ff9f0a" stroke="#1c1c1e" stroke-width="5"
+      paint-order="stroke">Volume: no value label</text>
+```
+
+The overlay is drawn inside the game process, so the harness accepts only a checked subset of
+SVG: shapes, paths, groups and text, with no references to files or other elements. Text uses
+the bundled DejaVu Sans font, with the system's fonts as a fallback for other scripts. The
+annotated image is saved next to the original capture, which is never changed.
 
 ## Demo games
 
@@ -359,6 +389,9 @@ Licensed under either of
 - MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.
+
+The bundled DejaVu Sans fonts (`assets/fonts/`, compiled in for annotation text) are under
+their own permissive license: [assets/fonts/LICENSE-DejaVu](assets/fonts/LICENSE-DejaVu).
 
 Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion
 in the work by you, as defined in the Apache-2.0 license, shall be dual licensed as above,

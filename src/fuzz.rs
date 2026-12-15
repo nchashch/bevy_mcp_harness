@@ -516,7 +516,8 @@ pub fn pure_target(data: &[u8]) {
         return;
     };
     let mut u = Unstructured::new(rest);
-    let _ = match selector % 13 {
+    let _ = match selector % 14 {
+        13 => check_annotation(&mut u),
         12 => check_targets_and_schemas(&mut u),
         11 => check_marks_and_comparisons(&mut u),
         10 => check_ui_diff(&mut u),
@@ -774,6 +775,90 @@ fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
         assert!(shape_ok && target.is_object(), "{target}");
     }
     Ok(())
+}
+
+/// An overlay from a small grammar over allowed and forbidden elements, attributes and values
+/// (or raw text), through the whole annotate pipeline on a tiny capture: anchors expand or
+/// fail, the sanitizer is idempotent on what it accepts, and rendering answers without a panic
+/// and keeps the capture's size.
+fn check_annotation(u: &mut Unstructured) -> ArbResult<()> {
+    const ELEMENTS: &[&str] = &["rect", "circle", "line", "path", "polyline", "text", "tspan", "g", "use", "image", "style", "svg", "filter", "marker"];
+    const ATTRIBUTES: &[&str] = &[
+        "x", "y", "width", "height", "r", "cx", "cy", "x1", "y2", "d", "points", "transform", "fill", "stroke",
+        "stroke-width", "stroke-dasharray", "opacity", "font-size", "marker-end", "style", "href", "class", "id",
+        "filter", "text-anchor", "paint-order",
+    ];
+    const VALUES: &[&str] = &[
+        "0", "5", "-3.5", "1e5", "1e9", "50%", "none", "red", "#0f08", "url(#arrow)", "url(#x)", "M0 0 L10 10 Z",
+        "M0,0 a5 5 0 0110 10", "translate(3,4) rotate(30)", "scale(2)", "1 2", "0.001", "stroke", "middle",
+        "fill:red;stroke-width:3", "{{image.w-2}}", "{{e:a.cx}}", "{{ui:b.bottom+1}}", "{{m:1.x}}", "{{nope}}", "NaN",
+    ];
+    let svg = if u.ratio(1, 6)? {
+        u.arbitrary::<String>()?
+    } else {
+        let mut svg = String::new();
+        for _ in 0..u.int_in_range(0..=6)? {
+            let element = *u.choose(ELEMENTS)?;
+            svg.push('<');
+            svg.push_str(element);
+            for _ in 0..u.int_in_range(0..=4)? {
+                svg.push_str(&format!(" {}=\"{}\"", u.choose(ATTRIBUTES)?, u.choose(VALUES)?));
+            }
+            if u.arbitrary()? {
+                svg.push_str(&format!(">{}</{element}>", u.arbitrary::<String>()?.replace('<', "")));
+            } else {
+                svg.push_str("/>");
+            }
+        }
+        svg
+    };
+    let sidecar = json!({
+        "entities": [{"entity": 1, "name": "a", "bounding_box": [2, 2, 4, 4]}],
+        "ui": [{"entity": 2, "name": "b", "rect": [1, 1, 3, 3]}],
+        "marks": [{"mark": 1, "rect": [0, 0, 2, 2]}],
+    });
+    let sidecar = if u.arbitrary()? { sidecar } else { arbitrary_value(u, 3)? };
+    let Ok((expanded, _)) = expand_anchors(&svg, [16, 12], Some(&sidecar)) else {
+        return Ok(());
+    };
+    if let Ok(body) = sanitize_svg(&expanded) {
+        assert_eq!(sanitize_svg(&body).as_ref(), Ok(&body), "sanitizing is idempotent");
+        let capture = tiny_png_bytes(16, 12);
+        if let Ok((png, size)) = annotate_png(&capture, &body) {
+            assert_eq!(size, [16, 12]);
+            assert_eq!(png_dimensions(&png), Some([16, 12]));
+        }
+    }
+    Ok(())
+}
+
+/// A black `width`×`height` RGB PNG.
+pub fn tiny_png_bytes(width: u32, height: u32) -> Vec<u8> {
+    let image = image::RgbImage::new(width, height);
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).expect("encodes");
+    out.into_inner()
+}
+
+/// `annotate::expand_anchors` against a capture of `size` and its sidecar.
+pub fn expand_anchors(svg: &str, size: [u32; 2], sidecar: Option<&Value>) -> Result<(String, usize), String> {
+    crate::annotate::expand_anchors(svg, &crate::annotate::Anchors::from_sidecar(size, sidecar))
+}
+
+/// `annotate::sanitize_svg`: the checked body, or why not.
+pub fn sanitize_svg(svg: &str) -> Result<String, String> {
+    crate::annotate::sanitize_svg(svg)
+}
+
+/// The annotate pipeline after the anchors: `(png, size)`.
+pub fn annotate_png(capture: &[u8], expanded_svg: &str) -> Result<(Vec<u8>, [u32; 2]), String> {
+    crate::annotate::annotate(capture, expanded_svg).map(|(png, size, _)| (png, size))
+}
+
+/// The overflow warnings for a sanitized body on a capture of `size`.
+pub fn annotation_warnings(body: &str, size: [u32; 2]) -> Result<Vec<String>, String> {
+    let tree = crate::annotate::parse_overlay(&crate::annotate::overlay_document(body, size))?;
+    Ok(crate::annotate::overflow_warnings(&tree, size))
 }
 
 fn check_json_path_and_equality(u: &mut Unstructured) -> ArbResult<()> {

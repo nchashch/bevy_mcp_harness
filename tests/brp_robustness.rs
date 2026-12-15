@@ -29,6 +29,8 @@ fn call_err(harness: &mut BrpHarness, method: &str, params: Value) -> bevy::remo
 fn the_method_list_is_the_documented_surface() {
     with_harness(|harness| {
         let expected = [
+            "game/annotate",
+            "game/annotate/get",
             "game/cameras",
             "game/client_info",
             "game/entities_on_screen",
@@ -124,6 +126,17 @@ fn caller_mistakes_are_invalid_params() {
             ("game/screenshot/get", json!({"path": fuzz::SEED_CAPTURE})),
             ("game/entities_on_screen", json!({"camera": "abc"})),
             ("game/logs", json!({"level": "loud"})),
+            ("game/annotate", json!({})),
+            ("game/annotate", json!({"svg": 7})),
+            ("game/annotate", json!({"svg": "<rect/>", "path": "/etc/passwd"})),
+            ("game/annotate", json!({"svg": "<rect/>", "path": "../outside.png"})),
+            ("game/annotate", json!({"svg": "<use href='#x'/>", "path": fuzz::SEED_CAPTURE})),
+            ("game/annotate", json!({"svg": "<rect x='{{e:nobody.x}}'/>", "path": fuzz::SEED_CAPTURE})),
+            ("game/annotate", json!({"svg": "<g>".repeat(20_000), "path": fuzz::SEED_CAPTURE})),
+            ("game/annotate", json!({"svg": "<rect/>", "path": fuzz::SEED_CAPTURE, "extra": 1})),
+            ("game/annotate/get", json!({})),
+            ("game/annotate/get", json!({"path": "/etc/passwd"})),
+            ("game/annotate/get", json!({"path": "nope.png", "crop": [0, 0, 0, 5]})),
             ("game/logs", json!({"client": "k".repeat(65)})),
             ("game/ui", json!({"client": "k".repeat(65)})),
             ("game/screenshot/get", json!({"client": 7})),

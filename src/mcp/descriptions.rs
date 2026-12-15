@@ -13,7 +13,8 @@ pub(super) const INSTRUCTIONS: &str = "\
     mouse_input; wait with wait_until. More tools come in groups — enable_tools lists them: \
     scene (cameras, entities_on_screen, click_entity, aim_at), world (find_entities, inspect, \
     set_value), time (time_control, step_frames: pause, step exact frames with scripted input), \
-    input (gamepad_input, input_sequence), checks (game_assert, plan_check).";
+    input (gamepad_input, input_sequence), checks (game_assert, plan_check), report (annotate: \
+    draw on a screenshot for a human).";
 
 /// `game_state`.
 pub(super) const GAME_STATE: &str = "\
@@ -102,9 +103,22 @@ pub(super) const LOGS: &str = "\
     the game often already said why. Needs the host's one-line LogPlugin setup (the error \
     says which).";
 
+/// `annotate`.
+pub(super) const ANNOTATE: &str = "\
+    Draw on a copy of a screenshot to show a human something: `svg` = SVG elements in the \
+    capture's pixels (g rect circle ellipse line polyline polygon path text tspan; presentation \
+    attributes or style=\"…\"; transform translate/rotate; marker-end=\"url(#arrow)\" for an \
+    arrowhead; no url()/href/use/filter/image/class). Anchors put things on what the capture \
+    showed: {{e:<entity id or name>.<field>}}, {{ui:<id, name or text>.<field>}}, \
+    {{m:<mark>.<field>}}, {{image.<field>}}; fields x y w h cx cy right bottom, plus an offset \
+    (`{{e:enemy_0.y-30}}`). Writes <capture>-<label>.png (full size, beside the capture) and \
+    shows it to you; reference that file in your report. Default text: DejaVu Sans 16px — give \
+    text a stroke (paint-order=\"stroke\") to read on any background.";
+
 /// `enable_tools`.
 pub(super) const ENABLE_TOOLS: &str = "\
-    List more tools in this session: `groups` scene | world | time | input | checks | all. \
+    List more tools in this session: `groups` scene | world | time | input | checks | report | \
+    all. \
     No arguments: the groups, their tools and which are listed.";
 
 /// `input_sequence`.
