@@ -440,7 +440,7 @@ fn quest_3d_walkthrough() {
         )
         .await;
         demo.call("time_control", json!({"action": "pause"})).await;
-        let quest = json!({"hearts": 3, "gold": 0, "has_key": false, "gate_open": false});
+        let quest = json!({"hearts": 3, "gold": 0, "has_ring": false, "gate_open": false});
         let state = demo.call("game_state", json!({})).await;
         assert_eq!(
             (&state["states"]["Phase"], &state["resources"]["Quest"]),
@@ -484,7 +484,7 @@ fn quest_3d_walkthrough() {
             "{goblin}"
         );
 
-        // Set up the end game directly: onto the key, then in front of the gate.
+        // Set up the end game directly: onto the ring, then in front of the gate.
         let place = |x: f64, z: f64| [(".translation.x", x), (".translation.z", z)];
         for (path, value) in place(5.2, -1.4) {
             demo.call(
@@ -495,7 +495,7 @@ fn quest_3d_walkthrough() {
         }
         let stepped = demo.call("step_frames", json!({"frames": 1})).await;
         assert_eq!(
-            stepped["state"]["resources"]["Quest"]["has_key"],
+            stepped["state"]["resources"]["Quest"]["has_ring"],
             json!(true),
             "{stepped}"
         );
@@ -541,7 +541,7 @@ fn quest_3d_walkthrough() {
             .collect();
         for line in [
             "opened the chest: +50 gold",
-            "picked up the gate key",
+            "picked up the Ring of Opening",
             "the gate opens",
             "the hero entered the castle",
         ] {

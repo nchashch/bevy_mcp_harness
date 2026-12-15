@@ -3,7 +3,7 @@
 //!
 //! A castle courtyard at dusk: the hero (blue) starts on the path; three goblins (green)
 //! patrol the grass and chase the hero when it comes within 5 m — each touch costs a heart.
-//! The gate key (gold ring) lies by the crates; with it, the castle gate opens when the hero
+//! The Ring of Opening (gold) lies by the crates; with it, the castle gate opens when the hero
 //! walks up to it; through the gate is the win. The chest by the tower opens with a click
 //! (+50 gold). WASD/arrows move (4 m/s); R restarts after a game over or a win. The game registers no
 //! `game/state` hook: its `Quest` resource and `Phase` state are reflected, so the default
@@ -17,21 +17,21 @@
 //! What an agent does with it (MCP tools; `enable_tools {"groups":["scene","world","time","report"]}`
 //! lists the ones beyond the core set):
 //! - `game_state` — no hook, so the default snapshot: `{states: {Phase: "Playing"},
-//!   resources: {Quest: {hearts: 3, gold: 0, has_key: false, gate_open: false}}}`.
+//!   resources: {Quest: {hearts: 3, gold: 0, has_ring: false, gate_open: false}}}`.
 //! - `time_control {"action":"pause"}` — the goblins freeze; `screenshot` — the frame, with
 //!   every named entity's screen box in its `entities` table.
 //! - `click_entity {"name":"chest"}` — mesh picking hits the chest; it opens: `gold` 50.
 //! - `step_frames {"frames":30,"hold_keys":["KeyA"]}` — exactly 2 m to the left (4 m/s).
 //! - `find_entities {"name_contains":"goblin"}` + `inspect` — each `Goblin`'s patrol and
 //!   whether it is `chasing`.
-//! - A real run: short `step_frames` toward the key, re-reading the hero's `Transform`
-//!   between steps, then up the path to the gate — or `set_value` the hero onto the key and
+//! - A real run: short `step_frames` toward the ring, re-reading the hero's `Transform`
+//!   between steps, then up the path to the gate — or `set_value` the hero onto the ring and
 //!   in front of the gate to set up a test directly.
 //! - `logs {"level":"info","target":"quest_3d","since":0}` — the story of the run: `opened
-//!   the chest`, `hero hit by goblin_1`, `picked up the gate key`, `the gate opens`, `the hero
+//!   the chest`, `hero hit by goblin_1`, `picked up the Ring of Opening`, `the gate opens`, `the hero
 //!   entered the castle`.
 //! - `annotate` on a capture — boxes, a route and notes anchored to `{{e:hero.x}}`,
-//!   `{{e:gate_key.cx}}` and friends: the README's showcase image
+//!   `{{e:ring_of_opening.cx}}` and friends: the README's showcase image
 //!   (`docs/screenshots/annotated.png`).
 #[path = "shared/host.rs"]
 mod host;
@@ -52,7 +52,7 @@ enum Phase {
 struct Quest {
     hearts: u32,
     gold: u32,
-    has_key: bool,
+    has_ring: bool,
     gate_open: bool,
 }
 
@@ -61,7 +61,7 @@ impl Default for Quest {
         Quest {
             hearts: 3,
             gold: 0,
-            has_key: false,
+            has_ring: false,
             gate_open: false,
         }
     }
@@ -81,7 +81,7 @@ struct Goblin {
     chasing: bool,
 }
 #[derive(Component)]
-struct GateKey;
+struct RingOfOpening;
 #[derive(Component)]
 struct Gate;
 #[derive(Component)]
@@ -124,7 +124,7 @@ fn main() {
                 move_hero,
                 move_goblins,
                 take_hits,
-                pick_up_key,
+                pick_up_ring,
                 open_gate,
                 enter_castle,
             )
@@ -133,7 +133,7 @@ fn main() {
         )
         .add_systems(
             Update,
-            (spin_key, animate_gate, animate_chest, follow_camera, hud),
+            (spin_ring, animate_gate, animate_chest, follow_camera, hud),
         )
         .add_systems(Update, restart.run_if(not(in_state(Phase::Playing))))
         .run();
@@ -591,7 +591,7 @@ fn spawn_actors(
             .add_children(&[head, left, right]);
     }
 
-    // The key.
+    // The Ring of Opening.
     let gold = StandardMaterial {
         base_color: Color::srgb(1.0, 0.8, 0.25),
         metallic: 1.0,
@@ -599,14 +599,14 @@ fn spawn_actors(
         emissive: LinearRgba::rgb(0.6, 0.4, 0.05),
         ..default()
     };
-    let key = p.spawn(
+    let ring = p.spawn(
         c,
-        Some("gate_key"),
+        Some("ring_of_opening"),
         Torus::new(0.12, 0.3),
         gold,
         Transform::from_xyz(5.2, 0.7, -1.4),
     );
-    c.entity(key).insert((GateKey, scoped));
+    c.entity(ring).insert((RingOfOpening, scoped));
 }
 
 fn setup_hud(mut commands: Commands) {
@@ -634,7 +634,7 @@ fn setup_hud(mut commands: Commands) {
             ));
             panel.spawn((
                 Text::new(
-                    "Find the key, open the castle gate  |  WASD: move  |  click: open chests",
+                    "Find the Ring of Opening, open the castle gate  |  WASD: move  |  click: open chests",
                 ),
                 TextFont {
                     font_size: FontSize::Px(16.0),
@@ -739,23 +739,23 @@ fn take_hits(
     }
 }
 
-fn pick_up_key(
+fn pick_up_ring(
     mut commands: Commands,
     hero: Single<&Transform, With<Hero>>,
-    key: Query<(Entity, &Transform), With<GateKey>>,
+    ring: Query<(Entity, &Transform), With<RingOfOpening>>,
     mut quest: ResMut<Quest>,
 ) {
-    for (entity, transform) in &key {
+    for (entity, transform) in &ring {
         if transform.translation.xz().distance(hero.translation.xz()) < 1.2 {
             commands.entity(entity).despawn();
-            quest.has_key = true;
-            info!("picked up the gate key");
+            quest.has_ring = true;
+            info!("picked up the Ring of Opening");
         }
     }
 }
 
 fn open_gate(hero: Single<&Transform, With<Hero>>, mut quest: ResMut<Quest>) {
-    if quest.has_key
+    if quest.has_ring
         && !quest.gate_open
         && hero.translation.z < GATE_Z + 3.0
         && hero.translation.x.abs() < 2.5
@@ -772,8 +772,8 @@ fn enter_castle(hero: Single<&Transform, With<Hero>>, mut next: ResMut<NextState
     }
 }
 
-fn spin_key(time: Res<Time>, mut key: Query<&mut Transform, With<GateKey>>) {
-    for mut transform in &mut key {
+fn spin_ring(time: Res<Time>, mut ring: Query<&mut Transform, With<RingOfOpening>>) {
+    for mut transform in &mut ring {
         transform.rotation =
             Quat::from_rotation_y(time.elapsed_secs() * 1.5) * Quat::from_rotation_x(1.2);
         transform.translation.y = 0.7 + (time.elapsed_secs() * 2.0).sin() * 0.08;
@@ -831,9 +831,9 @@ fn hud(quest: Res<Quest>, phase: Res<State<Phase>>, mut text: Single<&mut Text, 
         Phase::GameOver => "   GAME OVER - press R",
     };
     text.0 = format!(
-        "Hearts {hearts}   Gold {}   Key {}{status}",
+        "Hearts {hearts}   Gold {}   Ring of Opening {}{status}",
         quest.gold,
-        if quest.has_key { "yes" } else { "no" }
+        if quest.has_ring { "yes" } else { "no" }
     );
 }
 
