@@ -420,40 +420,48 @@ fn alignment_parses_png_ihdr_and_rejects_garbage() {
 
 #[test]
 fn ui_filter_parses_params() {
-    let f = super::UiFilter::from_params(Some(&json!({"clickable_only": true, "text_contains": "  Play  "})));
+    let filter = |params: Option<serde_json::Value>| {
+        super::parse_params::<super::UiParams>(params).map(|p| super::UiFilter::from_params(&p))
+    };
+    let f = filter(Some(json!({"clickable_only": true, "text_contains": "  Play  "}))).unwrap();
     assert!(f.clickable_only);
     assert_eq!(f.text_contains.as_deref(), Some("play"), "trimmed and lowercased");
-    let f = super::UiFilter::from_params(Some(&json!({"text_contains": ""})));
+    let f = filter(Some(json!({"text_contains": ""}))).unwrap();
     assert!(!f.clickable_only);
     assert_eq!(f.text_contains, None, "empty string means no filter");
-    let f = super::UiFilter::from_params(Some(&json!({})));
-    assert!(!f.clickable_only);
-    assert_eq!(f.text_contains, None);
-    let f = super::UiFilter::from_params(None);
-    assert!(!f.clickable_only);
-    assert_eq!(f.text_contains, None);
-    let f = super::UiFilter::from_params(Some(&json!({"clickable_only": "yes"})));
-    assert!(!f.clickable_only, "non-bool is not a filter");
+    for empty in [Some(json!({})), None, Some(serde_json::Value::Null), Some(json!({"text_contains": null}))] {
+        let f = filter(empty.clone()).unwrap();
+        assert!(!f.clickable_only && f.text_contains.is_none(), "{empty:?}");
+    }
+    // A wrongly typed filter is the caller's mistake, named — it used to be silently ignored.
+    let err = filter(Some(json!({"clickable_only": "yes"}))).err().expect("an error");
+    assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS);
+    assert!(err.message.starts_with("clickable_only: invalid type"), "{}", err.message);
+}
+
+/// `game/ui`'s filter as the handler builds it.
+fn ui_filter(params: Option<serde_json::Value>) -> super::UiFilter {
+    super::UiFilter::from_params(&super::parse_params(params).unwrap())
 }
 
 #[test]
 fn ui_filter_keeps_semantics() {
-    let all = super::UiFilter::from_params(None);
+    let all = ui_filter(None);
     assert!(all.keeps(Some("anything"), false));
     assert!(all.keeps(None, false));
 
-    let clickable = super::UiFilter::from_params(Some(&json!({"clickable_only": true})));
+    let clickable = ui_filter(Some(json!({"clickable_only": true})));
     assert!(clickable.keeps(None, true));
     assert!(!clickable.keeps(Some("Play"), false), "non-clickable dropped");
 
-    let text = super::UiFilter::from_params(Some(&json!({"text_contains": "play"})));
+    let text = ui_filter(Some(json!({"text_contains": "play"})));
     assert!(text.keeps(Some("PLAY"), false), "case-insensitive");
     assert!(text.keeps(Some("Replay"), false), "substring");
     assert!(!text.keeps(Some("Pause"), false));
     assert!(!text.keeps(None, false), "no text, no match");
     assert!(!text.keeps(None, true), "clickable without text still filtered");
 
-    let both = super::UiFilter::from_params(Some(&json!({"clickable_only": true, "text_contains": "play"})));
+    let both = ui_filter(Some(json!({"clickable_only": true, "text_contains": "play"})));
     assert!(both.keeps(Some("Play"), true), "both conditions met");
     assert!(!both.keeps(Some("Play"), false), "text matches but not clickable");
     assert!(!both.keeps(Some("Pause"), true));

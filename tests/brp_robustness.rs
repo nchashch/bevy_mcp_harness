@@ -61,7 +61,6 @@ fn entity_ids_from_the_network_never_panic() {
             json!(-1),
             json!(1.5),
             json!("camera"),
-            json!(null),
             json!([1]),
         ];
         for camera in hostile {
@@ -78,6 +77,10 @@ fn entity_ids_from_the_network_never_panic() {
             }
             harness.update();
         }
+        // An explicit `null` is "not given" (as for every optional param): the default camera.
+        let default = harness.call("game/entities_on_screen", Some(json!({}))).unwrap();
+        let null = harness.call("game/entities_on_screen", Some(json!({"camera": null}))).unwrap();
+        assert_eq!(null["camera_entity"], default["camera_entity"]);
     });
 }
 
@@ -252,4 +255,40 @@ fn a_reset_releases_presses_from_the_same_frame() {
             assert_eq!(pad.digital().get_pressed().count(), 0, "{method}");
         }
     }
+}
+
+/// Typed params: a wrongly typed field is `invalid params` naming that field. The hand-rolled
+/// parsing this replaced read most of these as "not given" (`refresh: "yes"` was no refresh,
+/// `dx: "a"` a zero move).
+#[test]
+fn wrongly_typed_fields_are_named() {
+    with_harness(|harness| {
+        let cases = [
+            ("game/ui", json!({"refresh": "yes"}), "refresh"),
+            ("game/ui", json!({"text_contains": 3}), "text_contains"),
+            ("game/screenshot/get", json!({"refresh": 1}), "refresh"),
+            ("game/screenshot/get", json!({"path": false}), "path"),
+            ("game/entities_on_screen", json!({"camera": "main"}), "camera"),
+            ("game/keyboard", json!({"key": "KeyW", "pressed": "no"}), "pressed"),
+            ("game/mouse", json!({"input": "motion", "dx": "a"}), "dx"),
+            ("game/mouse", json!({"input": "wheel", "unit": "Furlong"}), "unit"),
+            ("game/gamepad", json!({"input": "axis", "axis": "LeftStickX", "value": "max"}), "value"),
+            ("game/plan_check", json!({"calls": "game/ui"}), "calls"),
+        ];
+        for (method, params, field) in cases {
+            let err = harness.call(method, Some(params.clone())).unwrap_err();
+            assert_eq!(err.code, error_codes::INVALID_PARAMS, "{method} {params}: {}", err.message);
+            assert!(
+                err.message.contains(field),
+                "{method} {params}: the error names {field}: {}",
+                err.message
+            );
+            harness.update();
+        }
+        // A missing variant tag and an unknown one list what is accepted.
+        let err = harness.call("game/mouse", Some(json!({"input": "teleport"}))).unwrap_err();
+        assert!(err.message.contains("move_to"), "{}", err.message);
+        let err = harness.call("game/gamepad", Some(json!({}))).unwrap_err();
+        assert!(err.message.contains("input"), "{}", err.message);
+    });
 }

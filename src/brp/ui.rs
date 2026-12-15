@@ -21,21 +21,25 @@ pub(crate) struct UiFilter {
     pub(crate) text_contains: Option<String>,
 }
 
+/// `game/ui` params (see [`ui_dump_method`]).
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct UiParams {
+    clickable_only: Option<bool>,
+    text_contains: Option<String>,
+    refresh: Option<bool>,
+}
+
 impl UiFilter {
-    pub(crate) fn from_params(params: Option<&serde_json::Value>) -> Self {
-        let get = |key: &str| {
-            params
-                .and_then(|p| p.get(key))
-                .and_then(serde_json::Value::as_str)
-                .map(|s| s.trim().to_owned())
-                .filter(|s| !s.is_empty())
-        };
+    /// A blank `text_contains` filters nothing; the needle matches case-insensitively.
+    pub(crate) fn from_params(params: &UiParams) -> Self {
         Self {
-            clickable_only: params
-                .and_then(|p| p.get("clickable_only"))
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
-            text_contains: get("text_contains").map(|s| s.to_lowercase()),
+            clickable_only: params.clickable_only.unwrap_or(false),
+            text_contains: params
+                .text_contains
+                .as_deref()
+                .map(str::trim)
+                .filter(|needle| !needle.is_empty())
+                .map(str::to_lowercase),
         }
     }
 
@@ -89,13 +93,9 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
             "no UI on this host (bevy_ui's UiPlugin is not added): game/ui has nothing to dump",
         ));
     }
-    let filter = UiFilter::from_params(params.0.as_ref());
-    let refresh = params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("refresh"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
+    let params: UiParams = parse_params(params.0)?;
+    let filter = UiFilter::from_params(&params);
+    let refresh = params.refresh.unwrap_or(false);
 
     let mut dump = ui_dump_snapshot(world, &filter);
 
@@ -131,71 +131,145 @@ pub(crate) fn ui_dump_method(params: In<Option<serde_json::Value>>, world: &mut 
 
 /// The [`ui_dump_method`] payload. See that function's doc comment for the semantics and the
 /// read filters.
+fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
+    let scope = DumpScope::read(world);
+    let mut rows = collect_rows(world, &scope);
+    // Read filters (`clickable_only` / `text_contains`) — applied before the ancestor fold so
+    // a kept interactive row still folds its kept-label children.
+    rows.retain(|row| filter.keeps(row.text.as_deref(), row.clickable));
+
+    let mut parents = world.query::<&ChildOf>();
+    let mut ancestors = |entity| ancestors(world, &mut parents, entity);
+    mark_hover_chains(&mut rows, &scope.hovered_entities, &mut ancestors);
+    lift_states_to_clickable(&mut rows, &mut ancestors);
+    fold_into_clickable_ancestors(&mut rows, &mut ancestors);
+
+    let nodes: Vec<serde_json::Value> =
+        rows.iter().map(|row| row.to_json(&scope.hovered_entities)).collect();
+    json!({
+        "note": "Nodes in back-to-front render order. rect = [x, y, w, h] in screenshot pixel space — the same coordinates game/mouse move_to consumes. `clickable: true` = a real interactive node (safe to click). `text` is the node's own text (buttons: their whole label). `interaction`: Pressed | Hovered | Idle. `pointer_hovered`: the mocked pointer is over this node right now.",
+        "target_size": scope.target_size.map(|size| json!([size.x, size.y])),
+        "pointer": scope.pointer.map(|location| {
+            json!({
+                "x": location.position.x.round() as i32,
+                "y": location.position.y.round() as i32,
+            })
+        }),
+        "hovered_entities": scope.hovered_entities,
+        "nodes": nodes,
+    })
+}
+
+/// What a dump is read against, gathered before the per-row pass.
+struct DumpScope {
+    /// Headless: the cameras rendering into the capture target — only their nodes are dumped.
+    /// Empty (= unfiltered) in windowed mode, where every camera's node is fair game.
+    target_cameras: Vec<Entity>,
+    target_size: Option<UVec2>,
+    pointer: Option<bevy::picking::pointer::Location>,
+    /// bevy_picking's hover set for the mocked pointer.
+    hovered_entities: Vec<Entity>,
+    /// `UiStack` order IS render order (back-to-front) — the dump inherits it, so the model can
+    /// reason about occlusion ("a later row draws on top of an earlier one").
+    stack: Vec<Entity>,
+    /// Nodes the host's clickable convention claims (e.g. an HTML-markup UI whose buttons
+    /// declare `data-on-click`-style hooks instead of `bevy_ui::Interaction`), evaluated up
+    /// front — the hook takes `&World`, which the per-row query pass would conflict with.
+    extra_clickable: HashSet<Entity>,
+}
+
+impl DumpScope {
+    fn read(world: &mut World) -> Self {
+        let offscreen = world.get_resource::<CaptureTarget>().map(|target| target.0.clone());
+        let target_cameras = match &offscreen {
+            Some(handle) => world
+                .query::<(Entity, &RenderTarget)>()
+                .iter(world)
+                .filter(|(_, target)| target.as_image().is_some_and(|image| image.id() == handle.id()))
+                .map(|(entity, _)| entity)
+                .collect(),
+            None => Vec::new(),
+        };
+        let target_size = offscreen.as_ref().and_then(|handle| {
+            world
+                .get_resource::<Assets<Image>>()
+                .and_then(|images| images.get(handle))
+                .map(|image| image.size())
+        });
+        let pointer = pointer_target(world).map(|target| current_pointer_location(world, &target));
+        let hovered_entities = world
+            .get_resource::<bevy::picking::hover::HoverMap>()
+            .and_then(|map| map.0.get(&AGENT_POINTER))
+            .map(|hits| hits.keys().copied().collect())
+            .unwrap_or_default();
+        let stack: Vec<Entity> =
+            world.get_resource::<UiStack>().map(|stack| stack.uinodes.clone()).unwrap_or_default();
+        let extra_clickable = match world
+            .get_resource::<McpHarnessConfig>()
+            .and_then(|config| config.clickable.clone())
+        {
+            Some(clickable) => stack.iter().copied().filter(|&entity| clickable(world, entity)).collect(),
+            None => HashSet::new(),
+        };
+        Self { target_cameras, target_size, pointer, hovered_entities, stack, extra_clickable }
+    }
+}
+
+/// One dumped node.
+struct Row {
+    entity: Entity,
+    rect: [i32; 4],
+    clickable: bool,
+    /// `None` for a plain node nothing is happening to (interactive rows are at least `Idle`).
+    state: Option<RowState>,
+    text: Option<String>,
+}
+
+/// A row's `interaction`, weakest first: where states combine, the strongest wins.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum RowState {
+    Idle,
+    Hovered,
+    Pressed,
+}
+
+impl Row {
+    fn to_json(&self, hovered_entities: &[Entity]) -> serde_json::Value {
+        let mut entry = serde_json::Map::new();
+        entry.insert("entity".into(), json!(self.entity));
+        entry.insert("rect".into(), json!(self.rect));
+        if self.clickable {
+            entry.insert("clickable".into(), json!(true));
+        }
+        if let Some(text) = &self.text {
+            entry.insert("text".into(), json!(text));
+        }
+        if let Some(state) = self.state {
+            let name = match state {
+                RowState::Idle => "Idle",
+                RowState::Hovered => "Hovered",
+                RowState::Pressed => "Pressed",
+            };
+            entry.insert("interaction".into(), json!(name));
+        }
+        if hovered_entities.contains(&self.entity) {
+            entry.insert("pointer_hovered".into(), json!(true));
+        }
+        serde_json::Value::Object(entry)
+    }
+}
+
+/// The raw rows, in stack order: laid-out, visible, unrotated nodes on the capture target. A
+/// row is interactive iff it carries a `bevy_ui` `Interaction` — the one interaction convention
+/// every bevy UI surface uses (the focus system only updates nodes that have it) — or the
+/// host's `clickable` hook claims it. Pressed/hovered come from `Interaction` itself, hovered
+/// also from picking's own `Hovered` component.
 // `bevy_ui::Interaction` is deprecated in bevy 0.20 (→ `picking::hover::Hovered` + `ui::Pressed`),
 // but it is still maintained (`ui_focus_system`) and still what bevy's own `Button` requires — and
 // it is the documented source of the dump's `interaction` field. The dump already reads the new
 // `Hovered` too; the full widgets migration is a separate change with its own verification.
 #[expect(deprecated)]
-fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
-    let offscreen = world
-        .get_resource::<CaptureTarget>()
-        .map(|target| target.0.clone());
-
-    // Headless: only nodes whose UI camera renders into the capture target. The vec is empty
-    // (== unfiltered) in windowed mode, where every camera's node is fair game.
-    let target_cameras: Vec<Entity> = match &offscreen {
-        Some(handle) => {
-            let mut cameras = world.query::<(Entity, &RenderTarget)>();
-            cameras
-                .iter(world)
-                .filter(|(_, target)| {
-                    target
-                        .as_image()
-                        .is_some_and(|image| image.id() == handle.id())
-                })
-                .map(|(entity, _)| entity)
-                .collect()
-        }
-        None => Vec::new(),
-    };
-
-    let target_size = offscreen.as_ref().and_then(|handle| {
-        world
-            .get_resource::<Assets<Image>>()
-            .and_then(|images| images.get(handle))
-            .map(|image| image.size())
-    });
-
-    let pointer = pointer_target(world).map(|target| current_pointer_location(world, &target));
-    let hovered_entities: Vec<Entity> = world
-        .get_resource::<bevy::picking::hover::HoverMap>()
-        .and_then(|map| map.0.get(&AGENT_POINTER))
-        .map(|hits| hits.keys().copied().collect())
-        .unwrap_or_default();
-
-    // UiStack order IS render order (back-to-front) — the dump inherits it, so the model can
-    // reason about occlusion ("a later row draws on top of an earlier one").
-    let stack = world
-        .get_resource::<UiStack>()
-        .map(|stack| stack.uinodes.clone())
-        .unwrap_or_default();
-
-    // The host's clickable convention (e.g. an HTML-markup UI whose buttons declare
-    // `data-on-click`-style hooks instead of `bevy_ui::Interaction`), evaluated up front over
-    // the stack — the hook takes `&World`, which the per-row query pass below would otherwise
-    // conflict with.
-    let extra_clickable: std::collections::HashSet<Entity> = match world
-        .get_resource::<McpHarnessConfig>()
-        .and_then(|config| config.clickable.clone())
-    {
-        Some(clickable) => stack
-            .iter()
-            .copied()
-            .filter(|&entity| clickable(world, entity))
-            .collect(),
-        None => Default::default(),
-    };
-
+fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
     let mut nodes = world.query_filtered::<(
         &ComputedNode,
         &UiGlobalTransform,
@@ -211,38 +285,20 @@ fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
     let mut texts = world.query::<&Text>();
     let mut spans = world.query::<&TextSpan>();
     let mut children = world.query::<&Children>();
-    let mut parents = world.query::<&ChildOf>();
 
-    // First pass: raw rows in stack order. A row is interactive iff it carries a `bevy_ui`
-    // `Interaction` — the one interaction convention every bevy UI surface uses (the focus
-    // system only updates nodes that have it) — or the host's `clickable` hook claims it.
-    // Pressed/hovered come from `Interaction` itself, hovered also from picking's own
-    // `Hovered` component.
-    struct Row {
-        entity: Entity,
-        rect: [i32; 4],
-        clickable: bool,
-        interaction: Option<String>,
-        text: Option<String>,
-    }
     let mut rows = Vec::new();
-    for &entity in &stack {
+    for &entity in &scope.stack {
         let Ok((node, transform, target, visibility, interaction, pressed, hovered)) =
             nodes.get(world, entity)
         else {
             continue;
         };
         let size = node.size();
-        if size == Vec2::ZERO {
+        if size == Vec2::ZERO || visibility.is_some_and(|visibility| !visibility.get()) {
             continue;
         }
-        if visibility.is_some_and(|visibility| !visibility.get()) {
-            continue;
-        }
-        if !target_cameras.is_empty()
-            && !target
-                .get()
-                .is_some_and(|camera| target_cameras.contains(&camera))
+        if !scope.target_cameras.is_empty()
+            && !target.get().is_some_and(|camera| scope.target_cameras.contains(&camera))
         {
             continue;
         }
@@ -251,164 +307,106 @@ fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
         if angle.abs() > 0.01 {
             continue;
         }
-        let clickable = interaction.is_some() || extra_clickable.contains(&entity);
-        let interaction = if matches!(interaction, Some(bevy::ui::Interaction::Pressed))
-            || pressed.is_some()
-        {
-            Some("Pressed".to_owned())
+        let clickable = interaction.is_some() || scope.extra_clickable.contains(&entity);
+        let state = if matches!(interaction, Some(bevy::ui::Interaction::Pressed)) || pressed.is_some() {
+            Some(RowState::Pressed)
         } else if matches!(interaction, Some(bevy::ui::Interaction::Hovered))
             || hovered.is_some_and(|hovered| hovered.0)
         {
-            Some("Hovered".to_owned())
-        } else if clickable {
-            Some("Idle".to_owned())
+            Some(RowState::Hovered)
         } else {
-            None
+            clickable.then_some(RowState::Idle)
         };
         // Interactive rows aggregate their subtree text (that's the button's label); plain
         // nodes show only their own text (a `Text` block with its `TextSpan` runs) — otherwise
         // the root panel row would repeat every label on screen.
         let text = if clickable {
-            subtree_text(entity, &*world, &mut texts, &mut spans, &mut children)
+            subtree_text(entity, world, &mut texts, &mut spans, &mut children)
         } else {
-            direct_text(entity, &*world, &mut texts, &mut spans, &mut children)
+            direct_text(entity, world, &mut texts, &mut spans, &mut children)
         };
-        rows.push(Row {
-            entity,
-            rect: [
-                (translation.x - size.x / 2.0).round() as i32,
-                (translation.y - size.y / 2.0).round() as i32,
-                size.x.round() as i32,
-                size.y.round() as i32,
-            ],
-            clickable,
-            interaction,
-            text,
-        });
+        let rect = [
+            (translation.x - size.x / 2.0).round() as i32,
+            (translation.y - size.y / 2.0).round() as i32,
+            size.x.round() as i32,
+            size.y.round() as i32,
+        ];
+        rows.push(Row { entity, rect, clickable, state, text });
     }
+    rows
+}
 
-    // Read filters (`clickable_only` / `text_contains`) — applied before the ancestor fold so
-    // a kept interactive row still folds its kept-label children.
-    rows.retain(|row| filter.keeps(row.text.as_deref(), row.clickable));
+/// `entity`'s ancestors, nearest first — at most 16 levels, so a malformed hierarchy can't
+/// loop the walk.
+fn ancestors(world: &World, parents: &mut QueryState<&ChildOf>, entity: Entity) -> Vec<Entity> {
+    let mut chain = Vec::new();
+    let mut current = entity;
+    while chain.len() < 16 {
+        let Ok(parent) = parents.get(world, current) else {
+            break;
+        };
+        current = parent.0;
+        chain.push(current);
+    }
+    chain
+}
 
-    // Second pass: fold a non-interactive row away if it sits under a dumped interactive
-    // ancestor (the button-label case — its text is already in the button's row).
-    let clickable: HashSet<Entity> = rows
-        .iter()
-        .filter(|row| row.clickable)
-        .map(|row| row.entity)
-        .collect();
-    // Interaction propagates up the fold: picking hovers the TOPMOST node — often a label
-    // child — while the interactive ancestor is the row the dump keeps. Under the legacy
-    // `Interaction` the focus system set the blocking ancestor, so the kept row showed the
-    // state; with the bevy-0.20 widget components (`Hovered`/`Pressed` land on whatever the
-    // pick hit), the kept row must inherit the strongest descendant state or a hovered button
-    // reads `Idle`. Pressed beats Hovered beats Idle.
-    let rank = |interaction: &Option<String>| match interaction.as_deref() {
-        Some("Pressed") => 2,
-        Some("Hovered") => 1,
-        _ => 0,
-    };
-    // The authoritative hover source: the hover map itself. bevy 0.20's `Hovered` component is
-    // opt-in (only maintained on entities that already carry it — nothing inserts it on
-    // hover), so the dump marks every row on the hovered entity's ancestor chain as Hovered.
-    {
-        let row_by_entity: HashMap<Entity, usize> = rows
-            .iter()
-            .enumerate()
-            .map(|(idx, row)| (row.entity, idx))
-            .collect();
-        for &hovered_entity in &hovered_entities {
-            let mut current = hovered_entity;
-            for _ in 0..16 {
-                if let Some(&idx) = row_by_entity.get(&current)
-                    && rank(&rows[idx].interaction) < 1
-                {
-                    rows[idx].interaction = Some("Hovered".to_owned());
-                }
-                let Ok(parent) = parents.get(world, current) else {
-                    break;
-                };
-                current = parent.0;
+/// Marks every row on a hovered entity's ancestor chain (the entity itself included) at least
+/// `Hovered`. The hover map is the authoritative hover source: bevy 0.20's `Hovered` component
+/// is opt-in (only maintained on entities that already carry it — nothing inserts it on hover).
+fn mark_hover_chains(
+    rows: &mut [Row],
+    hovered_entities: &[Entity],
+    ancestors: &mut impl FnMut(Entity) -> Vec<Entity>,
+) {
+    let row_by_entity: HashMap<Entity, usize> =
+        rows.iter().enumerate().map(|(idx, row)| (row.entity, idx)).collect();
+    for &hovered in hovered_entities {
+        for entity in std::iter::once(hovered).chain(ancestors(hovered)).take(16) {
+            if let Some(&idx) = row_by_entity.get(&entity) {
+                rows[idx].state = rows[idx].state.max(Some(RowState::Hovered));
             }
         }
     }
-    let mut upgrades: HashMap<Entity, Option<String>> = HashMap::new();
-    for row in rows.iter().filter(|row| !row.clickable && row.interaction.is_some()) {
-        let mut current = row.entity;
-        let mut strength = rank(&row.interaction);
-        for _ in 0..16 {
-            let Ok(parent) = parents.get(world, current) else {
-                break;
-            };
-            current = parent.0;
-            if clickable.contains(&current) {
-                let entry = upgrades.entry(current).or_insert_with(|| row.interaction.clone());
-                if rank(entry) < strength {
-                    *entry = row.interaction.clone();
-                }
-                break;
-            }
-            // Nested non-interactive layers don't dilute; keep walking with the same strength.
-            strength = strength.max(rank(&upgrades.get(&current).cloned().flatten()));
+}
+
+/// Gives each interactive row the strongest state among the plain rows beneath it (up to the
+/// next interactive row). Picking hovers the TOPMOST node — often a label child — while the
+/// interactive ancestor is the row the dump keeps. Under the legacy `Interaction` the focus
+/// system set the blocking ancestor, so the kept row showed the state; with the bevy-0.20
+/// widget components (`Hovered`/`Pressed` land on whatever the pick hit), the kept row must
+/// inherit the strongest descendant state or a hovered button reads `Idle`.
+fn lift_states_to_clickable(rows: &mut [Row], ancestors: &mut impl FnMut(Entity) -> Vec<Entity>) {
+    let clickable: HashSet<Entity> =
+        rows.iter().filter(|row| row.clickable).map(|row| row.entity).collect();
+    let mut lifted: HashMap<Entity, RowState> = HashMap::new();
+    for row in rows.iter().filter(|row| !row.clickable) {
+        let Some(state) = row.state else {
+            continue;
+        };
+        if let Some(owner) = ancestors(row.entity).into_iter().find(|a| clickable.contains(a)) {
+            let entry = lifted.entry(owner).or_insert(state);
+            *entry = (*entry).max(state);
         }
     }
     for row in rows.iter_mut() {
-        if let Some(upgrade) = upgrades.get(&row.entity)
-            && rank(upgrade) > rank(&row.interaction)
-        {
-            row.interaction = upgrade.clone();
+        if let Some(&state) = lifted.get(&row.entity) {
+            row.state = row.state.max(Some(state));
         }
     }
-    let mut covered_by_ancestor = |entity: Entity| -> bool {
-        let mut current = entity;
-        for _ in 0..16 {
-            let Ok(parent) = parents.get(world, current) else {
-                return false;
-            };
-            current = parent.0;
-            if clickable.contains(&current) {
-                return true;
-            }
-        }
-        false
-    };
-    rows.retain(|row| row.clickable || !covered_by_ancestor(row.entity));
+}
 
-    let nodes_json: Vec<serde_json::Value> = rows
-        .iter()
-        .map(|row| {
-            let mut entry = serde_json::Map::new();
-            entry.insert("entity".into(), json!(row.entity));
-            entry.insert("rect".into(), json!(row.rect));
-            if row.clickable {
-                entry.insert("clickable".into(), json!(true));
-            }
-            if let Some(text) = &row.text {
-                entry.insert("text".into(), json!(text));
-            }
-            if let Some(interaction) = &row.interaction {
-                entry.insert("interaction".into(), json!(interaction));
-            }
-            if hovered_entities.contains(&row.entity) {
-                entry.insert("pointer_hovered".into(), json!(true));
-            }
-            serde_json::Value::Object(entry)
-        })
-        .collect();
-
-    json!({
-        "note": "Nodes in back-to-front render order. rect = [x, y, w, h] in screenshot pixel space — the same coordinates game/mouse move_to consumes. `clickable: true` = a real interactive node (safe to click). `text` is the node's own text (buttons: their whole label). `interaction`: Pressed | Hovered | Idle. `pointer_hovered`: the mocked pointer is over this node right now.",
-        "target_size": target_size.map(|size| json!([size.x, size.y])),
-        "pointer": pointer.map(|location| {
-            json!({
-                "x": location.position.x.round() as i32,
-                "y": location.position.y.round() as i32,
-            })
-        }),
-        "hovered_entities": hovered_entities,
-        "nodes": nodes_json,
-    })
+/// Drops plain rows that sit under a dumped interactive ancestor (the button-label case — the
+/// label's text is already in the button's row).
+fn fold_into_clickable_ancestors(
+    rows: &mut Vec<Row>,
+    ancestors: &mut impl FnMut(Entity) -> Vec<Entity>,
+) {
+    let clickable: HashSet<Entity> =
+        rows.iter().filter(|row| row.clickable).map(|row| row.entity).collect();
+    rows.retain(|row| {
+        row.clickable || !ancestors(row.entity).iter().any(|a| clickable.contains(a))
+    });
 }
 
 /// The text carried by `entity`'s whole subtree: each text block ([`direct_text`]) in child

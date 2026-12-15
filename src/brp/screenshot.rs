@@ -99,263 +99,231 @@ fn newest_screenshot(dir: &Path) -> Option<PathBuf> {
 /// immediately. `{"camera": <entity id>}` (from `game/cameras`) temporarily raises that
 /// camera's draw order so the capture is its view.
 pub(crate) fn screenshot_start_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
-    let label = params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("label"))
-        .and_then(serde_json::Value::as_str);
     if world.get_resource::<NoRenderMode>().is_some() {
         return Err(BrpError::internal(
             "no rendering enabled (McpHarnessConfig::no_render): screenshots are unavailable; use \
              game/ui for on-screen content and game/state for ground truth",
         ));
     }
-    let (crop, max_dimension) = parse_view_params(params.0.as_ref())?;
-    // Optional render-debug view (depth / normals / motion vectors / deferred buffers — the
-    // bevy_dev_tools F1 overlay) for this capture only.
-    #[cfg(feature = "render_debug")]
-    let debug_mode = params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("debug_view"))
-        .and_then(serde_json::Value::as_str)
-        // `"wireframe"` is handled separately (global `WireframeConfig` toggle below) —
-        // `parse_mode` would reject it as an unknown overlay mode.
-        .filter(|name| *name != "wireframe" && *name != "physics")
-        .map(render_debug::parse_mode)
-        .transpose()?;
-    #[cfg(not(feature = "render_debug"))]
-    if params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("debug_view"))
-        .is_some()
-    {
-        return Err(invalid_params(
-            "debug_view requires the render_debug cargo feature (bevy_dev_tools render-debug \
-             views)",
-        ));
-    }
-    // Optional camera entity (as the u64 id `game/cameras` reports): temporarily retarget that
-    // camera into a dedicated capture texture, render, and restore its original target. Only
-    // meaningful when a render app exists.
-    let capture_camera = match params.0.as_ref().and_then(|p| p.get("camera")) {
-        Some(value) => {
-            if world.get_resource::<NoRenderMode>().is_some() {
-                return Err(invalid_params(
-                    "camera captures are unavailable with no_render (nothing renders)",
-                ));
-            }
-            let entity = parse_entity_param("camera", value)?;
-            if world.get_entity(entity).is_err() {
-                return Err(invalid_params(format!(
-                    "camera entity {} does not exist (use game/cameras to list cameras)",
-                    entity.to_bits()
-                )));
-            }
-            Some(entity)
-        }
-        None => None,
-    };
-    // `debug_view: "physics"` (Avian3D collider gizmos) needs the `physics_debug` cargo
-    // feature, which this line does not ship: the newest avian3d release requires bevy 0.19,
-    // so no avian3d version can compile against bevy 0.20 — the feature returns when
-    // avian3d updates. A plain capture would be a silent lie; error instead.
-    if params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("debug_view"))
-        .and_then(serde_json::Value::as_str)
-        == Some("physics")
-    {
-        return Err(invalid_params(
-            "debug_view \"physics\" requires the physics_debug cargo feature, which is \
-             unavailable on this bevy line (avian3d has no bevy-0.20-compatible release yet)",
-        ));
-    }
-
+    // Everything is validated before the world is touched: a rejected request changes nothing.
+    let params: ScreenshotParams = parse_params(params.0)?;
+    let (crop, max_dimension) = params.view();
+    let debug_view = DebugView::parse(params.debug_view.as_deref())?;
+    let capture_camera =
+        params.camera.map(|EntityParam(entity)| require_camera(world, entity)).transpose()?;
     let Some(dir) = screenshots_dir(world) else {
         return Err(BrpError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };
-    let path = next_screenshot_path(&dir, label);
+
+    let path = next_screenshot_path(&dir, params.label.as_deref());
     // Persist the encode geometry for the poll handler (see [`LastCaptureParams`]).
-    world.insert_resource(LastCaptureParams {
-        path: path.clone(),
-        crop,
-        max_dimension,
-    });
-    // Camera-targeted capture: raise the requested camera's draw order above everything else
-    // for this frame, screenshot the shared offscreen texture (which every camera here renders
-    // into), and restore order/clear afterwards. Reusing the offscreen texture (instead of a
-    // fresh one) matters: the render app only knows textures it has already prepared — a
-    // brand-new image makes `Screenshot` warn "Unknown image … skipping" forever.
-    //
-    // Raising the order alone is not enough: every other content camera on the shared target
-    // still renders under it (and in `Owned` mode `keep_ui_camera_drawn_last` would hand the
-    // clear back to the lowest-order camera), so the capture would be the requested view
-    // composited over the others (review_0001 A08). The other cameras on the same target are
-    // deactivated for the capture — except the UI camera (the `IsDefaultUiCamera` holder),
-    // which is raised above the requested camera at once so UI and the agent cursor appear in
-    // this very frame's capture, not only after the next `Update`.
-    if let Some(camera_entity) = capture_camera {
-        let Some(camera) = world.get::<Camera>(camera_entity) else {
-            return Err(invalid_params(format!(
-                "entity {camera_entity:?} is not a camera (use game/cameras to list cameras)"
-            )));
-        };
-        let original_order = camera.order;
-        let original_clear = camera.clear_color;
-        let mut others = world.query::<(
-            Entity,
-            &Camera,
-            &RenderTarget,
-            Has<bevy::ui::IsDefaultUiCamera>,
-        )>();
-        let requested_target = world.get::<RenderTarget>(camera_entity).cloned();
-        let mut deactivated = Vec::new();
-        let mut ui_camera = None;
-        for (entity, camera, target, is_ui) in others.iter(world) {
-            if entity == camera_entity
-                || !camera.is_active
-                || !requested_target.as_ref().is_some_and(|wanted| same_render_target(wanted, target))
-            {
-                continue;
-            }
-            if is_ui {
-                ui_camera = Some((entity, camera.order));
-            } else {
-                deactivated.push(entity);
-            }
-        }
-        for &entity in &deactivated {
-            if let Some(mut camera) = world.get_mut::<Camera>(entity) {
-                camera.is_active = false;
-            }
-        }
-        if let Some((entity, _)) = ui_camera
-            && let Some(mut camera) = world.get_mut::<Camera>(entity)
-        {
-            camera.order = CAPTURE_CAMERA_ORDER + 1;
-            camera.clear_color = ClearColorConfig::None;
-        }
-        if let Some(mut camera) = world.get_mut::<Camera>(camera_entity) {
-            camera.order = CAPTURE_CAMERA_ORDER;
-            camera.clear_color = ClearColorConfig::Default;
-        }
-        world.insert_resource(CameraCaptureRestore {
-            entity: camera_entity,
-            original_order,
-            original_clear,
-            deactivated,
-            ui_camera,
-        });
+    world.insert_resource(LastCaptureParams { path: path.clone(), crop, max_dimension });
+    if let Some(camera) = capture_camera {
+        begin_camera_capture(world, camera);
     }
-    // Headless (offscreen target configured): the cameras render into the offscreen texture —
-    // capture THAT. Windowed: capture the primary window.
-    let capture_target = capture_screenshot(world);
-
-    // `debug_view: "wireframe"` is a separate mechanism (global `WireframeConfig` toggle in
-    // bevy_pbr, not the bevy_dev_tools F1 overlay) — handled before the overlay modes.
-    #[cfg(feature = "render_debug")]
-    if params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("debug_view"))
-        .and_then(serde_json::Value::as_str)
-        == Some("wireframe")
-    {
-        let previous_config =
-            world.get_resource::<bevy::pbr::wireframe::WireframeConfig>().cloned();
-        world.insert_resource(bevy::pbr::wireframe::WireframeConfig {
-            global: true,
-            default_color: Color::srgb(0.0, 1.0, 0.5),
-            ..Default::default()
-        });
-        world.insert_resource(render_debug::PendingWireframeCapture {
-            path: path.clone(),
-            previous_config,
-            frames_since_apply: 0,
-        });
-        return Ok(json!({
-            "status": "capturing",
-            "poll": "game/screenshot/get",
-            "path": path.display().to_string(),
-            "crop": crop,
-            "max_dimension": max_dimension,
-            "debug_view": "wireframe",
-            "note": "wireframe applied deferred — the first game/screenshot/get poll may return ready:false for a few hundred ms while the wireframe pipeline compiles",
-        }));
-    }
-
-    // A `debug_view` capture is deferred: the overlay and its prepass pipelines compile on
-    // first use, so the runner applies the overlay and spawns the capture only after a few
-    // warm-up frames (see the render_debug module docs). Without `debug_view`, spawn now.
-    #[cfg(feature = "render_debug")]
-    if let Some(mode) = debug_mode {
-        let camera = render_debug::resolve_camera(world, capture_camera)?;
-        let missing = render_debug::required_prepasses(&mode)
-            .iter()
-            .copied()
-            .filter(|name| {
-                !match *name {
-                    "DepthPrepass" => world
-                        .get::<bevy::core_pipeline::prepass::DepthPrepass>(camera)
-                        .is_some(),
-                    "NormalPrepass" => world
-                        .get::<bevy::core_pipeline::prepass::NormalPrepass>(camera)
-                        .is_some(),
-                    "MotionVectorPrepass" => world
-                        .get::<bevy::core_pipeline::prepass::MotionVectorPrepass>(camera)
-                        .is_some(),
-                    "DeferredPrepass" => world
-                        .get::<bevy::core_pipeline::prepass::DeferredPrepass>(camera)
-                        .is_some(),
-                    _ => false,
-                }
-            })
-            .collect();
-        world.insert_resource(render_debug::PendingDebugView {
-            camera,
-            mode,
-            previous_overlay: world
-                .get::<bevy_dev_tools::render_debug::RenderDebugOverlay>(camera)
-                .cloned(),
-            missing_prepasses: missing,
-            capture: Some(render_debug::EncodedCapture {
-                path: path.clone(),
-            }),
-            frames_since_apply: 0,
-            overlay_applied: false,
-        });
-        return Ok(json!({
-            "status": "capturing",
-            "poll": "game/screenshot/get",
-            "path": path.display().to_string(),
-            "crop": crop,
-            "max_dimension": max_dimension,
-            "debug_view": params
-                .0
-                .as_ref()
-                .and_then(|p| p.get("debug_view"))
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-            "note": "debug view applied deferred — the first game/screenshot/get poll may return ready:false for a few hundred ms while the debug pipelines warm up",
-        }));
-    }
-
-    world
-        .spawn(capture_target)
-        .observe(save_encoded_to_disk(path.clone()))
-        .observe(restore_camera_order);
-    Ok(json!({
+    let mut response = json!({
         "status": "capturing",
         "poll": "game/screenshot/get",
         "path": path.display().to_string(),
         "crop": crop,
         "max_dimension": max_dimension,
-    }))
+    });
+    // `(debug_view, note)` for a deferred capture.
+    let deferred: Option<(String, &str)> = match debug_view {
+        DebugView::Plain => {
+            let capture = capture_screenshot(world);
+            world
+                .spawn(capture)
+                .observe(save_encoded_to_disk(path))
+                .observe(restore_camera_order);
+            None
+        }
+        // A `debug_view` capture is deferred: the overlay/wireframe pipelines compile on first
+        // use, so a runner applies the view and spawns the capture only after a few warm-up
+        // frames (see the render_debug module docs).
+        #[cfg(feature = "render_debug")]
+        DebugView::Wireframe => {
+            render_debug::begin_wireframe_capture(world, path);
+            Some((
+                "wireframe".to_owned(),
+                "wireframe applied deferred — the first game/screenshot/get poll may return \
+                 ready:false for a few hundred ms while the wireframe pipeline compiles",
+            ))
+        }
+        #[cfg(feature = "render_debug")]
+        DebugView::Overlay { name, mode } => {
+            render_debug::begin_overlay_capture(world, mode, capture_camera, path)?;
+            Some((
+                name,
+                "debug view applied deferred — the first game/screenshot/get poll may return \
+                 ready:false for a few hundred ms while the debug pipelines warm up",
+            ))
+        }
+    };
+    if let Some((name, note)) = deferred {
+        response["debug_view"] = json!(name);
+        response["note"] = json!(note);
+    }
+    Ok(response)
+}
+
+/// `game/screenshot` params (see [`screenshot_start_method`]).
+#[derive(serde::Deserialize, Default)]
+pub(crate) struct ScreenshotParams {
+    label: Option<String>,
+    camera: Option<EntityParam>,
+    #[serde(default, deserialize_with = "deserialize_crop")]
+    crop: Option<[u32; 4]>,
+    max_dimension: Option<u64>,
+    debug_view: Option<String>,
+}
+
+impl ScreenshotParams {
+    /// The served-view geometry: `crop` (see [`parse_crop`]) and `max_dimension`, an overview
+    /// downscale — the encoded PNG fits within this many pixels on its long edge (aspect
+    /// preserved; clamped 64..=4096). The capture itself stays full-resolution; the crop is
+    /// applied first, then the resize, so a cropped region keeps full effective resolution.
+    pub(crate) fn view(&self) -> (Option<[u32; 4]>, Option<u32>) {
+        (self.crop, self.max_dimension.map(|max| max.clamp(64, 4096) as u32))
+    }
+}
+
+/// `crop` through [`parse_crop`] (an explicit `null` is an error, as any other non-rect).
+fn deserialize_crop<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<[u32; 4]>, D::Error> {
+    let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+    parse_crop(&value).map(Some).ok_or_else(|| {
+        serde::de::Error::custom(
+            "expected [x, y, w, h]: four non-negative pixel numbers, width and height at least \
+             1 after rounding",
+        )
+    })
+}
+
+/// The `debug_view` a capture asked for.
+enum DebugView {
+    Plain,
+    /// bevy_pbr's global `WireframeConfig` toggle (not a bevy_dev_tools overlay mode).
+    #[cfg(feature = "render_debug")]
+    Wireframe,
+    /// A bevy_dev_tools F1 overlay (depth / normals / motion vectors / deferred buffers).
+    #[cfg(feature = "render_debug")]
+    Overlay { name: String, mode: bevy_dev_tools::render_debug::RenderDebugMode },
+}
+
+impl DebugView {
+    fn parse(name: Option<&str>) -> Result<Self, BrpError> {
+        match name {
+            None => Ok(Self::Plain),
+            // `debug_view: "physics"` (Avian3D collider gizmos) needs the `physics_debug` cargo
+            // feature, which this line does not ship: the newest avian3d release requires bevy
+            // 0.19, so no avian3d version can compile against bevy 0.20 — the feature returns
+            // when avian3d updates. A plain capture would be a silent lie; error instead.
+            Some("physics") => Err(invalid_params(
+                "debug_view \"physics\" requires the physics_debug cargo feature, which is \
+                 unavailable on this bevy line (avian3d has no bevy-0.20-compatible release yet)",
+            )),
+            Some(name) => Self::parse_render_debug(name),
+        }
+    }
+
+    #[cfg(feature = "render_debug")]
+    fn parse_render_debug(name: &str) -> Result<Self, BrpError> {
+        Ok(match name {
+            "wireframe" => Self::Wireframe,
+            other => Self::Overlay { name: other.to_owned(), mode: render_debug::parse_mode(other)? },
+        })
+    }
+
+    #[cfg(not(feature = "render_debug"))]
+    fn parse_render_debug(_name: &str) -> Result<Self, BrpError> {
+        Err(invalid_params(
+            "debug_view requires the render_debug cargo feature (bevy_dev_tools render-debug views)",
+        ))
+    }
+}
+
+/// `entity` (a `camera` param), checked: it exists and is a camera.
+fn require_camera(world: &World, entity: Entity) -> Result<Entity, BrpError> {
+    let Ok(found) = world.get_entity(entity) else {
+        return Err(invalid_params(format!(
+            "camera entity {} does not exist (use game/cameras to list cameras)",
+            entity.to_bits()
+        )));
+    };
+    if !found.contains::<Camera>() {
+        return Err(invalid_params(format!(
+            "entity {} is not a camera (use game/cameras to list cameras)",
+            entity.to_bits()
+        )));
+    }
+    Ok(entity)
+}
+
+/// Makes `camera_entity` the view of this frame's capture, recording what to put back in
+/// [`CameraCaptureRestore`] (undone by [`restore_camera_order`] when the capture completes).
+///
+/// Raises the camera's draw order above everything else and captures the shared offscreen
+/// texture (which every camera here renders into). Reusing the offscreen texture (instead of a
+/// fresh one) matters: the render app only knows textures it has already prepared — a
+/// brand-new image makes `Screenshot` warn "Unknown image … skipping" forever.
+///
+/// Raising the order alone is not enough: every other content camera on the shared target
+/// still renders under it (and in `Owned` mode `keep_ui_camera_drawn_last` would hand the
+/// clear back to the lowest-order camera), so the capture would be the requested view
+/// composited over the others (review_0001 A08). The other cameras on the same target are
+/// deactivated for the capture — except the UI camera (the `IsDefaultUiCamera` holder),
+/// which is raised above the requested camera at once so UI and the agent cursor appear in
+/// this very frame's capture, not only after the next `Update`.
+fn begin_camera_capture(world: &mut World, camera_entity: Entity) {
+    let Some(camera) = world.get::<Camera>(camera_entity) else {
+        return;
+    };
+    let original_order = camera.order;
+    let original_clear = camera.clear_color;
+    let requested_target = world.get::<RenderTarget>(camera_entity).cloned();
+    let mut others =
+        world.query::<(Entity, &Camera, &RenderTarget, Has<bevy::ui::IsDefaultUiCamera>)>();
+    let mut deactivated = Vec::new();
+    let mut ui_camera = None;
+    for (entity, camera, target, is_ui) in others.iter(world) {
+        if entity == camera_entity
+            || !camera.is_active
+            || !requested_target.as_ref().is_some_and(|wanted| same_render_target(wanted, target))
+        {
+            continue;
+        }
+        if is_ui {
+            ui_camera = Some((entity, camera.order));
+        } else {
+            deactivated.push(entity);
+        }
+    }
+    for &entity in &deactivated {
+        if let Some(mut camera) = world.get_mut::<Camera>(entity) {
+            camera.is_active = false;
+        }
+    }
+    if let Some((entity, _)) = ui_camera
+        && let Some(mut camera) = world.get_mut::<Camera>(entity)
+    {
+        camera.order = CAPTURE_CAMERA_ORDER + 1;
+        camera.clear_color = ClearColorConfig::None;
+    }
+    if let Some(mut camera) = world.get_mut::<Camera>(camera_entity) {
+        camera.order = CAPTURE_CAMERA_ORDER;
+        camera.clear_color = ClearColorConfig::Default;
+    }
+    world.insert_resource(CameraCaptureRestore {
+        entity: camera_entity,
+        original_order,
+        original_clear,
+        deactivated,
+        ui_camera,
+    });
 }
 
 /// The `Screenshot` for this session's capture surface: the offscreen target when one exists
@@ -465,29 +433,13 @@ pub(crate) fn undo_camera_capture(world: &mut World) {
     }
 }
 
-/// `game/screenshot`'s served-view params: `crop` (see [`parse_crop`]) and `max_dimension`, an
-/// overview downscale — the encoded PNG fits within this many pixels on its long edge (aspect
-/// preserved; clamped 64..=4096). The capture itself stays full-resolution; the crop is
-/// applied first, then the resize, so a cropped region keeps full effective resolution.
+/// `game/screenshot`'s served-view params, `(crop, max_dimension)` — see
+/// [`ScreenshotParams::view`]. For the fuzz glue's staged captures.
+#[cfg(feature = "fuzzing")]
 pub(crate) fn parse_view_params(
     params: Option<&serde_json::Value>,
 ) -> Result<(Option<[u32; 4]>, Option<u32>), BrpError> {
-    let crop = match params.and_then(|p| p.get("crop")) {
-        Some(value) => Some(parse_crop(value).ok_or_else(|| {
-            invalid_params("crop must be [x, y, w, h] — four pixel numbers")
-        })?),
-        None => None,
-    };
-    let max_dimension = match params.and_then(|p| p.get("max_dimension")) {
-        Some(value) => {
-            let requested = value
-                .as_u64()
-                .ok_or_else(|| invalid_params("max_dimension must be a positive pixel count"))?;
-            Some(requested.clamp(64, 4096) as u32)
-        }
-        None => None,
-    };
-    Ok((crop, max_dimension))
+    parse_params::<ScreenshotParams>(params.cloned()).map(|params| params.view())
 }
 
 /// Parses `game/screenshot`'s `crop` param: `[x, y, w, h]`, four finite pixel numbers
@@ -646,38 +598,19 @@ pub(crate) fn screenshot_get_entities(world: &mut World) -> serde_json::Value {
 /// projects the current frame, not the captured one). The file is NOT consumed — captures
 /// persist for human review.
 pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+    #[derive(serde::Deserialize)]
+    struct ScreenshotGetParams {
+        path: Option<PathBuf>,
+        refresh: Option<bool>,
+    }
+    let params: ScreenshotGetParams = parse_params(params.0)?;
     let Some(dir) = screenshots_dir(world) else {
         return Err(BrpError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };
-    // Which capture to serve: an explicit `path` (the one `game/screenshot` returned — the MCP
-    // tool always passes it, so a poll can never be answered with the previous capture while
-    // the new one is still encoding), else the most recent request's path, else (no request in
-    // this process — e.g. a client polling after a restart) the newest file on disk. A
-    // requested path that isn't on disk yet is `ready: false`.
-    let requested = params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("path"))
-        .and_then(serde_json::Value::as_str)
-        .map(PathBuf::from)
-        .or_else(|| world.get_resource::<LastCaptureParams>().map(|last| last.path.clone()));
-    let path = match requested {
-        Some(path) => {
-            if path.parent() != Some(dir.as_path()) {
-                return Err(invalid_params(format!(
-                    "path {} is not a capture in {}",
-                    path.display(),
-                    dir.display()
-                )));
-            }
-            path
-        }
-        None => match newest_screenshot(&dir) {
-            Some(path) => path,
-            None => return Ok(json!({"ready": false})),
-        },
+    let Some(path) = capture_to_serve(world, &dir, params.path)? else {
+        return Ok(json!({"ready": false}));
     };
     let Ok(bytes) = std::fs::read(&path) else {
         return Ok(json!({"ready": false, "path": path.display().to_string()}));
@@ -685,30 +618,20 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
     let state = game_state_snapshot(world);
     let entities = screenshot_get_entities(world);
 
-    // The agent's view: the request's crop/downscale applied at poll time to the
-    // full-resolution file (which `save_encoded_to_disk` wrote unmodified). Params come from
-    // [`LastCaptureParams`], matched by path so a stale entry can't shape the wrong capture.
-    // With neither set, the file is served as-is — no decode/re-encode.
-    let request = world
+    // The request's crop/downscale, from [`LastCaptureParams`] — matched by path, so a stale
+    // entry can't shape the wrong capture.
+    let (crop, max_dimension) = world
         .get_resource::<LastCaptureParams>()
-        .filter(|params| params.path == path)
-        .map(|params| (params.crop, params.max_dimension));
-    let (crop, max_dimension) = request.unwrap_or((None, None));
-    let (view_bytes, view_size) = if crop.is_none() && max_dimension.is_none() {
-        let size = png_dimensions(&bytes);
-        (bytes.clone(), size)
-    } else {
-        encode_served_view(&bytes, crop, max_dimension)
-            .map(|(bytes, size)| (bytes, Some(size)))
-            .unwrap_or_else(|| (bytes.clone(), None))
-    };
-
+        .filter(|last| last.path == path)
+        .map(|last| (last.crop, last.max_dimension))
+        .unwrap_or((None, None));
+    let (view_bytes, view_size) = served_view(&bytes, crop, max_dimension);
     // Coordinate alignment (see [`screenshot_get_alignment`]): the file on disk is always the
     // full-resolution capture (tables map onto it 1:1); the served view may be a
     // cropped/downscaled rendering of it. Without this block a post-hoc annotator silently
     // draws at the wrong scale.
-    let alignment =
-        screenshot_get_alignment(world, &bytes, view_size, crop, max_dimension);
+    let alignment = screenshot_get_alignment(world, &bytes, view_size, crop, max_dimension);
+    write_sidecar(&path, &state, &entities, &alignment);
 
     // Unchanged-view suppression: hash the bytes actually *served* (the view), not the file —
     // a crop or downscale of an unchanged frame is a different image the agent has not seen
@@ -717,35 +640,10 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     std::hash::Hash::hash(&view_bytes, &mut hasher);
     let hash = std::hash::Hasher::finish(&hasher);
-    let refresh = params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("refresh"))
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(false);
-    let unchanged = !refresh
+    let unchanged = params.refresh != Some(true)
         && world
             .get_resource::<LastServedCapture>()
             .is_some_and(|last| last.hash == Some(hash));
-
-    // The sidecar is written on the first poll that finds the capture, whether or not the view
-    // is suppressed: `entities` and `alignment` are included so it is a self-contained
-    // annotation source — the per-frame entity table and the encode geometry live only in the
-    // poll response otherwise, and a post-hoc annotator (a later session, a human, the report
-    // flow) can't re-derive either: `entities_on_screen` projects the *current* frame, not the
-    // captured one.
-    let sidecar = path.with_extension("json");
-    if !sidecar.exists() {
-        let record = json!({
-            "screenshot": path.display().to_string(),
-            "state": state,
-            "entities": entities,
-            "alignment": alignment,
-        });
-        if let Ok(text) = serde_json::to_string_pretty(&record) {
-            let _ = std::fs::write(&sidecar, text);
-        }
-    }
 
     let mut response = json!({
         "ready": true,
@@ -764,6 +662,72 @@ pub(crate) fn screenshot_get_method(params: In<Option<serde_json::Value>>, world
     use base64::Engine as _;
     response["png_base64"] = json!(base64::engine::general_purpose::STANDARD.encode(&view_bytes));
     Ok(response)
+}
+
+/// Which capture a poll serves: an explicit `path` (the one `game/screenshot` returned — the
+/// MCP tool always passes it, so a poll can never be answered with the previous capture while
+/// the new one is still encoding), else the most recent request's path, else (no request in
+/// this process — e.g. a client polling after a restart) the newest file on disk. `None` when
+/// there is nothing at all; a path that isn't on disk yet is the caller's `ready: false`.
+fn capture_to_serve(
+    world: &World,
+    dir: &Path,
+    requested: Option<PathBuf>,
+) -> Result<Option<PathBuf>, BrpError> {
+    let requested =
+        requested.or_else(|| world.get_resource::<LastCaptureParams>().map(|last| last.path.clone()));
+    match requested {
+        Some(path) if path.parent() != Some(dir) => Err(invalid_params(format!(
+            "path {} is not a capture in {}",
+            path.display(),
+            dir.display()
+        ))),
+        Some(path) => Ok(Some(path)),
+        None => Ok(newest_screenshot(dir)),
+    }
+}
+
+/// The agent's view of the capture file and its `[w, h]`: the crop/downscale applied at poll
+/// time to the full-resolution file (which `save_encoded_to_disk` wrote unmodified). With
+/// neither set, the file is served as-is — no decode/re-encode; an undecodable file is served
+/// raw with an unknown size.
+fn served_view(
+    bytes: &[u8],
+    crop: Option<[u32; 4]>,
+    max_dimension: Option<u32>,
+) -> (Vec<u8>, Option<[u32; 2]>) {
+    if crop.is_none() && max_dimension.is_none() {
+        return (bytes.to_vec(), png_dimensions(bytes));
+    }
+    encode_served_view(bytes, crop, max_dimension)
+        .map(|(bytes, size)| (bytes, Some(size)))
+        .unwrap_or_else(|| (bytes.to_vec(), None))
+}
+
+/// Writes `<capture>.json` on the first poll that finds the capture, whether or not the view is
+/// suppressed: `entities` and `alignment` are included so it is a self-contained annotation
+/// source — the per-frame entity table and the encode geometry live only in the poll response
+/// otherwise, and a post-hoc annotator (a later session, a human, the report flow) can't
+/// re-derive either: `entities_on_screen` projects the *current* frame, not the captured one.
+fn write_sidecar(
+    path: &Path,
+    state: &serde_json::Value,
+    entities: &serde_json::Value,
+    alignment: &serde_json::Value,
+) {
+    let sidecar = path.with_extension("json");
+    if sidecar.exists() {
+        return;
+    }
+    let record = json!({
+        "screenshot": path.display().to_string(),
+        "state": state,
+        "entities": entities,
+        "alignment": alignment,
+    });
+    if let Ok(text) = serde_json::to_string_pretty(&record) {
+        let _ = std::fs::write(&sidecar, text);
+    }
 }
 
 /// A PNG's `[width, height]` from its IHDR header (8-byte signature + 4-byte length + "IHDR";
@@ -794,7 +758,6 @@ pub(crate) fn png_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
 ///   Coordinates also shift by the crop origin first (crop is applied before any resize).
 ///   `null` only when the scale is genuinely unknowable: a windowed, uncropped, downscaled
 ///   view (the harness doesn't know the window's pixel size).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn screenshot_get_alignment(
     world: &mut World,
     bytes: &[u8],

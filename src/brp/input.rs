@@ -3,6 +3,7 @@
 //! physical device (see the "Hard-won invariants" in AGENTS.md for why never a direct write).
 
 use super::*;
+use bevy::input::gamepad::GamepadInput;
 
 /// Marks the one synthetic gamepad entity `gamepad_method` mocks input on — spawned lazily on
 /// first use, not at `Startup`, so a session that never touches `game/gamepad` never pays for
@@ -47,16 +48,8 @@ struct AgentVirtualGamepad;
 ///   Values inside the dead zone read as 0, as on a real stick.
 /// - `{"input": "reset"}` — release every button and zero every axis on the virtual gamepad.
 pub(crate) fn gamepad_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
-    use bevy::input::gamepad::{
-        GamepadInput, RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
-    };
-    let Some(params) = params.0 else {
-        return Err(invalid_params("missing params"));
-    };
-    let input = params
-        .get("input")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| invalid_params("missing params.input"))?;
+    use bevy::input::gamepad::{RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent};
+    let params: GamepadParams = parse_params(params.0)?;
     require_messages::<RawGamepadEvent>(world, "InputPlugin")?;
 
     // Lazily find-or-spawn the one virtual gamepad entity (`Gamepad` requires
@@ -76,68 +69,30 @@ pub(crate) fn gamepad_method(params: In<Option<serde_json::Value>>, world: &mut 
         RawGamepadEvent::Axis(RawGamepadAxisChangedEvent::new(gamepad_entity, axis, value))
     };
 
-    match input {
-        "button" => {
-            let button_name = params
-                .get("button")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| invalid_params("missing params.button"))?;
-            let button = parse_gamepad_button(button_name)
-                .ok_or_else(|| invalid_params(format!("unknown button {button_name:?}")))?;
-            let pressed = params
-                .get("pressed")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(true);
+    match params.input {
+        GamepadInputKind::Button => {
+            let name = params.button.ok_or_else(|| invalid_params("missing button"))?;
+            let button = parse_gamepad_button(&name)
+                .ok_or_else(|| invalid_params(format!("unknown button {name:?}")))?;
+            let pressed = params.pressed.unwrap_or(true);
             // `1.0`/`0.0` is what a real digital button reports through this same path.
             world.write_message(button_event(button, if pressed { 1.0 } else { 0.0 }));
-            Ok(json!({"gamepad_entity": gamepad_entity, "button": button_name, "pressed": pressed}))
+            Ok(json!({"gamepad_entity": gamepad_entity, "button": name, "pressed": pressed}))
         }
-        "axis" => {
-            let axis_name = params
-                .get("axis")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| invalid_params("missing params.axis"))?;
-            let axis = parse_gamepad_axis(axis_name)
-                .ok_or_else(|| invalid_params(format!("unknown axis {axis_name:?}")))?;
-            let value = params
-                .get("value")
-                .and_then(serde_json::Value::as_f64)
+        GamepadInputKind::Axis => {
+            let name = params.axis.ok_or_else(|| invalid_params("missing axis"))?;
+            let axis = parse_gamepad_axis(&name)
+                .ok_or_else(|| invalid_params(format!("unknown axis {name:?}")))?;
+            let value = params.value.ok_or_else(|| invalid_params("missing value"))?;
+            // Checked after the cast: a finite f64 like 1e300 is an infinite f32.
+            let value = Some(value as f32)
                 .filter(|value| value.is_finite())
-                .ok_or_else(|| invalid_params("missing or non-finite params.value"))?
-                as f32;
+                .ok_or_else(|| invalid_params("value must be a finite f32"))?;
             world.write_message(axis_event(axis, value));
-            Ok(json!({"gamepad_entity": gamepad_entity, "axis": axis_name, "value": value}))
+            Ok(json!({"gamepad_entity": gamepad_entity, "axis": name, "value": value}))
         }
-        "reset" => {
-            // The pad's values once this frame's pending events land (see `effective_held`):
-            // a press sent earlier in the same frame is still only a message.
-            let mut values: Vec<(GamepadInput, f32)> = world
-                .get::<Gamepad>(gamepad_entity)
-                .map(|gamepad| {
-                    gamepad
-                        .get_analog_axes()
-                        .filter_map(|input| Some((*input, gamepad.get(*input)?)))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if let Some(pending) = world.get_resource::<Messages<RawGamepadEvent>>() {
-                for event in pending.iter_current_update_messages() {
-                    let (input, value) = match event {
-                        RawGamepadEvent::Button(e) if e.gamepad == gamepad_entity => {
-                            (GamepadInput::Button(e.button), e.value)
-                        }
-                        RawGamepadEvent::Axis(e) if e.gamepad == gamepad_entity => {
-                            (GamepadInput::Axis(e.axis), e.value)
-                        }
-                        _ => continue,
-                    };
-                    match values.iter_mut().find(|(have, _)| *have == input) {
-                        Some(slot) => slot.1 = value,
-                        None => values.push((input, value)),
-                    }
-                }
-            }
-            let held: Vec<RawGamepadEvent> = values
+        GamepadInputKind::Reset => {
+            let released: Vec<RawGamepadEvent> = effective_gamepad_values(world, gamepad_entity)
                 .into_iter()
                 .filter(|(_, value)| *value != 0.0)
                 .map(|(input, _)| match input {
@@ -145,16 +100,67 @@ pub(crate) fn gamepad_method(params: In<Option<serde_json::Value>>, world: &mut 
                     GamepadInput::Axis(axis) => axis_event(axis, 0.0),
                 })
                 .collect();
-            let released = held.len();
-            for event in held {
+            let count = released.len();
+            for event in released {
                 world.write_message(event);
             }
-            Ok(json!({"gamepad_entity": gamepad_entity, "reset": true, "released": released}))
+            Ok(json!({"gamepad_entity": gamepad_entity, "reset": true, "released": count}))
         }
-        other => Err(invalid_params(format!(
-            "unknown input {other:?} (expected button|axis|reset)"
-        ))),
     }
+}
+
+/// `game/gamepad` params (see [`gamepad_method`]). A flat struct, not a serde-tagged enum:
+/// serde buffers a tagged enum's fields, and `parse_params` could no longer name a wrongly
+/// typed one. Each `input` arm checks the fields it needs.
+#[derive(serde::Deserialize)]
+struct GamepadParams {
+    input: GamepadInputKind,
+    button: Option<String>,
+    pressed: Option<bool>,
+    axis: Option<String>,
+    value: Option<f64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GamepadInputKind {
+    Button,
+    Axis,
+    Reset,
+}
+
+/// The virtual pad's button and axis values once this frame's pending `RawGamepadEvent`s land —
+/// the gamepad counterpart of [`effective_held`]: a press sent earlier in the same frame is
+/// still only a message.
+fn effective_gamepad_values(world: &World, gamepad_entity: Entity) -> Vec<(GamepadInput, f32)> {
+    use bevy::input::gamepad::RawGamepadEvent;
+    let mut values: Vec<(GamepadInput, f32)> = world
+        .get::<Gamepad>(gamepad_entity)
+        .map(|gamepad| {
+            gamepad
+                .get_analog_axes()
+                .filter_map(|input| Some((*input, gamepad.get(*input)?)))
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(pending) = world.get_resource::<Messages<RawGamepadEvent>>() {
+        for event in pending.iter_current_update_messages() {
+            let (input, value) = match event {
+                RawGamepadEvent::Button(e) if e.gamepad == gamepad_entity => {
+                    (GamepadInput::Button(e.button), e.value)
+                }
+                RawGamepadEvent::Axis(e) if e.gamepad == gamepad_entity => {
+                    (GamepadInput::Axis(e.axis), e.value)
+                }
+                _ => continue,
+            };
+            match values.iter_mut().find(|(have, _)| *have == input) {
+                Some(slot) => slot.1 = value,
+                None => values.push((input, value)),
+            }
+        }
+    }
+    values
 }
 
 pub(crate) fn parse_gamepad_button(name: &str) -> Option<GamepadButton> {
@@ -194,9 +200,6 @@ pub(crate) fn parse_gamepad_axis(name: &str) -> Option<GamepadAxis> {
     })
 }
 
-/// The window entity injected input messages claim to come from: the primary window when one
-/// exists, else `Entity::PLACEHOLDER` (headless — bevy's input systems never read the field;
-/// it only exists for consumers that care which window received the input).
 /// What a reset must release: the buttons held once this frame's still-unprocessed input
 /// messages land — `ButtonInput`'s state, overridden per button by the last pending message for
 /// it. BRP answers every pending request in one frame and the input systems only read the
@@ -222,6 +225,9 @@ where
     state.into_iter().filter(|(_, pressed)| *pressed).map(|(button, _)| button).collect()
 }
 
+/// The window entity injected input messages claim to come from: the primary window when one
+/// exists, else `Entity::PLACEHOLDER` (headless — bevy's input systems never read the field;
+/// it only exists for consumers that care which window received the input).
 fn input_window(world: &mut World) -> Entity {
     let mut windows = world.query_filtered::<Entity, With<bevy::window::PrimaryWindow>>();
     windows.single(world).unwrap_or(Entity::PLACEHOLDER)
@@ -333,12 +339,10 @@ fn keyboard_message(
 ///   sent earlier in the same frame (see `effective_held`); returns `released`.
 pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
     use bevy::input::keyboard::KeyboardInput;
-    let Some(params) = params.0 else {
-        return Err(invalid_params("missing params"));
-    };
+    let params: KeyboardParams = parse_params(params.0)?;
     require_messages::<KeyboardInput>(world, "InputPlugin")?;
     let window = input_window(world);
-    if params.get("reset").and_then(serde_json::Value::as_bool) == Some(true) {
+    if params.reset == Some(true) {
         let held: Vec<KeyCode> = effective_held::<KeyCode, KeyboardInput>(world, |message| {
             Some((message.key_code, message.state == bevy::input::ButtonState::Pressed))
         });
@@ -351,18 +355,20 @@ pub(crate) fn keyboard_method(params: In<Option<serde_json::Value>>, world: &mut
         }
         return Ok(json!({"reset": true, "released": held.len()}));
     }
-    let key_name = params
-        .get("key")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| invalid_params("missing params.key"))?;
-    let key: KeyCode = serde_json::from_value(json!(key_name))
-        .map_err(|err| invalid_params(format!("unknown key {key_name:?}: {err}")))?;
-    let pressed = params
-        .get("pressed")
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(true);
-    world.write_message(keyboard_message(key, key_name, pressed, window));
-    Ok(json!({"key": key_name, "pressed": pressed}))
+    let name = params.key.ok_or_else(|| invalid_params("missing key (or reset: true)"))?;
+    let key: KeyCode = serde_json::from_value(json!(name))
+        .map_err(|err| invalid_params(format!("unknown key {name:?}: {err}")))?;
+    let pressed = params.pressed.unwrap_or(true);
+    world.write_message(keyboard_message(key, &name, pressed, window));
+    Ok(json!({"key": name, "pressed": pressed}))
+}
+
+/// `game/keyboard` params (see [`keyboard_method`]).
+#[derive(serde::Deserialize)]
+struct KeyboardParams {
+    reset: Option<bool>,
+    key: Option<String>,
+    pressed: Option<bool>,
 }
 
 /// The pointer this whole method drives. **Not a synthetic entity we spawn** — unlike
@@ -477,188 +483,198 @@ pub(crate) fn current_pointer_location(
 /// applies them on the next frame's `PreUpdate`), so `just_pressed`/`just_released` work — see
 /// [`keyboard_method`] for why a direct `ButtonInput::press` doesn't.
 pub(crate) fn mouse_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+    let params: MouseParams = parse_params(params.0)?;
+    let target = pointer_target(world);
+    let xy = Vec2::new(params.x.unwrap_or(0.0), params.y.unwrap_or(0.0));
+    match params.input {
+        MouseInputKind::Button => {
+            let button = params.button.ok_or_else(|| invalid_params("missing button"))?;
+            mouse_button(world, target, &button, params.pressed.unwrap_or(true))
+        }
+        MouseInputKind::Motion => {
+            let delta = Vec2::new(params.dx.unwrap_or(0.0), params.dy.unwrap_or(0.0));
+            mouse_motion(world, target, delta)
+        }
+        MouseInputKind::MoveTo => mouse_move_to(world, target, xy),
+        MouseInputKind::Wheel => mouse_wheel(world, target, xy, params.unit.unwrap_or_default()),
+        MouseInputKind::Reset => mouse_reset(world, target),
+    }
+}
+
+/// `game/mouse` params (see [`mouse_method`]); flat for the same reason as [`GamepadParams`].
+/// `x`/`y` are the `move_to` position or the `wheel` amount.
+#[derive(serde::Deserialize)]
+struct MouseParams {
+    input: MouseInputKind,
+    button: Option<String>,
+    pressed: Option<bool>,
+    dx: Option<f32>,
+    dy: Option<f32>,
+    x: Option<f32>,
+    y: Option<f32>,
+    unit: Option<ScrollUnit>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MouseInputKind {
+    Button,
+    Motion,
+    MoveTo,
+    Wheel,
+    Reset,
+}
+
+/// `MouseScrollUnit` by name (`Line` — the default — or `Pixel`).
+#[derive(serde::Deserialize, serde::Serialize, Clone, Copy, Default)]
+enum ScrollUnit {
+    #[default]
+    Line,
+    Pixel,
+}
+
+/// `{"input": "button"}`.
+fn mouse_button(
+    world: &mut World,
+    target: Option<bevy::camera::NormalizedRenderTarget>,
+    name: &str,
+    pressed: bool,
+) -> BrpResult {
+    use bevy::input::ButtonState;
+    use bevy::input::mouse::MouseButtonInput;
+    use bevy::picking::pointer::{PointerAction, PointerInput};
+    let button =
+        parse_mouse_button(name).ok_or_else(|| invalid_params(format!("unknown button {name:?}")))?;
+    // A real `MouseButtonInput` message, not `ButtonInput::press`: the direct write
+    // loses `just_pressed` to `mouse_button_input_system`'s `clear()` (see
+    // `keyboard_method`'s doc comment — same schedule problem).
+    require_messages::<MouseButtonInput>(world, "InputPlugin")?;
+    let window = input_window(world);
+    world.write_message(MouseButtonInput {
+        button,
+        state: if pressed { ButtonState::Pressed } else { ButtonState::Released },
+        window,
+    });
+    if let (Some(pointer_button), Some(target)) = (mouse_button_to_pointer_button(button), target) {
+        let location = current_pointer_location(world, &target);
+        let action = if pressed {
+            PointerAction::Press(pointer_button)
+        } else {
+            PointerAction::Release(pointer_button)
+        };
+        world.write_message(PointerInput::new(AGENT_POINTER, location, action));
+    }
+    Ok(json!({"button": name, "pressed": pressed}))
+}
+
+/// `{"input": "motion"}`: a relative delta.
+fn mouse_motion(
+    world: &mut World,
+    target: Option<bevy::camera::NormalizedRenderTarget>,
+    delta: Vec2,
+) -> BrpResult {
+    use bevy::picking::pointer::{PointerAction, PointerInput};
+    // A direct `insert_resource(AccumulatedMouseMotion{..})` doesn't stick: Bevy's own
+    // `accumulate_mouse_motion_system` (bevy_input-0.19.0/src/mouse.rs:259-268)
+    // unconditionally overwrites this resource from `MouseMotion` events every frame
+    // ("reset to zero every frame", per its own doc comment) — it ran before our BRP
+    // write reached the world in one live test, wiping the value before an input
+    // crate's reader ever saw it (confirmed: `look_yaw` stayed exactly 0.0 after a
+    // `dx: 200` call that should have turned the camera). Writing a real `MouseMotion`
+    // event instead lets that system pick it up in its own scheduled slot, whichever
+    // frame that lands on — the same mechanism a real winit mouse-delta uses.
+    world.write_message(bevy::input::mouse::MouseMotion { delta });
+    if let Some(target) = target {
+        let mut location = current_pointer_location(world, &target);
+        location.position += delta;
+        world.write_message(PointerInput::new(AGENT_POINTER, location, PointerAction::Move { delta }));
+    }
+    Ok(json!({"dx": delta.x, "dy": delta.y}))
+}
+
+/// `{"input": "move_to"}`: an absolute position in screenshot pixel space.
+fn mouse_move_to(
+    world: &mut World,
+    target: Option<bevy::camera::NormalizedRenderTarget>,
+    position: Vec2,
+) -> BrpResult {
+    use bevy::picking::pointer::{Location, PointerAction, PointerInput};
+    let Some(target) = target else {
+        return Err(BrpError::internal(
+            "no pointer target (no offscreen target configured and no primary window)",
+        ));
+    };
+    let previous = current_pointer_location(world, &target);
+    let delta = position - previous.position;
+    let location = Location { target: previous.target, position };
+    world.write_message(PointerInput::new(AGENT_POINTER, location, PointerAction::Move { delta }));
+    Ok(json!({"x": position.x, "y": position.y}))
+}
+
+/// `{"input": "wheel"}`.
+fn mouse_wheel(
+    world: &mut World,
+    target: Option<bevy::camera::NormalizedRenderTarget>,
+    amount: Vec2,
+    unit: ScrollUnit,
+) -> BrpResult {
+    use bevy::input::mouse::MouseScrollUnit;
+    use bevy::input::touch::TouchPhase;
+    use bevy::picking::pointer::{PointerAction, PointerInput};
+    let scroll_unit = match unit {
+        ScrollUnit::Line => MouseScrollUnit::Line,
+        ScrollUnit::Pixel => MouseScrollUnit::Pixel,
+    };
+    let Vec2 { x, y } = amount;
+    // Same reasoning as `mouse_motion`: a real `MouseWheel` event, not a direct
+    // resource write, so `accumulate_mouse_scroll_system` computes
+    // `AccumulatedMouseScroll` on its own terms. `window: Entity::PLACEHOLDER` is safe
+    // here — that system never reads the field, it only exists for consumers that care
+    // which window received the scroll.
+    world.write_message(bevy::input::mouse::MouseWheel {
+        unit: scroll_unit,
+        x,
+        y,
+        window: Entity::PLACEHOLDER,
+        phase: TouchPhase::Moved,
+    });
+    if let Some(target) = target {
+        let location = current_pointer_location(world, &target);
+        let action = PointerAction::Scroll { unit: scroll_unit, x, y, phase: TouchPhase::Moved };
+        world.write_message(PointerInput::new(AGENT_POINTER, location, action));
+    }
+    Ok(json!({"x": x, "y": y, "unit": unit}))
+}
+
+/// `{"input": "reset"}`.
+fn mouse_reset(world: &mut World, target: Option<bevy::camera::NormalizedRenderTarget>) -> BrpResult {
     use bevy::input::ButtonState;
     use bevy::input::mouse::{
         AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButtonInput, MouseScrollUnit,
     };
-    use bevy::input::touch::TouchPhase;
     use bevy::picking::pointer::{PointerAction, PointerButton, PointerInput};
-
-    let Some(params) = params.0 else {
-        return Err(invalid_params("missing params"));
-    };
-    let input = params
-        .get("input")
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| invalid_params("missing params.input"))?;
-    let target = pointer_target(world);
-
-    match input {
-        "button" => {
-            let button_name = params
-                .get("button")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| invalid_params("missing params.button"))?;
-            let button = parse_mouse_button(button_name)
-                .ok_or_else(|| invalid_params(format!("unknown button {button_name:?}")))?;
-            let pressed = params
-                .get("pressed")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(true);
-            // A real `MouseButtonInput` message, not `ButtonInput::press`: the direct write
-            // loses `just_pressed` to `mouse_button_input_system`'s `clear()` (see
-            // `keyboard_method`'s doc comment — same schedule problem).
-            require_messages::<MouseButtonInput>(world, "InputPlugin")?;
-            let window = input_window(world);
-            world.write_message(MouseButtonInput {
-                button,
-                state: if pressed { ButtonState::Pressed } else { ButtonState::Released },
-                window,
-            });
-            if let (Some(pointer_button), Some(target)) =
-                (mouse_button_to_pointer_button(button), target)
-            {
-                let location = current_pointer_location(world, &target);
-                let action = if pressed {
-                    PointerAction::Press(pointer_button)
-                } else {
-                    PointerAction::Release(pointer_button)
-                };
-                world.write_message(PointerInput::new(AGENT_POINTER, location, action));
-            }
-            Ok(json!({"button": button_name, "pressed": pressed}))
-        }
-        "motion" => {
-            let dx = params.get("dx").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
-            let dy = params.get("dy").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
-            let delta = Vec2::new(dx, dy);
-            // A direct `insert_resource(AccumulatedMouseMotion{..})` doesn't stick: Bevy's own
-            // `accumulate_mouse_motion_system` (bevy_input-0.19.0/src/mouse.rs:259-268)
-            // unconditionally overwrites this resource from `MouseMotion` events every frame
-            // ("reset to zero every frame", per its own doc comment) — it ran before our BRP
-            // write reached the world in one live test, wiping the value before an input
-            // crate's reader ever saw it (confirmed: `look_yaw` stayed exactly 0.0 after a
-            // `dx: 200` call that should have turned the camera). Writing a real `MouseMotion`
-            // event instead lets that system pick it up in its own scheduled slot, whichever
-            // frame that lands on — the same mechanism a real winit mouse-delta uses.
-            world.write_message(bevy::input::mouse::MouseMotion { delta });
-            if let Some(target) = target {
-                let mut location = current_pointer_location(world, &target);
-                location.position += delta;
-                world.write_message(PointerInput::new(
-                    AGENT_POINTER,
-                    location,
-                    PointerAction::Move { delta },
-                ));
-            }
-            Ok(json!({"dx": dx, "dy": dy}))
-        }
-        "move_to" => {
-            let Some(target) = target else {
-                return Err(BrpError::internal(
-                    "no pointer target (no offscreen target configured and no primary window)",
-                ));
-            };
-            let x = params.get("x").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
-            let y = params.get("y").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
-            let previous = current_pointer_location(world, &target);
-            let position = Vec2::new(x, y);
-            let location = bevy::picking::pointer::Location {
-                target: previous.target,
-                position,
-            };
+    require_messages::<MouseButtonInput>(world, "InputPlugin")?;
+    let window = input_window(world);
+    let held: Vec<MouseButton> = effective_held::<MouseButton, MouseButtonInput>(world, |message| {
+        Some((message.button, message.state == ButtonState::Pressed))
+    });
+    let released = held.len();
+    for button in held {
+        world.write_message(MouseButtonInput { button, state: ButtonState::Released, window });
+    }
+    if let Some(target) = target {
+        let location = current_pointer_location(world, &target);
+        for button in [PointerButton::Primary, PointerButton::Secondary, PointerButton::Middle] {
             world.write_message(PointerInput::new(
                 AGENT_POINTER,
-                location,
-                PointerAction::Move {
-                    delta: position - previous.position,
-                },
+                location.clone(),
+                PointerAction::Release(button),
             ));
-            Ok(json!({"x": x, "y": y}))
         }
-        "wheel" => {
-            let x = params.get("x").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
-            let y = params.get("y").and_then(serde_json::Value::as_f64).unwrap_or(0.0) as f32;
-            let unit_name = params
-                .get("unit")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("Line");
-            let unit = match unit_name {
-                "Line" => MouseScrollUnit::Line,
-                "Pixel" => MouseScrollUnit::Pixel,
-                other => {
-                    return Err(invalid_params(format!(
-                        "unknown scroll unit {other:?} (expected Line|Pixel)"
-                    )));
-                }
-            };
-            // Same reasoning as `"motion"` above: a real `MouseWheel` event, not a direct
-            // resource write, so `accumulate_mouse_scroll_system` computes
-            // `AccumulatedMouseScroll` on its own terms. `window: Entity::PLACEHOLDER` is safe
-            // here — that system never reads the field, it only exists for consumers that care
-            // which window received the scroll.
-            world.write_message(bevy::input::mouse::MouseWheel {
-                unit,
-                x,
-                y,
-                window: Entity::PLACEHOLDER,
-                phase: TouchPhase::Moved,
-            });
-            if let Some(target) = target {
-                let location = current_pointer_location(world, &target);
-                world.write_message(PointerInput::new(
-                    AGENT_POINTER,
-                    location,
-                    PointerAction::Scroll {
-                        unit,
-                        x,
-                        y,
-                        phase: TouchPhase::Moved,
-                    },
-                ));
-            }
-            Ok(json!({"x": x, "y": y, "unit": unit_name}))
-        }
-        "reset" => {
-            require_messages::<MouseButtonInput>(world, "InputPlugin")?;
-            let window = input_window(world);
-            let held: Vec<MouseButton> =
-                effective_held::<MouseButton, MouseButtonInput>(world, |message| {
-                    Some((message.button, message.state == ButtonState::Pressed))
-                });
-            let released = held.len();
-            for button in held {
-                world.write_message(MouseButtonInput {
-                    button,
-                    state: ButtonState::Released,
-                    window,
-                });
-            }
-            if let Some(target) = target {
-                let location = current_pointer_location(world, &target);
-                for button in [
-                    PointerButton::Primary,
-                    PointerButton::Secondary,
-                    PointerButton::Middle,
-                ] {
-                    world.write_message(PointerInput::new(
-                        AGENT_POINTER,
-                        location.clone(),
-                        PointerAction::Release(button),
-                    ));
-                }
-            }
-            world.insert_resource(AccumulatedMouseMotion { delta: Vec2::ZERO });
-            world.insert_resource(AccumulatedMouseScroll {
-                unit: MouseScrollUnit::Line,
-                delta: Vec2::ZERO,
-            });
-            Ok(json!({"reset": true, "released": released}))
-        }
-        other => Err(invalid_params(format!(
-            "unknown input {other:?} (expected button|motion|move_to|wheel|reset)"
-        ))),
     }
+    world.insert_resource(AccumulatedMouseMotion { delta: Vec2::ZERO });
+    world.insert_resource(AccumulatedMouseScroll { unit: MouseScrollUnit::Line, delta: Vec2::ZERO });
+    Ok(json!({"reset": true, "released": released}))
 }
 
 pub(crate) fn parse_mouse_button(name: &str) -> Option<MouseButton> {

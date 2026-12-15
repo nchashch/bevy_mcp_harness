@@ -796,8 +796,9 @@ pub fn parse_crop(value: &Value) -> Option<[u32; 4]> {
     crate::brp::parse_crop(value)
 }
 
+/// An entity id param as the handlers parse it (`brp::EntityParam`).
 pub fn parse_entity_param(value: &Value) -> Result<Entity, BrpError> {
-    crate::brp::parse_entity_param("entity", value)
+    crate::brp::parse_params::<crate::brp::EntityParam>(Some(value.clone())).map(|param| param.0)
 }
 
 pub fn png_dimensions(bytes: &[u8]) -> Option<[u32; 2]> {
@@ -813,9 +814,10 @@ pub fn served_view(
 }
 
 /// `game/ui`'s filter, as `(clickable_only, text_contains)`.
-pub fn ui_filter(params: Option<&Value>) -> (bool, Option<String>) {
-    let filter = crate::brp::UiFilter::from_params(params);
-    (filter.clickable_only, filter.text_contains)
+pub fn ui_filter(params: Option<&Value>) -> Result<(bool, Option<String>), BrpError> {
+    let params = crate::brp::parse_params::<crate::brp::UiParams>(params.cloned())?;
+    let filter = crate::brp::UiFilter::from_params(&params);
+    Ok((filter.clickable_only, filter.text_contains))
 }
 
 pub fn logical_key(key: KeyCode, name: &str) -> (bevy::input::keyboard::Key, Option<String>) {

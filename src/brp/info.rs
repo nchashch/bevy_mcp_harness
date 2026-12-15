@@ -73,12 +73,7 @@ pub(crate) fn plan_check_method(
 ) -> BrpResult {
     use bevy::remote::RemoteMethods;
 
-    let calls = params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("calls"))
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| invalid_params("missing params.calls (array of method names or {method, params} objects)"))?;
+    let PlanCheckParams { calls } = parse_params(params.0)?;
 
     let methods = world.resource::<RemoteMethods>();
     let preconditions = world.resource::<GamePreconditions>();
@@ -87,7 +82,7 @@ pub(crate) fn plan_check_method(
     let mut all_ok = true;
     for call in calls {
         let (name, intended_params) = match call {
-            serde_json::Value::String(name) => (name.clone(), None),
+            serde_json::Value::String(name) => (name, None),
             obj @ serde_json::Value::Object(_) => (
                 obj.get("method")
                     .and_then(serde_json::Value::as_str)
@@ -134,6 +129,13 @@ pub(crate) fn plan_check_method(
     }
 
     Ok(json!({ "all_ok": all_ok, "calls": results }))
+}
+
+/// `game/plan_check` params: the intended calls. Entries stay raw JSON — a malformed entry is
+/// reported in its own result row, not as a failed request.
+#[derive(serde::Deserialize)]
+struct PlanCheckParams {
+    calls: Vec<serde_json::Value>,
 }
 
 /// `game/cameras` — lists every camera: entity id (usable as `game/screenshot`'s `camera`
@@ -288,15 +290,13 @@ pub(crate) fn entities_on_screen_data(
 /// camera into screenspace rects, sorted by depth (nearest first). Lets the agent correlate
 /// pixels on a screenshot to entity ids without OCR.
 pub(crate) fn entities_on_screen_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
-    let camera_entity = params
-        .0
-        .as_ref()
-        .and_then(|p| p.get("camera"))
-        .map(|value| parse_entity_param("camera", value))
-        .transpose()?;
-
-    let camera_entity = match camera_entity {
-        Some(entity) => entity,
+    #[derive(serde::Deserialize)]
+    struct EntitiesOnScreenParams {
+        camera: Option<EntityParam>,
+    }
+    let params: EntitiesOnScreenParams = parse_params(params.0)?;
+    let camera_entity = match params.camera {
+        Some(EntityParam(entity)) => entity,
         None => default_scene_camera(world).ok_or_else(|| {
             BrpError::internal(
                 "no active scene camera renders to the capture target (pass `camera`; \

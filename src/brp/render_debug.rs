@@ -74,6 +74,53 @@ pub(crate) fn resolve_camera(
     })
 }
 
+/// Starts a deferred overlay capture of `camera` (default: [`default_scene_camera`]) into
+/// `path`: [`runner`] applies the overlay, waits [`WARMUP_FRAMES`] and spawns the capture.
+pub(crate) fn begin_overlay_capture(
+    world: &mut World,
+    mode: RenderDebugMode,
+    camera: Option<Entity>,
+    path: PathBuf,
+) -> Result<(), BrpError> {
+    use bevy::core_pipeline::prepass::{
+        DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
+    };
+    let camera = resolve_camera(world, camera)?;
+    let has = |name: &str| match name {
+        "DepthPrepass" => world.get::<DepthPrepass>(camera).is_some(),
+        "NormalPrepass" => world.get::<NormalPrepass>(camera).is_some(),
+        "MotionVectorPrepass" => world.get::<MotionVectorPrepass>(camera).is_some(),
+        "DeferredPrepass" => world.get::<DeferredPrepass>(camera).is_some(),
+        _ => false,
+    };
+    let missing_prepasses =
+        required_prepasses(&mode).iter().copied().filter(|name| !has(name)).collect();
+    let previous_overlay = world.get::<RenderDebugOverlay>(camera).cloned();
+    world.insert_resource(PendingDebugView {
+        camera,
+        mode,
+        previous_overlay,
+        missing_prepasses,
+        capture: Some(EncodedCapture { path }),
+        frames_since_apply: 0,
+        overlay_applied: false,
+    });
+    Ok(())
+}
+
+/// Starts a deferred wireframe capture into `path`: turns on the global `WireframeConfig` now
+/// (remembering the host's), and [`wireframe_runner`] spawns the capture after warm-up.
+pub(crate) fn begin_wireframe_capture(world: &mut World, path: PathBuf) {
+    use bevy::pbr::wireframe::WireframeConfig;
+    let previous_config = world.get_resource::<WireframeConfig>().cloned();
+    world.insert_resource(WireframeConfig {
+        global: true,
+        default_color: Color::srgb(0.0, 1.0, 0.5),
+        ..Default::default()
+    });
+    world.insert_resource(PendingWireframeCapture { path, previous_config, frames_since_apply: 0 });
+}
+
 /// A deferred debug-view capture: the overlay is applied and the screenshot entity
 /// spawned [`WARMUP_FRAMES`] frames after the request (see the module docs).
 #[derive(Resource)]

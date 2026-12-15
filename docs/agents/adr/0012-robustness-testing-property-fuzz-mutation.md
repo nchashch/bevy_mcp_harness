@@ -50,7 +50,8 @@ is untrusted") makes the same call for a different input surface.
    screenshots directory are all treated as hostile. A handler answers with a result or a
    JSON-RPC error. Caller mistakes are `invalid params` (-32602); `internal error` (-32603)
    is for state the caller can't fix. A handler never panics on input. The rule to remember:
-   never call `Entity::from_bits` on caller input; use `brp::parse_entity_param`.
+   never call `Entity::from_bits` on caller input; use `brp::parse_entity_param` (since
+   the typed-params refactor: `brp::EntityParam`).
 2. **One in-process glue, `bevy_mcp_harness::fuzz`** (feature `fuzzing`, `#[doc(hidden)]`,
    not covered by semver). It provides:
    - `BrpHarness`, a render-less app built through the plugin's own `install` path (the same

@@ -33,11 +33,13 @@ file in the same change; do not append changelog entries. Release-facing changes
 - **Every network input is untrusted** (ADR 0012): BRP params and MCP arguments answer with a
   result or a JSON-RPC error, never a panic — a panic in a BRP handler kills the host app,
   and any web page can reach BRP. Caller mistakes are `invalid params` (-32602, the
-  `brp::invalid_params` helper), not `internal error`. **Never call `Entity::from_bits` on
-  caller input** (it panics on invalid bits — one request crashed the app): use
-  `brp::parse_entity_param`. A new method or tool gets hostile-input coverage for free from
-  the suites (they enumerate the registry and `tools/list`); a new parser or validator gets
-  a property in `tests/` and a branch in `fuzz::pure_target`.
+  `brp::invalid_params` helper), not `internal error`. A BRP method reads its params through
+  a typed struct and `brp::parse_params` (a wrongly typed field is an error naming the field,
+  never silently ignored). **Never call `Entity::from_bits` on caller input** (it panics on
+  invalid bits — one request crashed the app): an entity id field is a `brp::EntityParam`.
+  A new method or tool gets hostile-input coverage for free from the suites (they enumerate
+  the registry and `tools/list`); a new parser or validator gets a property in `tests/` and
+  a branch in `fuzz::pure_target`.
 - **MCP handlers never touch the Bevy `World`.** They run on a separate thread; all `World`
   access lives in BRP handler systems. A new tool that "just reads one component" still goes
   through BRP.

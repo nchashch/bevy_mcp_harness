@@ -101,6 +101,12 @@ with the bugs it found.
 
 - A zero-size `crop` (width or height 0 after rounding) is `invalid params`; it used to be
   served as a 1×1 image with a meaningless `coordinate_scale`.
+- BRP methods parse their params into typed structs. A wrongly typed field is now `invalid
+  params` naming the field (`refresh: invalid type: string "yes", expected a boolean`); it
+  used to be ignored silently (`"refresh": "yes"` was no refresh, `"dx": "a"` a zero move).
+  An explicit `null` reads as "not given" for every optional field (`"camera": null` is the
+  default camera; it used to be an error), and an unknown `input` kind lists the accepted
+  ones. `game/gamepad` rejects an axis `value` that overflows `f32`.
 - The published crate carries only the library, the example, the four documents
   `read_guide` serves, the changelog and the licenses (an `include` allowlist). Earlier
   packages also shipped the repository's agent workspace (`.aiwg/` with its activity log,

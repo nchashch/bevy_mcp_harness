@@ -80,7 +80,10 @@ base64 = "0.22"
 # can be cropped (`imageops::crop_imm`) and PNG-encoded here.
 image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
-serde = "1"
+serde = { version = "1", features = ["derive"] }
+# Names the offending field in a BRP `invalid params` error (`brp::parse_params`). Already in
+# the tree through axum (rmcp's HTTP transport).
+serde_path_to_error = "0.1"
 schemars = "1.0"
 # Render-debug views (`render_debug` feature): `bevy_dev_tools`' overlay reads prepass/gbuffer
 # textures, so it needs the render-pipeline crates — none of which pull winit/wayland.

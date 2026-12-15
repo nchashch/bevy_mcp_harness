@@ -58,21 +58,52 @@ pub(crate) fn invalid_params(message: impl ToString) -> BrpError {
     }
 }
 
+const ENTITY_ID: &str = "an entity id as game/cameras / game/ui report it (a u64)";
+
 /// An entity id from the network: a u64 (or its decimal string) as `to_bits` produced it.
 /// Uses `Entity::try_from_bits` — `Entity::from_bits` **panics** on bits that aren't a valid
 /// entity (e.g. an index of `u32::MAX`), and a panic in a BRP handler takes the whole app down:
 /// one request with `{"camera": 18446744069414584320}` crashed the game (found while scoping
 /// the fuzz harness). Never call `from_bits` on caller input.
-pub(crate) fn parse_entity_param(name: &str, value: &serde_json::Value) -> Result<Entity, BrpError> {
+fn entity_from_value(value: &serde_json::Value) -> Option<Entity> {
     value
         .as_u64()
         .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
         .and_then(Entity::try_from_bits)
-        .ok_or_else(|| {
-            invalid_params(format!(
-                "{name} must be an entity id as game/cameras / game/ui report it (a u64)"
-            ))
-        })
+}
+
+/// An entity id param in a typed params struct (see [`parse_params`]): only valid ids
+/// deserialize (see `entity_from_value`), so `from_bits` is never reached with caller input.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EntityParam(pub(crate) Entity);
+
+impl<'de> serde::Deserialize<'de> for EntityParam {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = <serde_json::Value as serde::Deserialize>::deserialize(deserializer)?;
+        entity_from_value(&value)
+            .map(EntityParam)
+            .ok_or_else(|| serde::de::Error::custom(format!("expected {ENTITY_ID}, got {value}")))
+    }
+}
+
+/// A method's params as its typed struct (one per method, next to its handler). Absent or
+/// `null` params read as `{}`, so a method whose fields are all optional takes none. A mismatch
+/// is `invalid params` naming the field — `refresh: invalid type: string "yes", expected a
+/// boolean` — where the hand-rolled `params.get(..)` chains this replaced silently ignored a
+/// wrongly typed optional field. Unknown fields are ignored (hosts and older agents may send
+/// extras). Optional fields are `Option`s, so an explicit `null` means "not given".
+pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
+    params: Option<serde_json::Value>,
+) -> Result<T, BrpError> {
+    let value = match params {
+        None | Some(serde_json::Value::Null) => json!({}),
+        Some(value) => value,
+    };
+    serde_path_to_error::deserialize(value).map_err(|err| {
+        let path = err.path().to_string();
+        let err = err.into_inner();
+        invalid_params(if path == "." { err.to_string() } else { format!("{path}: {err}") })
+    })
 }
 
 fn hash_value(value: &serde_json::Value) -> u64 {
