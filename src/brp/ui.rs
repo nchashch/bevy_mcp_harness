@@ -84,8 +84,8 @@ impl UiFilter {
 /// part (`clipped: true` when cut), and not at all when scrolled fully out of view. Reporting
 /// the layout rect sent a click at a scrolled-out list row onto whatever was drawn there.
 ///
-/// `interaction` mirrors `Interaction`, which the harness drives on the offscreen target
-/// (`headless::drive_offscreen_interaction` — upstream only does it for windows). The
+/// `interaction` mirrors `Interaction`, which the harness drives from the agent pointer
+/// (`headless::drive_pointer_interaction` — upstream follows only a window's OS cursor). The
 /// picking-backed fields (`pointer_hovered`, `hovered_entities`) are the other headless
 /// hover signal.
 ///

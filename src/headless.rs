@@ -290,10 +290,10 @@ pub fn keep_ui_camera_drawn_last(
     }
 }
 
-/// What [`drive_offscreen_interaction`] last wrote per node, and when — so a value it re-writes
+/// What [`drive_pointer_interaction`] last wrote per node, and when — so a value it re-writes
 /// unchanged keeps its old change tick (see the system's doc comment).
 #[derive(Resource, Default)]
-pub(crate) struct OffscreenInteraction {
+pub(crate) struct PointerInteraction {
     #[expect(
         deprecated,
         reason = "drives the deprecated Interaction on purpose; see below"
@@ -306,13 +306,19 @@ pub(crate) struct OffscreenInteraction {
     reset_next: Vec<Entity>,
 }
 
-/// Drives `bevy_ui::Interaction` for UI nodes on the offscreen capture target from the mocked
-/// pointer, as `ui_focus_system` does for nodes on a window. Upstream's system only considers
-/// cameras rendering to a window; on an image target it never sees a cursor, so `Interaction`
-/// stayed `None`, and the classic button pattern — `Query<&Interaction, Changed<Interaction>>`
-/// matching `Pressed`, the way most bevy games written before 0.20 handle clicks — never fired:
-/// `click_node` "clicked" and the game did nothing (found playing a test game through the MCP
-/// tools). `Interaction` is deprecated in bevy 0.20, but games still ship it.
+/// Drives `bevy_ui::Interaction` for UI nodes on the pointer's target — the offscreen capture
+/// image, else the primary window — from the agent pointer. Upstream's `ui_focus_system` reads
+/// only a *window's OS cursor*: on an image target it never sees one, and in a window it never
+/// sees the agent's pointer, so `Interaction` never followed the agent and the classic button
+/// pattern — `Query<&Interaction, Changed<Interaction>>` matching `Pressed`, the way most bevy
+/// games written before 0.20 handle clicks — never fired: `click_node` "clicked" and the game
+/// did nothing (found playing a test game offscreen, then again in a window). `Interaction` is
+/// deprecated in bevy 0.20, but games still ship it.
+///
+/// In a window the agent pointer is bevy_picking's `PointerId::Mouse`, which the real mouse
+/// moves too, and the left button is the real one plus the agent's — so a person's clicks come
+/// out as upstream's, and the agent's as well. A window pointer is in logical pixels; the hit
+/// test is physical.
 ///
 /// Mirrors upstream's rules: the topmost hovered nodes (in `UiStack` order, through
 /// `FocusPolicy::Pass` until a `Block`; a node without a `FocusPolicy` blocks) become `Hovered`,
@@ -328,24 +334,36 @@ pub(crate) struct OffscreenInteraction {
     deprecated,
     reason = "drives the deprecated Interaction on purpose; see above"
 )]
-pub(crate) fn drive_offscreen_interaction(world: &mut World) {
+pub(crate) fn drive_pointer_interaction(world: &mut World) {
+    use bevy::camera::NormalizedRenderTarget;
     use bevy::ui::{CalculatedClip, ComputedUiTargetCamera, FocusPolicy, Interaction, UiStack};
-    let Some(target) = world
-        .get_resource::<CaptureTarget>()
-        .map(|target| target.0.id())
-    else {
+    let Some(target) = crate::brp::pointer_target(world) else {
         return;
+    };
+    let primary_window = world
+        .query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
+        .single(world)
+        .ok();
+    let same = |a: &NormalizedRenderTarget, b: &NormalizedRenderTarget| match (a, b) {
+        (NormalizedRenderTarget::Image(a), NormalizedRenderTarget::Image(b)) => {
+            a.handle.id() == b.handle.id()
+        }
+        (NormalizedRenderTarget::Window(a), NormalizedRenderTarget::Window(b)) => {
+            a.entity() == b.entity()
+        }
+        _ => false,
     };
     let cameras: Vec<Entity> = world
         .query::<(Entity, &RenderTarget)>()
         .iter(world)
         .filter(|(_, render_target)| {
             render_target
-                .as_image()
-                .is_some_and(|image| image.id() == target)
+                .normalize(primary_window)
+                .is_some_and(|normalized| same(&normalized, &target))
         })
         .map(|(entity, _)| entity)
         .collect();
+    let scale = crate::brp::pointer_scale(world, &target);
     let pointer = world
         .query::<(
             &bevy::picking::pointer::PointerId,
@@ -353,7 +371,8 @@ pub(crate) fn drive_offscreen_interaction(world: &mut World) {
         )>()
         .iter(world)
         .find(|(id, _)| **id == crate::brp::AGENT_POINTER)
-        .and_then(|(_, location)| location.location.as_ref().map(|location| location.position));
+        .and_then(|(_, location)| location.location.as_ref().map(|location| location.position))
+        .map(|position| position * scale);
     let (just_pressed, just_released) =
         world
             .get_resource::<ButtonInput<MouseButton>>()
@@ -369,7 +388,7 @@ pub(crate) fn drive_offscreen_interaction(world: &mut World) {
         .unwrap_or_default();
 
     let mut memory = world
-        .remove_resource::<OffscreenInteraction>()
+        .remove_resource::<PointerInteraction>()
         .unwrap_or_default();
     let mut desired: bevy::ecs::entity::EntityHashMap<Interaction> = Default::default();
     let mut hovered: Vec<(Entity, bool, bool)> = Vec::new(); // (entity, has Interaction, blocks)

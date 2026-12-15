@@ -616,23 +616,59 @@ fn target_center(world: &mut World, target: &bevy::camera::NormalizedRenderTarge
     }
 }
 
-/// The pointer's current position, read back from its own `PointerLocation` component so a
-/// relative `"motion"` move (below) computes the right new absolute position — falls back to
-/// the target's center if nothing has moved it yet this session.
+/// The pointer's current position **in screenshot pixels** (physical), read back from its own
+/// `PointerLocation` component so a relative `"motion"` move (below) computes the right new
+/// absolute position — falls back to the target's center if nothing has moved it yet this
+/// session.
+///
+/// Every position the harness exchanges with an agent is physical: screenshots, `game/ui`
+/// rects and the entity tables share that space. bevy_picking keeps a *window* pointer in
+/// logical pixels (an image target's scale is 1), so positions cross that boundary through
+/// [`pointer_scale`] here and in [`to_picking`] — writing physical pixels to a window pointer
+/// put every click at twice the distance on a scale-2 display, off the window.
 pub(crate) fn current_pointer_location(
     world: &mut World,
     target: &bevy::camera::NormalizedRenderTarget,
 ) -> bevy::picking::pointer::Location {
     use bevy::picking::pointer::{Location, PointerLocation};
     let mut query = world.query::<(&bevy::picking::pointer::PointerId, &PointerLocation)>();
-    query
+    let found = query
         .iter(world)
         .find(|(id, _)| **id == AGENT_POINTER)
-        .and_then(|(_, loc)| loc.location.clone())
-        .unwrap_or(Location {
+        .and_then(|(_, loc)| loc.location.clone());
+    match found {
+        Some(mut location) => {
+            location.position *= pointer_scale(world, &location.target);
+            location
+        }
+        None => Location {
             target: target.clone(),
             position: target_center(world, target),
-        })
+        },
+    }
+}
+
+/// Physical pixels per bevy_picking pointer unit on `target`: the window's scale factor for a
+/// window, 1 for an image.
+pub(crate) fn pointer_scale(
+    world: &mut World,
+    target: &bevy::camera::NormalizedRenderTarget,
+) -> f32 {
+    let bevy::camera::NormalizedRenderTarget::Window(window) = target else {
+        return 1.0;
+    };
+    world
+        .get::<Window>(window.entity())
+        .map_or(1.0, |window| window.resolution.scale_factor())
+}
+
+/// A physical-pixel location (the harness's space) as bevy_picking expects it on its target.
+fn to_picking(
+    world: &mut World,
+    mut location: bevy::picking::pointer::Location,
+) -> bevy::picking::pointer::Location {
+    location.position /= pointer_scale(world, &location.target);
+    location
 }
 
 /// `game/mouse` — mocks real mouse button/motion/wheel/cursor-position state. Buttons and
@@ -754,6 +790,7 @@ fn mouse_button(
     });
     if let (Some(pointer_button), Some(target)) = (mouse_button_to_pointer_button(button), target) {
         let location = current_pointer_location(world, &target);
+        let location = to_picking(world, location);
         let action = if pressed {
             PointerAction::Press(pointer_button)
         } else {
@@ -784,10 +821,14 @@ fn mouse_motion(
     if let Some(target) = target {
         let mut location = current_pointer_location(world, &target);
         location.position += delta;
+        let scale = pointer_scale(world, &location.target);
+        let location = to_picking(world, location);
         world.write_message(PointerInput::new(
             AGENT_POINTER,
             location,
-            PointerAction::Move { delta },
+            PointerAction::Move {
+                delta: delta / scale,
+            },
         ));
     }
     Ok(json!({"dx": delta.x, "dy": delta.y}))
@@ -811,10 +852,14 @@ fn mouse_move_to(
         target: previous.target,
         position,
     };
+    let scale = pointer_scale(world, &location.target);
+    let location = to_picking(world, location);
     world.write_message(PointerInput::new(
         AGENT_POINTER,
         location,
-        PointerAction::Move { delta },
+        PointerAction::Move {
+            delta: delta / scale,
+        },
     ));
     Ok(json!({"x": position.x, "y": position.y}))
 }
@@ -848,6 +893,7 @@ fn mouse_wheel(
     });
     if let Some(target) = target {
         let location = current_pointer_location(world, &target);
+        let location = to_picking(world, location);
         let action = PointerAction::Scroll {
             unit: scroll_unit,
             x,
@@ -885,6 +931,7 @@ fn mouse_reset(
     }
     if let Some(target) = target {
         let location = current_pointer_location(world, &target);
+        let location = to_picking(world, location);
         for button in [
             PointerButton::Primary,
             PointerButton::Secondary,

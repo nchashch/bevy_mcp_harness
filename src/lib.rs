@@ -600,11 +600,11 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     // Tags captured log entries with their frame (the buffer exists when the host's
     // LogPlugin took `log_capture_layer`).
     app.add_systems(First, logs::update_log_frame);
-    // Classic `Interaction` buttons on the offscreen target (see the system's doc comment).
-    app.init_resource::<headless::OffscreenInteraction>();
+    // Classic `Interaction` buttons under the agent pointer (see the system's doc comment).
+    app.init_resource::<headless::PointerInteraction>();
     app.add_systems(
         PreUpdate,
-        headless::drive_offscreen_interaction.after(bevy::ui::UiSystems::Focus),
+        headless::drive_pointer_interaction.after(bevy::ui::UiSystems::Focus),
     );
     app.add_systems(Last, brp::advance_frame_step);
 

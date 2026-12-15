@@ -7,7 +7,8 @@
 //! that is enough for an agent to read the score and every entity.
 //!
 //! ```sh
-//! cargo run --example arena_2d -- --render      # screenshots; render-less works too
+//! cargo run --example arena_2d                  # a window: play it yourself, or let an agent
+//! cargo run --example arena_2d -- --offscreen    # no window; --no-render: no GPU either
 //! ```
 //!
 //! What an agent does with it (MCP tools; `enable_tools {"groups":["world","time","scene"]}`
@@ -65,13 +66,16 @@ struct ScoreText;
 #[reflect(Resource)]
 struct Score(u32);
 
+const TITLE: &str = "arena_2d — bevy_mcp_harness demo";
+
 fn main() {
-    let mut app = host::host_app(|_| {});
-    if !std::env::args().any(|arg| arg == "--render") {
+    let mut app = host::host_app(TITLE, |_| {});
+    if host::mode() == host::Mode::NoRender {
         // A render-less host has no SpritePlugin: sprites get no `Aabb`.
         app.add_plugins(bevy::sprite::SpritePlugin);
     }
-    app.register_type::<Score>()
+    app.insert_resource(ClearColor(Color::srgb(0.07, 0.07, 0.09)))
+        .register_type::<Score>()
         .register_type::<Enemy>()
         .init_state::<Phase>()
         .register_type_state::<Phase>()
@@ -90,7 +94,25 @@ fn main() {
 }
 
 fn setup(mut commands: Commands) {
-    commands.spawn((Camera2d, Name::new("camera")));
+    // The whole 1280 × 800 arena stays in view in a window of any shape (1 unit = 1 px at
+    // 1280 × 800, the offscreen size).
+    commands.spawn((
+        Camera2d,
+        Name::new("camera"),
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: bevy::camera::ScalingMode::AutoMin {
+                min_width: 1280.0,
+                min_height: 800.0,
+            },
+            ..OrthographicProjection::default_2d()
+        }),
+    ));
+    // The arena floor: the player's reach (±620 × ±380, plus its half-size) made visible.
+    commands.spawn((
+        Name::new("arena_floor"),
+        Sprite::from_color(Color::srgb(0.2, 0.21, 0.25), Vec2::new(1280.0, 800.0)),
+        Transform::from_xyz(0.0, 0.0, -1.0),
+    ));
     commands.spawn((
         ScoreText,
         Text::new(""),
@@ -235,21 +257,26 @@ fn hud(
 }
 
 fn game_over_banner(mut commands: Commands) {
-    commands.spawn((
-        DespawnOnExit(Phase::GameOver),
-        Text::new("GAME OVER - press R"),
-        TextFont {
-            font_size: FontSize::Px(48.0),
-            ..default()
-        },
-        TextColor(Color::srgb(1.0, 0.3, 0.3)),
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(380),
-            top: px(360),
-            ..default()
-        },
-    ));
+    commands
+        .spawn((
+            DespawnOnExit(Phase::GameOver),
+            Node {
+                position_type: PositionType::Absolute,
+                width: percent(100),
+                height: percent(100),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_child((
+            Text::new("GAME OVER - press R"),
+            TextFont {
+                font_size: FontSize::Px(48.0),
+                ..default()
+            },
+            TextColor(Color::srgb(1.0, 0.3, 0.3)),
+        ));
 }
 
 fn restart(keys: Res<ButtonInput<KeyCode>>, mut next: ResMut<NextState<Phase>>) {

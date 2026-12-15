@@ -6,8 +6,8 @@ Date: 2026-12-15
 
 Accepted — implemented: `game/time` + `step_frames` (`src/brp/time.rs`), `game/find` /
 `game/inspect` / `game/set` (`src/brp/world.rs`), `game/type`, widget state and clipping in
-`game/ui`, `headless::drive_offscreen_interaction`, and the three demo games played by
-`tests/demos.rs`.
+`game/ui`, `headless::drive_offscreen_interaction` (now `drive_pointer_interaction`, which
+covers windows too), and the three demo games played by `tests/demos.rs`.
 
 ## Context
 

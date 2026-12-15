@@ -2,13 +2,14 @@
 //!
 //! Mouse motion looks around (yaw on the player body, pitch on its child camera); WASD walks
 //! relative to the view. Left click fires a ray from the screen center: a hit target cube
-//! despawns. One more target (the blue orb) reacts to cursor picking instead
-//! (`PointerClick`), like a point-and-click object. E within 3 m of the door opens it;
+//! despawns. One more target (the blue orb) also reacts to cursor picking (`PointerClick`),
+//! like a point-and-click object. In the window, a click grabs the mouse and Esc releases it. E within 3 m of the door opens it;
 //! standing on the exit pad behind it wins. `game/state`: `targets_hit`, `won`,
 //! `player_position`.
 //!
 //! ```sh
-//! cargo run --example fps_3d -- --render        # render-less works too (no screenshots)
+//! cargo run --example fps_3d                    # a window: play it yourself, or let an agent
+//! cargo run --example fps_3d -- --offscreen      # no window; --no-render: no GPU either
 //! ```
 //!
 //! What an agent does with it (MCP tools; `enable_tools {"groups":["scene","time"]}` lists
@@ -53,8 +54,10 @@ struct Progress {
     won: bool,
 }
 
+const TITLE: &str = "fps_3d — bevy_mcp_harness demo";
+
 fn main() {
-    let mut app = host::host_app(|config| {
+    let mut app = host::host_app(TITLE, |config| {
         config.state_snapshot = Some(Arc::new(|world: &mut World| {
             let progress = world.resource::<Progress>();
             let (hit, won) = (progress.targets_hit, progress.won);
@@ -73,6 +76,7 @@ fn main() {
             Update,
             (look, walk, shoot, use_door, animate_door, win, hud).chain(),
         )
+        .add_systems(Update, grab_mouse)
         .run();
 }
 
@@ -161,7 +165,8 @@ fn setup(
         );
         commands.entity(target).insert(Target);
     }
-    // Cursor-picked target.
+    // Cursor-picked target. It is a `Target` too, so a person with the mouse grabbed (the
+    // cursor pinned) can shoot it; the observer is the point-and-click path agents test.
     let blue = spawn(
         &mut commands,
         "blue_orb",
@@ -169,7 +174,7 @@ fn setup(
         Color::srgb(0.2, 0.3, 1.0),
         Transform::from_xyz(-3.0, 0.5, 2.0),
     );
-    commands.entity(blue).observe(
+    commands.entity(blue).insert(Target).observe(
         |click: On<bevy::picking::events::PointerClick>,
          mut commands: Commands,
          mut progress: ResMut<Progress>| {
@@ -208,8 +213,9 @@ fn setup(
     commands.spawn((
         Node {
             position_type: PositionType::Absolute,
-            left: px(637),
-            top: px(397),
+            left: percent(50),
+            top: percent(50),
+            margin: UiRect::new(px(-3), px(0), px(-3), px(0)),
             width: px(6),
             height: px(6),
             ..default()
@@ -293,6 +299,31 @@ fn shoot(
     {
         commands.entity(*entity).despawn();
         progress.targets_hit += 1;
+    }
+}
+
+/// A person plays with the mouse grabbed: a click into the focused window grabs it (hidden,
+/// locked in place, so motion turns the view instead of leaving the window), Esc releases it.
+/// Only a focused window grabs: an agent clicking over MCP into a window in the background
+/// never takes the person's mouse.
+fn grab_mouse(
+    mouse: Res<ButtonInput<MouseButton>>,
+    keys: Res<ButtonInput<KeyCode>>,
+    mut window: Query<
+        (&Window, &mut bevy::window::CursorOptions),
+        With<bevy::window::PrimaryWindow>,
+    >,
+) {
+    let Ok((window, mut cursor)) = window.single_mut() else {
+        return;
+    };
+    if mouse.just_pressed(MouseButton::Left) && window.focused {
+        cursor.grab_mode = bevy::window::CursorGrabMode::Locked;
+        cursor.visible = false;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        cursor.grab_mode = bevy::window::CursorGrabMode::None;
+        cursor.visible = true;
     }
 }
 

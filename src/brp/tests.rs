@@ -2207,3 +2207,62 @@ fn the_screenshot_sidecar_carries_the_ui_and_marks_tables_for_anchors() {
     let _ = std::fs::remove_file(&path);
     let _ = std::fs::remove_file(path.with_extension("json"));
 }
+
+/// A window pointer is logical in bevy_picking, everything the agent sees is physical: on a
+/// scale-2 window, `move_to` (200, 100) must reach picking as (100, 50), and the pointer must
+/// read back as (200, 100). Writing physical pixels put every agent click in a window at twice
+/// the distance — off the window (found playing `quest_3d` in a window on a HiDPI display).
+#[test]
+fn a_window_pointer_takes_logical_pixels_and_reads_back_physical() {
+    use bevy::ecs::message::Messages;
+    use bevy::ecs::system::RunSystemOnce;
+    use bevy::picking::pointer::{PointerAction, PointerId, PointerInput, PointerLocation};
+    let mut world = World::new();
+    world.init_resource::<Messages<PointerInput>>();
+    world.init_resource::<Messages<bevy::input::mouse::MouseMotion>>();
+    // A `PointerId`'s insert hook registers it here.
+    world.init_resource::<bevy::picking::pointer::PointerMap>();
+    let mut window = Window::default();
+    window.resolution =
+        bevy::window::WindowResolution::new(640, 400).with_scale_factor_override(2.0);
+    world.spawn((window, bevy::window::PrimaryWindow));
+    let pointer = world
+        .spawn((PointerId::Mouse, PointerLocation::default()))
+        .id();
+
+    let moved = world
+        .run_system_once_with(
+            super::mouse_method,
+            Some(json!({"input": "move_to", "x": 200, "y": 100})),
+        )
+        .expect("the system runs");
+    assert_eq!(
+        moved.expect("move_to succeeds"),
+        json!({"x": 200.0, "y": 100.0})
+    );
+    let messages = world.resource::<Messages<PointerInput>>();
+    let sent: Vec<&PointerInput> = messages.iter_current_update_messages().collect();
+    assert_eq!(sent.len(), 1, "one pointer move");
+    assert_eq!(
+        sent[0].location.position,
+        Vec2::new(100.0, 50.0),
+        "logical on the window"
+    );
+    let PointerAction::Move { delta } = sent[0].action else {
+        panic!("a move: {:?}", sent[0].action);
+    };
+    // From the window's center (320, 200 physical → the fallback) to (200, 100): (-120, -100)
+    // physical, halved.
+    assert_eq!(delta, Vec2::new(-60.0, -50.0));
+
+    // bevy_picking stores what it was sent; the harness reads it back in its own space.
+    let location = sent[0].location.clone();
+    world.get_mut::<PointerLocation>(pointer).unwrap().location = Some(location.clone());
+    let target = location.target.clone();
+    let read = super::current_pointer_location(&mut world, &target);
+    assert_eq!(
+        read.position,
+        Vec2::new(200.0, 100.0),
+        "physical, like the screenshot"
+    );
+}

@@ -394,7 +394,18 @@ repeat, layouts and modifiers producing text). The
 harness's BRP/MCP surfaces work identically in a windowed host —
 `game/state`, `game/screenshot` (falls back to the primary window when no
 offscreen target exists), `game/keyboard`/`game/gamepad`, all BRP queries;
-`game/mouse` targets the window's pixel space.
+`game/mouse` targets the window's pixel space (physical pixels, like the
+screenshot, on any display scale).
+
+**A person may be playing the same window.** The demo games open a window by
+default, and a person can play it with their own keyboard and mouse while you
+drive it. You share one pointer and one set of keys and buttons: their mouse
+over the window moves your pointer, and their key presses mix with your held
+keys. So a `step_frames` recording can include moves you didn't make, and
+`click_node`/`click_entity` can refuse because the pointer moved after they
+placed it (retry). `time_control` pauses their game too: resume it when you're
+done. When a result doesn't add up, check `logs` for events you didn't cause
+before deciding it's a bug.
 
 This section was learned on a real Sway (wlroots) session with two monitors;
 take the specifics with a grain of salt on a different compositor, but the

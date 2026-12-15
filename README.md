@@ -112,8 +112,11 @@ game itself, so it needs no other setup.
 To try it without your own game, run one of the [demo games](#demo-games):
 
 ```sh
-cargo run --example menu_ui -- --render
+cargo run --example menu_ui
 ```
+
+The game opens in a normal window. You can play it with your own keyboard and mouse while the
+agent plays it too.
 
 ## What an agent can do
 
@@ -191,11 +194,22 @@ walkthroughs in CI, so they stay true.
 | `fps_3d` | First-person room: shoot targets, open a door, reach the exit | Cameras, `aim_at`, clicking 3D objects with `click_entity`, stepping a walk |
 | `quest_3d` | Third-person castle courtyard: dodge goblins, find the key, open the gate (the screenshot at the top) | The default state snapshot of a reflected game, mesh picking, setting up a test with `set_value`, the log as a record of a run, annotated captures |
 
+Each opens a window you can play with a keyboard and mouse, and an agent can play the same
+window over MCP at the same time. Two flags run them without a window, the way an agent runs
+a game in CI:
+
 ```sh
-cargo run --example menu_ui -- --render    # renders offscreen, so screenshots work
-cargo run --example arena_2d               # no --render: no GPU needed, no screenshots
-cargo run --example headless               # the minimal reference host, heavily commented
+cargo run --example quest_3d                    # a window: play it yourself, or let an agent
+cargo run --example quest_3d -- --offscreen     # no window: GPU rendering into an image, screenshots work
+cargo run --example arena_2d -- --no-render     # no window, no GPU, no screenshots
+cargo run --example headless                    # the minimal reference host, heavily commented
 ```
+
+Controls: `menu_ui` is played with the mouse (Esc pauses during play). `arena_2d` and
+`quest_3d` move with WASD or the arrow keys, and R restarts after the game ends; in `quest_3d`,
+click the chest. In `fps_3d`, click into the window to capture the mouse, look with the mouse,
+walk with WASD, shoot with the left button, open the door with E, and release the mouse with
+Esc.
 
 ## Running without a window (headless)
 

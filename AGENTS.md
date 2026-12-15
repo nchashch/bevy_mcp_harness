@@ -144,7 +144,8 @@ Both work after the plugin was added as a normal cargo dependency — no forking
 cargo build --examples                 # the lib + examples/headless.rs + the demo games
 cargo run -q --example headless        # render-less host: no wgpu, no window
 cargo run -q --example headless -- --render   # + render plugins (real Vulkan, offscreen)
-cargo run -q --example menu_ui -- --render    # also arena_2d, fps_3d, quest_3d (render-less without)
+cargo run -q --example menu_ui                # also arena_2d, fps_3d, quest_3d: a window, human-playable
+cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); --no-render: no GPU
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 scripts/fuzz.sh <brp|pure> [seconds]   # cargo-fuzz (nightly + cargo-fuzz installed)
 scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
@@ -198,8 +199,9 @@ demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"
 the Screenshots section, `tools/call annotate` with an anchored `<rect>` on a capture
 writes `<capture>-annotated.png` with the box where the sidecar says (render-less too, on a
 PNG placed in the screenshots dir). For UI, input, time or world changes, also run `tests/demos.rs` and
-play the touched demo `--render` (a screenshot of `fps_3d` right after start shows the scene,
-not only the HUD).
+play the touched demo `--offscreen` (a screenshot of `fps_3d` right after start shows the scene,
+not only the HUD) and in its window (the default), where a person and the agent share the
+pointer.
 
 Operational notes for agent-driven sessions: run the example as a supervised background process
 and gate on port 15702 listening; **a stale process from a previous run holds the ports** — its
@@ -276,11 +278,12 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   inert without winit, sized like the target. bevy's click-to-focus (`PointerFocusPlugin`)
   requests focus only with one present — a clicked text field never focused, so typing went
   nowhere — and bevy_picking casts no mesh/sprite ray without one.
-- **Classic `Interaction` on the offscreen target** (`headless::drive_offscreen_interaction`,
-  `PreUpdate` after `UiSystems::Focus`): upstream's `ui_focus_system` only updates
-  `Interaction` for window cameras, so classic `Button`+`Interaction` menus — most existing
-  games — never fired. The driver re-derives it from the agent pointer and the mocked left
-  button with upstream's rules (`UiStack` top-down, `FocusPolicy` Pass/Block, clip-aware hit
+- **Classic `Interaction` under the agent pointer** (`headless::drive_pointer_interaction`,
+  `PreUpdate` after `UiSystems::Focus`): upstream's `ui_focus_system` follows only a window's
+  OS cursor — never an image target, never the agent's pointer in a window — so classic
+  `Button`+`Interaction` menus, most existing games, never fired for the agent. The driver
+  re-derives it for the pointer's target (the offscreen image, else the primary window) from
+  the agent pointer and the left button with upstream's rules (`UiStack` top-down, `FocusPolicy` Pass/Block, clip-aware hit
   test, Pressed held until release), writing only real transitions so `Changed<Interaction>`
   fires once per press.
 - The agent cursor overlay (`brp/cursor.rs`): spawns only while an offscreen target exists; recolors
@@ -312,9 +315,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `accumulate_mouse_motion_system` overwrites the `Accumulated*` resources every frame; a
   direct `insert_resource` is wiped before any reader sees it (confirmed live: `dx: 200`
   produced zero look rotation).
-- **`bevy_ui::Interaction` on the offscreen target is the harness's**: upstream resets every
-  off-window node to `None` each frame, so `drive_offscreen_interaction` runs *after*
-  `UiSystems::Focus` and rewrites it. An unchanged value is written with
+- **`bevy_ui::Interaction` under the agent pointer is the harness's**: upstream resets every
+  off-window node to `None` each frame (and in a window follows only the OS cursor), so
+  `drive_pointer_interaction` runs *after* `UiSystems::Focus` and rewrites it. In a window
+  the agent pointer is bevy_picking's `PointerId::Mouse`, which the real mouse moves too, so a
+  person's clicks still come out as upstream's. An unchanged value is written with
   `bypass_change_detection` and its stored tick restored — otherwise upstream's reset plus
   this rewrite flagged `Changed<Interaction>` every frame and a classic button fired on every
   frame of a hover. The game sees one `Pressed` transition per click (`tests/network.rs`
@@ -405,6 +410,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   message in one frame (Shift down, key down/up, Shift up per character), so `just_pressed`
   fires once per key in order; characters outside the table go out as
   `KeyCode::Unidentified` with the character as logical key and text.
+- **Agent positions are physical pixels; a window pointer is logical.** Screenshots, `game/ui`
+  rects and the entity tables are physical; bevy_picking keeps a window's `PointerLocation` in
+  logical pixels. `brp::pointer_scale` converts at that boundary (`current_pointer_location`
+  reads physical, `to_picking` writes logical, `Move` deltas too) — writing physical pixels
+  put every agent click at twice the distance on a scale-2 display, off the window.
 - **Mouse pointer target** = offscreen image if present, else the primary window
   (`WindowRef::Primary.normalize(Some(entity))` — `NormalizedWindowRef` is a private-field
   newtype over `Entity`, not an enum). `move_to` errors when neither exists.
@@ -451,6 +461,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 
 ## Known limitations
 
+- In a window, the agent and a person share one pointer (bevy_picking's `PointerId::Mouse`)
+  and one left button: moving the real mouse over the window moves the agent's pointer.
+  `click_node`/`click_entity` re-check the hover before pressing and refuse rather than
+  misclick; a retry once the real mouse is still works.
 - In render-less hosts, `game/screenshot` cannot work by definition — it returns a descriptive
   error; don't "fix" it to return an empty image.
 - Without a snapshot hook, `game/state` is the default snapshot — states and reflected

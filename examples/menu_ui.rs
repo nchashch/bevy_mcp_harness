@@ -7,8 +7,8 @@
 //! checks its UI actions against.
 //!
 //! ```sh
-//! cargo run --example menu_ui                   # render-less: UI layout + picking, no GPU
-//! cargo run --example menu_ui -- --render       # + offscreen rendering, screenshots
+//! cargo run --example menu_ui                   # a window: play it yourself, or let an agent
+//! cargo run --example menu_ui -- --offscreen     # no window; --no-render: no GPU either
 //! ```
 //!
 //! What an agent does with it (MCP tools; the README's walkthrough has the responses):
@@ -23,7 +23,7 @@
 //!   down; `click_node {"text_contains":"Level 7"}` once it is visible.
 //! - `click_node {"text_contains":"Fullscreen"}`, then `ui_tree {"clickable_only":true}` — a
 //!   re-read after a change is a `diff`: the checkbox row, not the whole menu.
-//! - `screenshot {"marks":true}` (`--render`) — every clickable element numbered on the image.
+//! - `screenshot {"marks":true}` (not with `--no-render`) — every clickable element numbered on the image.
 //! - `game_assert [{"source":"game_state","path":"player_name","op":"eq","value":"Bob 7!"}]`.
 #[path = "shared/host.rs"]
 mod host;
@@ -65,8 +65,10 @@ struct NameField;
 #[derive(Component)]
 struct Hud;
 
+const TITLE: &str = "menu_ui — bevy_mcp_harness demo";
+
 fn main() {
-    let mut app = host::host_app(|config| {
+    let mut app = host::host_app(TITLE, |config| {
         config.state_snapshot = Some(Arc::new(|world: &mut World| {
             let settings = world.resource::<Settings>();
             let (volume, fullscreen, level) =

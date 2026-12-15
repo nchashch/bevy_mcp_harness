@@ -1,5 +1,5 @@
 //! The demo games (`examples/menu_ui.rs`, `arena_2d.rs`, `fps_3d.rs`, `quest_3d.rs`), played over MCP the
-//! way their doc comments describe: each test launches the built example render-less on free
+//! way their doc comments describe: each test launches the built example render-less (`--no-render`) on free
 //! ports and drives it through the real MCP listener, checking every action against the
 //! game's own state. The examples are the documentation of what an agent can do; this keeps
 //! that documentation true.
@@ -75,6 +75,7 @@ async fn launch(name: &str) -> Demo {
     let (brp, mcp) = (free_port(), free_port());
     let child = Command::new(example_binary(name))
         .args([
+            "--no-render",
             "--brp-port",
             &brp.to_string(),
             "--mcp-port",

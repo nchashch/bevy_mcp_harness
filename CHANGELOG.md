@@ -106,6 +106,14 @@ with the bugs it found.
 
 ### Fixed
 
+- **The agent's mouse missed in a window on a HiDPI display**: positions were written to
+  bevy_picking in physical pixels, which it reads as logical for a window — on a scale-2
+  display every `move_to`, `click_node` and `click_entity` landed at twice the distance,
+  off the window. Positions now convert at that boundary (offscreen images were unaffected).
+- **Classic `Button` + `Interaction` menus ignored the agent in a window**: upstream follows
+  only the OS cursor there. The harness's `Interaction` driver, which already did this on the
+  offscreen image, now covers the primary window too; a person's own clicks are unchanged.
+
 - **Classic `Button` + `Interaction` menus never fired on the offscreen target** (upstream
   `ui_focus_system` only updates `Interaction` for window cameras), while `click_node`
   reported success. The harness now drives `Interaction` there with upstream's rules, and a
@@ -200,6 +208,11 @@ with the bugs it found.
   reset now reports `released` like the keyboard and gamepad resets.
 
 ### Changed
+
+- The demo games open a window by default, playable with a keyboard and mouse while an agent
+  plays over MCP: `--offscreen` renders without a window (the old `--render`), `--no-render`
+  runs without a GPU (the old default). `fps_3d` captures the mouse on a click (Esc releases
+  it), and the games fit windows of any shape.
 
 - The unchanged suppression of `game/ui` and `game/screenshot/get`, and the new log cursor,
   are kept per MCP session (BRP callers: a `client` param) and, for `game/ui`, per filter.

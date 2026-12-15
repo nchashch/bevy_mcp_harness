@@ -5,12 +5,13 @@
 //! patrol the grass and chase the hero when it comes within 5 m — each touch costs a heart.
 //! The gate key (gold ring) lies by the crates; with it, the castle gate opens when the hero
 //! walks up to it; through the gate is the win. The chest by the tower opens with a click
-//! (+50 gold). WASD/arrows move (4 m/s); R restarts after a game over. The game registers no
+//! (+50 gold). WASD/arrows move (4 m/s); R restarts after a game over or a win. The game registers no
 //! `game/state` hook: its `Quest` resource and `Phase` state are reflected, so the default
 //! snapshot shows them.
 //!
 //! ```sh
-//! cargo run --example quest_3d -- --render      # screenshots; render-less works too
+//! cargo run --example quest_3d                  # a window: play it yourself, or let an agent
+//! cargo run --example quest_3d -- --offscreen    # no window; --no-render: no GPU either
 //! ```
 //!
 //! What an agent does with it (MCP tools; `enable_tools {"groups":["scene","world","time","report"]}`
@@ -104,8 +105,10 @@ const GATE_Z: f32 = -12.0;
 const CAMERA_OFFSET: Vec3 = Vec3::new(0.0, 8.5, 11.0);
 const CAMERA_LOOK: Vec3 = Vec3::new(0.0, 1.5, -6.0);
 
+const TITLE: &str = "quest_3d — bevy_mcp_harness demo";
+
 fn main() {
-    let mut app = host::host_app(|_| {});
+    let mut app = host::host_app(TITLE, |_| {});
     app.add_plugins(MeshPickingPlugin)
         .register_type::<Quest>()
         .register_type::<Goblin>()
@@ -132,7 +135,7 @@ fn main() {
             Update,
             (spin_key, animate_gate, animate_chest, follow_camera, hud),
         )
-        .add_systems(Update, restart.run_if(in_state(Phase::GameOver)))
+        .add_systems(Update, restart.run_if(not(in_state(Phase::Playing))))
         .run();
 }
 
@@ -183,7 +186,7 @@ fn setup_world(
     p.spawn(
         c,
         Some("grass"),
-        Plane3d::default().mesh().size(80.0, 80.0),
+        Plane3d::default().mesh().size(160.0, 160.0),
         matte(Color::srgb(0.30, 0.46, 0.22)),
         Transform::IDENTITY,
     );
@@ -203,7 +206,7 @@ fn setup_world(
     p.spawn(
         c,
         Some("moat"),
-        Cuboid::new(60.0, 0.06, 3.4),
+        Cuboid::new(120.0, 0.06, 3.4),
         water,
         Transform::from_xyz(0.0, 0.01, -8.0),
     );
@@ -224,17 +227,18 @@ fn setup_world(
         );
     }
 
-    // The castle wall, crenellated, with a 4 m gateway between two towers.
+    // The castle wall, crenellated, with a 4 m gateway between two towers; long enough to
+    // fade into the fog at either side of the widest window.
     let stone = Color::srgb(0.58, 0.55, 0.50);
     for side in [-1.0f32, 1.0] {
         p.spawn(
             c,
             None,
-            Cuboid::new(18.0, 5.0, 1.4),
+            Cuboid::new(48.0, 5.0, 1.4),
             matte(stone),
-            Transform::from_xyz(side * 11.0, 2.5, GATE_Z),
+            Transform::from_xyz(side * 26.0, 2.5, GATE_Z),
         );
-        for i in 0..9 {
+        for i in 0..24 {
             let x = side * (2.8 + i as f32 * 2.0);
             p.spawn(
                 c,
@@ -484,8 +488,12 @@ fn spawn_actors(
     meshes: ResMut<Assets<Mesh>>,
     materials: Option<ResMut<Assets<StandardMaterial>>>,
     mut quest: ResMut<Quest>,
+    mut chests: Query<&mut Chest>,
 ) {
     *quest = Quest::default();
+    for mut chest in &mut chests {
+        chest.open = false;
+    }
     let mut paint = Paint { meshes, materials };
     let p = &mut paint;
     let c = &mut commands;
@@ -625,7 +633,9 @@ fn setup_hud(mut commands: Commands) {
                 },
             ));
             panel.spawn((
-                Text::new("Find the key, open the castle gate"),
+                Text::new(
+                    "Find the key, open the castle gate  |  WASD: move  |  click: open chests",
+                ),
                 TextFont {
                     font_size: FontSize::Px(16.0),
                     ..default()
@@ -817,7 +827,7 @@ fn hud(quest: Res<Quest>, phase: Res<State<Phase>>, mut text: Single<&mut Text, 
     );
     let status = match phase.get() {
         Phase::Playing => "",
-        Phase::Won => "   YOU WIN",
+        Phase::Won => "   YOU WIN - press R",
         Phase::GameOver => "   GAME OVER - press R",
     };
     text.0 = format!(

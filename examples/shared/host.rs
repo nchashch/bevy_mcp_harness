@@ -1,6 +1,11 @@
-//! The host composition the demo games (`menu_ui`, `arena_2d`, `fps_3d`) share — the same one
-//! `examples/headless.rs` spells out with comments: render-less by default (no GPU, no
-//! window; screenshots unavailable), `--render` for real offscreen GPU rendering.
+//! The host composition the demo games (`menu_ui`, `arena_2d`, `fps_3d`, `quest_3d`) share.
+//! Three modes ([`Mode`]):
+//! - default — a real window: a person plays with keyboard and mouse while an agent drives the
+//!   same game over MCP; screenshots are captures of the window.
+//! - `--offscreen` — GPU rendering into an image, no window (what `examples/headless.rs`
+//!   `--render` spells out with comments): agent-only, screenshots work.
+//! - `--no-render` — no GPU, no window, no screenshots (`tests/demos.rs`, CI).
+//!
 //! `--brp-port` / `--mcp-port` move the listeners (`McpHarnessConfig::from_env`).
 use std::time::Duration;
 
@@ -21,11 +26,54 @@ fn log_plugin() -> bevy::log::LogPlugin {
     }
 }
 
+/// How the demo runs: chosen by `--offscreen` / `--no-render`, a window otherwise.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Window,
+    Offscreen,
+    NoRender,
+}
+
+pub fn mode() -> Mode {
+    let flag = |name: &str| std::env::args().any(|arg| arg == name);
+    if flag("--no-render") {
+        Mode::NoRender
+    } else if flag("--offscreen") {
+        Mode::Offscreen
+    } else {
+        Mode::Window
+    }
+}
+
 /// The app with the harness added; `customize` sets the game's hooks (`state_snapshot`, …).
-pub fn host_app(customize: impl FnOnce(&mut McpHarnessConfig)) -> App {
-    let render = std::env::args().any(|arg| arg == "--render");
+/// `title` names the window.
+pub fn host_app(title: &str, customize: impl FnOnce(&mut McpHarnessConfig)) -> App {
+    let mode = mode();
     let mut app = App::new();
-    if render {
+    if mode == Mode::Window {
+        // The full DefaultPlugins: winit opens the window and reads the real keyboard, mouse
+        // and gamepads. Same logical size as the offscreen target, so coordinates in the
+        // walkthroughs carry over. The game keeps running at full rate unfocused, so an agent
+        // can drive it while the window sits behind a terminal.
+        app.add_plugins(DefaultPlugins.set(log_plugin()).set(WindowPlugin {
+            primary_window: Some(Window {
+                title: title.to_owned(),
+                resolution: (DEFAULT_OFFSCREEN_SIZE.x, DEFAULT_OFFSCREEN_SIZE.y).into(),
+                ..default()
+            }),
+            ..default()
+        }))
+        .insert_resource(bevy::winit::WinitSettings {
+            focused_mode: bevy::winit::UpdateMode::Continuous,
+            unfocused_mode: bevy::winit::UpdateMode::Continuous,
+        });
+        let config = McpHarnessConfig {
+            offscreen: bevy_mcp_harness::OffscreenMode::Windowed,
+            ..McpHarnessConfig::from_env()
+        };
+        return finish(app, config, customize);
+    }
+    if mode == Mode::Offscreen {
         // DefaultPlugins minus winit (no window to open) and pipelined rendering (breaks under
         // ScheduleRunnerPlugin), plus a primary `Window` entity: bevy_picking casts no ray
         // without one, even for the offscreen target the harness renders to.
@@ -75,11 +123,19 @@ pub fn host_app(customize: impl FnOnce(&mut McpHarnessConfig)) -> App {
     app.add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
         1.0 / 60.0,
     )));
-    let mut config = McpHarnessConfig {
+    let config = McpHarnessConfig {
         offscreen: bevy_mcp_harness::OffscreenMode::Owned(DEFAULT_OFFSCREEN_SIZE),
-        no_render: !render,
+        no_render: mode == Mode::NoRender,
         ..McpHarnessConfig::from_env()
     };
+    finish(app, config, customize)
+}
+
+fn finish(
+    mut app: App,
+    mut config: McpHarnessConfig,
+    customize: impl FnOnce(&mut McpHarnessConfig),
+) -> App {
     customize(&mut config);
     app.add_plugins(BevyMcpHarnessPlugin { config });
     app
