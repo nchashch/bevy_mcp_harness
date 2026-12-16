@@ -11,38 +11,12 @@ The design history behind these changes lives in
 
 ## [Unreleased]
 
-### Fixed
-
-- `annotate`: an attribute set both directly and in `style` (`stroke-width="3"
-  style="stroke-width:0"`) was written twice, so the sanitized overlay was not
-  well-formed XML and usvg refused it. It is now written once, with the `style`
-  value (CSS precedence). Found by fuzzcheck.
-- A screenshot asked for as the game starts came back all black: the capture waited for
-  compiling pipelines, but before the renderer's first frames none are queued yet. It now
-  also waits for the first three rendered frames (seen at frame 1 on lavapipe, where those
-  frames take seconds).
-
-### Testing
-
-- Fuzzing runs four drivers — cargo-fuzz, honggfuzz, fuzzcheck and test-fuzz (AFL++) —
-  over three targets, nightly. The new `mcp` target drives the served app through both
-  real listeners: tool calls with fuzzed arguments, raw JSON-RPC, hostile headers, raw BRP
-  bodies, with every request answered in time and a panic on any thread a crash. Findings
-  are encrypted with `age` before upload (`scripts/fuzz-triage.sh` decrypts and replays
-  them), and `cache.yml` builds each fuzz driver's and the mutants' dependencies once
-  instead of in every job (ADR 0017).
-- `tests/render.rs` runs the capture path on a Vulkan device — CI uses lavapipe, Mesa's
-  software Vulkan: the start-up capture, the `depth`, `normals` and `wireframe` views, a
-  camera capture (the cameras put back), marks (on the served view only) and the physics
-  view (the collider gizmos for one capture). The lib tests complete captures without a
-  device by firing `ScreenshotCaptured` themselves, covering the encode and every
-  restore. The demo games stop on SIGINT, so their coverage counts.
-
 ## [0.5.0] - 2026-12-16
 
 Fixes from [review_0001](docs/agents/reviews/review_0001.md) and
 [review_0002](docs/agents/reviews/review_0002.md) (finding ids in brackets), and
-robustness testing ([ADR 0012](docs/agents/adr/0012-robustness-testing-property-fuzz-mutation.md))
+robustness testing ([ADR 0012](docs/agents/adr/0012-robustness-testing-property-fuzz-mutation.md),
+[ADR 0017](docs/agents/adr/0017-four-fuzz-drivers-mcp-target-sealed-findings.md))
 with the bugs it found.
 
 ### Security
@@ -272,6 +246,14 @@ with the bugs it found.
   key, button or gamepad input held. Resets now apply the frame's pending input messages
   first (found by the `brp` fuzz target; its crash inputs are committed seeds). The mouse
   reset now reports `released` like the keyboard and gamepad resets.
+- `annotate`: an attribute set both directly and in `style` (`stroke-width="3"
+  style="stroke-width:0"`) was written twice, so the sanitized overlay was not
+  well-formed XML and usvg refused it. It is now written once, with the `style`
+  value (CSS precedence). Found by fuzzcheck.
+- A screenshot asked for as the game starts came back all black: the capture waited for
+  compiling pipelines, but before the renderer's first frames none are queued yet. It now
+  also waits for the first three rendered frames (seen at frame 1 on lavapipe, where those
+  frames take seconds).
 
 ### Changed
 
@@ -336,6 +318,22 @@ with the bugs it found.
   foreign `Host` headers (`bevy_remote` checks neither), so a web page can drive a running
   harness build; the MCP listener rejects them [A07]. Agent docs updated for bevy 0.20, the
   test suite, the 16-tool list and the session-based MCP transport [A16].
+
+### Testing
+
+- Fuzzing runs four drivers — cargo-fuzz, honggfuzz, fuzzcheck and test-fuzz (AFL++) —
+  over three targets, nightly. The new `mcp` target drives the served app through both
+  real listeners: tool calls with fuzzed arguments, raw JSON-RPC, hostile headers, raw BRP
+  bodies, with every request answered in time and a panic on any thread a crash. Findings
+  are encrypted with `age` before upload (`scripts/fuzz-triage.sh` decrypts and replays
+  them), and `cache.yml` builds each fuzz driver's and the mutants' dependencies once
+  instead of in every job (ADR 0017).
+- `tests/render.rs` runs the capture path on a Vulkan device — CI uses lavapipe, Mesa's
+  software Vulkan: the start-up capture, the `depth`, `normals` and `wireframe` views, a
+  camera capture (the cameras put back), marks (on the served view only) and the physics
+  view (the collider gizmos for one capture). The lib tests complete captures without a
+  device by firing `ScreenshotCaptured` themselves, covering the encode and every
+  restore. The demo games stop on SIGINT, so their coverage counts.
 
 ## [0.4.0] - 2026-10-09
 
