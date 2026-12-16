@@ -1,0 +1,28 @@
+[package]
+name = "bevy_mcp_harness_fuzzcheck"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# The same harnesses as `../libfuzzer`, driven by fuzzcheck (its own coverage sensor over
+# `-C instrument-coverage`). Run with `scripts/fuzz-fuzzcheck.sh <target>`.
+
+[dependencies.bevy_mcp_harness]
+path = "../../.."
+features = ["fuzzing"]
+
+[dev-dependencies]
+fuzzcheck = "0.13"
+
+# Not a member of any parent workspace.
+[workspace]
+members = ["."]
+
+# Vendored (copied from bevy_markup's testing/fuzz/fuzzcheck/vendor): fuzzcheck 0.13.0's
+# `fuzzcheck_mutators_derive` uses let-chains under edition 2021, which no longer compiles
+# on a current nightly; the three crates are bumped to edition 2024 (and
+# `feature(no_coverage)` is now `coverage_attribute`).
+[patch.crates-io]
+fuzzcheck = { path = "vendor/fuzzcheck" }
+fuzzcheck_mutators_derive = { path = "vendor/fuzzcheck_mutators_derive" }
+fuzzcheck_common = { path = "vendor/fuzzcheck_common" }

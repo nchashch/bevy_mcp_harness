@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "read_guide", "arguments": {"guide": "playtest", "section": "6"}}}

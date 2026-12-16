@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 17, "method": "tools/call", "params": {"name": "find_entities", "arguments": {"name": "Play"}}}

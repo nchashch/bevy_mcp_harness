@@ -879,14 +879,34 @@ impl Sanitizer {
         if name == "title" || name == "desc" {
             return Ok(());
         }
-        let mut attributes: Vec<(String, String)> = Vec::new();
+        // (name, value, from `style`). One entry per name: a `style` declaration wins over
+        // the presentation attribute in either order, and a later declaration over an
+        // earlier one — CSS precedence. Writing both made the output a duplicate attribute,
+        // which is not well-formed XML (a fuzzcheck finding: `stroke-width="3"` with
+        // `style="stroke-width:0"`).
+        let mut attributes: Vec<(String, String, bool)> = Vec::new();
+        fn set(
+            attributes: &mut Vec<(String, String, bool)>,
+            name: &str,
+            value: String,
+            style: bool,
+        ) {
+            match attributes
+                .iter_mut()
+                .find(|(existing, ..)| existing == name)
+            {
+                Some(entry) if style || !entry.2 => *entry = (name.to_owned(), value, style),
+                Some(_) => {}
+                None => attributes.push((name.to_owned(), value, style)),
+            }
+        }
         for attribute in node.attributes() {
             let (attr_name, value) = (attribute.name(), attribute.value());
             match attribute.namespace() {
                 Some(XML_NS)
                     if attr_name == "space" && ["preserve", "default"].contains(&value) =>
                 {
-                    attributes.push(("xml:space".to_owned(), value.to_owned()));
+                    set(&mut attributes, "xml:space", value.to_owned(), false);
                     continue;
                 }
                 Some(_) => {
@@ -918,7 +938,12 @@ impl Sanitizer {
                             format!("<{name}> style property {property:?} is not allowed")
                         })?;
                         check_value(&property, kind, property_value)?;
-                        attributes.push((property, property_value.trim().to_owned()));
+                        set(
+                            &mut attributes,
+                            &property,
+                            property_value.trim().to_owned(),
+                            true,
+                        );
                     }
                 }
                 other => {
@@ -926,11 +951,11 @@ impl Sanitizer {
                         format!("<{name}> attribute {other:?} is not allowed (see the annotate tool's description for the list)")
                     })?;
                     check_value(other, kind, value)?;
-                    attributes.push((other.to_owned(), value.trim().to_owned()));
+                    set(&mut attributes, other, value.trim().to_owned(), false);
                 }
             }
         }
-        if attributes.iter().any(|(attr, value)| {
+        if attributes.iter().any(|(attr, value, _)| {
             attr == "opacity" && number(value, 0.0, 1.0).is_some_and(|v| v < 1.0)
         }) {
             self.layers += 1;
@@ -942,7 +967,7 @@ impl Sanitizer {
         }
         self.out.push('<');
         self.out.push_str(name);
-        for (attr, value) in &attributes {
+        for (attr, value, _) in &attributes {
             self.out.push(' ');
             self.out.push_str(attr);
             self.out.push_str("=\"");

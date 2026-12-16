@@ -1,0 +1,140 @@
+# Builds the dependency caches the scheduled workflows restore, once per dependency or
+# toolchain change instead of once per job: `mutants` for the mutation shards (mutants.yml),
+# `fuzz` for the cargo-fuzz jobs and `fuzz-<driver>` for the other fuzz drivers' jobs
+# (nightly.yml). Consumers only restore (`save-if: false`) and warn on a miss.
+#
+# Runs on every push to main and daily before the schedules. When the exact cache already
+# exists it only restores it (a minute or two): that skips the build and keeps the entry
+# from GitHub's 7-day eviction.
+#
+# rust-cache keys on the toolchain version, every CARGO*/RUST*/CC* variable set when it
+# runs, and the manifests and lockfiles. A consumer hits the cache only if all of these
+# match its producer: keep each job's `env` and toolchain equal to its consumer's.
+name: Build caches
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 1 * * *"
+  workflow_dispatch:
+
+# Least privilege: jobs only read the repository (checkout). Caches use the Actions runtime
+# token, which this doesn't govern.
+permissions:
+  contents: read
+
+concurrency:
+  group: build-caches
+  cancel-in-progress: false
+
+jobs:
+  mutants:
+    name: Mutants build (the groups' test binaries)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: # = mutants.yml
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - id: cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: mutants
+      - name: Install system dependencies (Bevy/linux compile-time)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev
+      # What every group's baseline builds (scripts/mutants.sh; features from
+      # .cargo/mutants.toml): with this cache no shard compiles a dependency.
+      - name: Build what the mutants baselines build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          cargo test --no-run --features fuzzing --lib \
+            --test mcp_properties --test network --test brp_robustness \
+            --test input_model --test fuzz_corpus --test arbtest
+
+  fuzz:
+    name: cargo-fuzz build (pinned nightly, ASan)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env: # = nightly.yml
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      BEVY_MCP_HARNESS_NIGHTLY: nightly-2026-09-09 # = nightly.yml
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.BEVY_MCP_HARNESS_NIGHTLY }}
+      - id: cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fuzz
+          workspaces: testing/fuzz/libfuzzer
+      - name: Install ALSA headers (bevy_remote → bevy_dev_tools → bevy_audio)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+      - uses: taiki-e/install-action@v2
+        if: steps.cache.outputs.cache-hit != 'true'
+        with:
+          tool: cargo-fuzz
+      # `cargo fuzz build` builds every target with the flags `cargo fuzz run`
+      # (scripts/fuzz-libfuzzer.sh) uses, so the dependencies match.
+      - name: Build the fuzz targets
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo "+$BEVY_MCP_HARNESS_NIGHTLY" fuzz build --fuzz-dir testing/fuzz/libfuzzer --target "$host"
+
+  fuzz-drivers:
+    name: ${{ matrix.driver }} build (pinned nightly)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env: # = nightly.yml
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      BEVY_MCP_HARNESS_NIGHTLY: nightly-2026-09-09 # = nightly.yml
+    strategy:
+      fail-fast: false
+      matrix:
+        include: # = nightly.yml `fuzz-drivers`
+          - driver: honggfuzz
+            workspaces: testing/fuzz/honggfuzz -> hfuzz_target
+          - driver: fuzzcheck
+            workspaces: testing/fuzz/fuzzcheck
+          - driver: test-fuzz
+            workspaces: testing/fuzz/test-fuzz
+            # AFL++ as `cargo afl config --build` leaves it.
+            directories: ~/.local/share/afl.rs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.BEVY_MCP_HARNESS_NIGHTLY }}
+      - id: cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fuzz-${{ matrix.driver }}
+          workspaces: ${{ matrix.workspaces }}
+          cache-directories: ${{ matrix.directories }}
+      - name: Install the build dependencies
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev \
+            ${{ matrix.driver == 'honggfuzz' && 'binutils-dev libunwind-dev liblzma-dev' || '' }}
+      # The driver's cargo subcommands (into ~/.cargo/bin, which rust-cache saves) and every
+      # target, built as scripts/fuzz-<driver>.sh runs it.
+      - name: Install the driver's tools and build its targets
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: scripts/fuzz-setup.sh ${{ matrix.driver }}

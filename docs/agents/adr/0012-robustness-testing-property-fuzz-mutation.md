@@ -4,6 +4,10 @@ Date: 2026-12-15
 
 ## Status
 
+Two of its rejections ("all four fuzz drivers", "sealed findings") are superseded by
+[ADR 0017](./0017-four-fuzz-drivers-mcp-target-sealed-findings.md), which also adds an `mcp`
+target and build caches. The rest stands.
+
 Accepted — implemented: the `fuzzing` feature (`src/fuzz.rs`), six integration suites under
 `tests/`, two cargo-fuzz targets in `testing/fuzz/libfuzzer/`, `scripts/fuzz.sh` and
 `scripts/mutants.sh`, and the `ci.yml` / `nightly.yml` / `mutants.yml` workflows.

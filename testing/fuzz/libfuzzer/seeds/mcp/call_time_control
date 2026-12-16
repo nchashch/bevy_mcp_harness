@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 20, "method": "tools/call", "params": {"name": "time_control", "arguments": {"action": "pause"}}}

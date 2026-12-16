@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 24, "method": "tools/call", "params": {"name": "game_assert", "arguments": {"expect": [{"path": "play_presses", "op": "==", "value": 0}]}}}

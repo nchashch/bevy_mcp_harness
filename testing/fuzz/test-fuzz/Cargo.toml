@@ -1,0 +1,24 @@
+[package]
+name = "bevy_mcp_harness_test_fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# The same harnesses as `../libfuzzer`, as test-fuzz targets (AFL++ via cargo-afl). Run
+# with `scripts/fuzz-test-fuzz.sh <target>`.
+
+[dependencies.bevy_mcp_harness]
+path = "../../.."
+features = ["fuzzing"]
+
+[dev-dependencies]
+serde = "1"
+test-fuzz = "8.1"
+
+# Not a member of any parent workspace.
+[workspace]
+members = ["."]
+
+# Bevy is slow unoptimized; AFL builds the tests in this profile.
+[profile.test]
+opt-level = 2

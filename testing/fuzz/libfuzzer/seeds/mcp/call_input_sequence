@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 23, "method": "tools/call", "params": {"name": "input_sequence", "arguments": {"steps": [{"keyboard": {"key": "KeyA", "pressed": true}}, {"wait_ms": 10}]}}}

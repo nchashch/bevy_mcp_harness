@@ -11,8 +11,9 @@
 //!   same methods, same registry, same headless machinery; no HTTP listeners), a small scene
 //!   (3D camera, a named entity, a clickable UI button), and [`BrpHarness::call`], which runs a
 //!   registered method exactly as `bevy_remote` does (`run_system_with` on its `SystemId`).
-//! - [`brp_target`] / [`pure_target`]: the two fuzz entry points, each checking its
-//!   invariants with `assert!` (a fuzzer reports a panic as a finding).
+//! - [`brp_target`] / [`pure_target`] / [`mcp_target`]: the three fuzz entry points, each
+//!   checking its invariants with `assert!` (a fuzzer reports a panic as a finding). The MCP
+//!   one serves the app on loopback ports and drives both listeners over HTTP.
 //! - Thin `pub` wrappers over the crate-internal parsers and validators.
 
 use std::cell::RefCell;
@@ -156,13 +157,19 @@ fn harness_config(screenshots_dir: &std::path::Path) -> McpHarnessConfig {
 /// with both listeners on the given loopback ports, frames at ~60 Hz, on its own thread for
 /// the rest of the process. For tests that attack the HTTP surfaces themselves.
 pub fn spawn_server(brp_port: u16, mcp_port: u16) {
+    spawn_server_at(brp_port, mcp_port, std::time::Duration::from_millis(16));
+}
+
+/// [`spawn_server`] with a given wait between frames (the MCP fuzz target runs 1 ms frames:
+/// every BRP call waits for a frame).
+fn spawn_server_at(brp_port: u16, mcp_port: u16, frame: std::time::Duration) {
     std::thread::Builder::new()
         .name("fuzz-served-app".into())
         .spawn(move || {
             let screenshots_dir = fresh_screenshots_dir();
             let mut app = render_less_app();
             app.add_plugins((
-                bevy::app::ScheduleRunnerPlugin::run_loop(std::time::Duration::from_millis(16)),
+                bevy::app::ScheduleRunnerPlugin::run_loop(frame),
                 crate::BevyMcpHarnessPlugin {
                     config: McpHarnessConfig {
                         brp_port,
@@ -629,6 +636,386 @@ pub fn brp_target(data: &[u8]) {
             "reset left mouse buttons held"
         );
     });
+}
+
+// ---------------------------------------------------------------------------
+// The MCP target: the served app over loopback HTTP
+// ---------------------------------------------------------------------------
+
+/// The served app the MCP target drives: one per process, with one MCP session that has
+/// every tool group listed.
+struct McpFuzz {
+    runtime: tokio::runtime::Runtime,
+    client: reqwest::Client,
+    mcp: String,
+    brp: String,
+    session: String,
+    tools: Vec<String>,
+    next_id: std::sync::atomic::AtomicU64,
+}
+
+/// How long one MCP or BRP request may take before the target reports a hang. The tools'
+/// own waits are capped first ([`cap_waits`]), so nothing legitimate comes near it.
+const MCP_FUZZ_REQUEST: std::time::Duration = std::time::Duration::from_secs(20);
+
+impl McpFuzz {
+    fn get() -> &'static McpFuzz {
+        static FUZZ: std::sync::OnceLock<McpFuzz> = std::sync::OnceLock::new();
+        FUZZ.get_or_init(McpFuzz::start)
+    }
+
+    fn start() -> McpFuzz {
+        // A panic on any thread is a finding: the app's (a BRP handler), rmcp's tasks (an MCP
+        // handler) or this one. Panics off the fuzzer's thread would otherwise only end that
+        // thread or task, and the fuzzer would never see them.
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            previous(info);
+            std::process::abort();
+        }));
+        let free_port = || {
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|listener| listener.local_addr())
+                .map(|address| address.port())
+                .expect("a free loopback port")
+        };
+        let (brp_port, mcp_port) = (free_port(), free_port());
+        spawn_server_at(brp_port, mcp_port, std::time::Duration::from_millis(1));
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a tokio runtime");
+        let client = reqwest::Client::builder()
+            .timeout(MCP_FUZZ_REQUEST)
+            .build()
+            .expect("an HTTP client");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        for port in [brp_port, mcp_port] {
+            while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "port {port} never listened"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        let mut fuzz = McpFuzz {
+            runtime,
+            client,
+            mcp: format!("http://127.0.0.1:{mcp_port}/mcp"),
+            brp: format!("http://127.0.0.1:{brp_port}"),
+            session: String::new(),
+            tools: Vec::new(),
+            next_id: std::sync::atomic::AtomicU64::new(1),
+        };
+        let (status, headers, _) = fuzz.post_mcp(
+            None,
+            serde_json::to_vec(&json!({"jsonrpc": "2.0", "id": 0, "method": "initialize",
+                "params": {"protocolVersion": "2025-03-26", "capabilities": {},
+                           "clientInfo": {"name": "fuzz", "version": "0"}}}))
+            .unwrap(),
+        );
+        assert!(status.is_success(), "initialize: {status}");
+        fuzz.session = headers
+            .get("mcp-session-id")
+            .and_then(|value| value.to_str().ok())
+            .expect("a session id")
+            .to_owned();
+        fuzz.post_mcp(
+            None,
+            serde_json::to_vec(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+                .unwrap(),
+        );
+        let enabled = fuzz.call_tool("enable_tools", &json!({"groups": ["all"]}));
+        assert_eq!(enabled["result"]["isError"], json!(false), "{enabled}");
+        let listed = fuzz.request("tools/list", json!({}));
+        fuzz.tools = listed["result"]["tools"]
+            .as_array()
+            .expect("a tool list")
+            .iter()
+            .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            .collect();
+        fuzz
+    }
+
+    /// Posts `body` to the MCP endpoint with the session (unless `headers` replaces the
+    /// defaults). Returns status, headers and body; a transport failure or a timeout is a
+    /// finding.
+    fn post_mcp(
+        &self,
+        headers: Option<Vec<(String, Vec<u8>)>>,
+        body: Vec<u8>,
+    ) -> (reqwest::StatusCode, reqwest::header::HeaderMap, String) {
+        let mut request = self.client.post(&self.mcp).body(body);
+        match headers {
+            Some(headers) => {
+                for (name, value) in headers {
+                    if let (Ok(name), Ok(value)) = (
+                        reqwest::header::HeaderName::from_bytes(name.as_bytes()),
+                        reqwest::header::HeaderValue::from_bytes(&value),
+                    ) {
+                        request = request.header(name, value);
+                    }
+                }
+            }
+            None => {
+                request = request
+                    .header("Content-Type", "application/json")
+                    .header("Accept", "application/json, text/event-stream");
+                if !self.session.is_empty() {
+                    request = request.header("Mcp-Session-Id", &self.session);
+                }
+            }
+        }
+        self.runtime.block_on(async {
+            let response = request
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("the MCP listener did not answer: {error}"));
+            let status = response.status();
+            let headers = response.headers().clone();
+            let text = response
+                .text()
+                .await
+                .unwrap_or_else(|error| panic!("the MCP answer broke off: {error}"));
+            (status, headers, text)
+        })
+    }
+
+    /// One JSON-RPC request on the session; returns the response message.
+    fn request(&self, method: &str, params: Value) -> Value {
+        let id = self
+            .next_id
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let (status, headers, text) = self.post_mcp(None, serde_json::to_vec(&body).unwrap());
+        let content_type = headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        let message = mcp_message(content_type, &text)
+            .unwrap_or_else(|| panic!("{method}: {status}, no JSON-RPC message in {text:?}"));
+        assert_eq!(
+            message["id"],
+            json!(id),
+            "{method}: answered another id: {message}"
+        );
+        message
+    }
+
+    fn call_tool(&self, name: &str, arguments: &Value) -> Value {
+        let message = self.request("tools/call", json!({"name": name, "arguments": arguments}));
+        assert_tool_answer(name, arguments, &message);
+        message
+    }
+
+    /// Posts raw bytes to BRP; a transport failure or a timeout is a finding.
+    fn post_brp(&self, body: Vec<u8>, content_type: &str) -> (reqwest::StatusCode, String) {
+        let request = self
+            .client
+            .post(&self.brp)
+            .header("Content-Type", content_type)
+            .body(body);
+        self.runtime.block_on(async {
+            let response = request
+                .send()
+                .await
+                .unwrap_or_else(|error| panic!("BRP did not answer: {error}"));
+            let status = response.status();
+            (status, response.text().await.unwrap_or_default())
+        })
+    }
+
+    fn brp_call(&self, method: &str, params: Value) -> Value {
+        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        let (status, text) = self.post_brp(serde_json::to_vec(&body).unwrap(), "application/json");
+        serde_json::from_str(&text)
+            .unwrap_or_else(|_| panic!("{method}: {status}, not JSON-RPC: {text:?}"))
+    }
+
+    /// After every input: the app still answers, and nothing the input held carries over
+    /// (a running step, held keys and buttons, a pause).
+    fn reset(&self) {
+        let alive = self.brp_call(&format!("{PREFIX}/client_info"), json!({}));
+        assert!(
+            alive.get("result").is_some(),
+            "the app stopped answering: {alive}"
+        );
+        for (device, params) in [
+            ("time", json!({"action": "resume"})),
+            ("keyboard", json!({"reset": true})),
+            ("mouse", json!({"input": "reset"})),
+            ("gamepad", json!({"input": "reset"})),
+        ] {
+            let answer = self.brp_call(&format!("{PREFIX}/{device}"), params);
+            assert!(
+                answer.get("result").is_some(),
+                "{device} reset failed: {answer}"
+            );
+        }
+    }
+}
+
+/// The JSON-RPC message of an MCP answer: the body (JSON) or its first `data:` event (SSE).
+fn mcp_message(content_type: &str, body: &str) -> Option<Value> {
+    if content_type.starts_with("text/event-stream") {
+        body.lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+            .find(Value::is_object)
+    } else {
+        serde_json::from_str(body).ok()
+    }
+}
+
+/// A tool call's answer is a result with content (possibly `isError`) or a well-formed
+/// JSON-RPC error.
+fn assert_tool_answer(tool: &str, arguments: &Value, message: &Value) {
+    match (message.get("result"), message.get("error")) {
+        (Some(result), None) => assert!(
+            result["content"].is_array(),
+            "{tool} {arguments}: a result without content: {message}"
+        ),
+        (None, Some(error)) => assert!(
+            error["code"].is_i64() && error["message"].is_string(),
+            "{tool} {arguments}: a malformed error: {message}"
+        ),
+        _ => panic!("{tool} {arguments}: neither result nor error: {message}"),
+    }
+}
+
+/// Caps the tools' legitimate waits, anywhere in the arguments: `wait_until` may poll for 60
+/// s, `input_sequence` sleep 1 s per step, `step_frames` run 3600 frames. Under the fuzzer
+/// those are hangs that aren't bugs; with them capped, a slow answer is one.
+pub fn cap_waits(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            for (key, value) in map.iter_mut() {
+                let cap = match key.as_str() {
+                    "timeout_ms" => Some(500.0),
+                    "interval_ms" => Some(100.0),
+                    "step_delay_ms" | "tick_ms" => Some(5.0),
+                    "frames" | "max_frames" => Some(120.0),
+                    "max_moves" => Some(3.0),
+                    _ => None,
+                };
+                match (cap, value.as_f64()) {
+                    (Some(cap), Some(number)) if number > cap => *value = json!(cap as u64),
+                    _ => cap_waits(value),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(cap_waits),
+        _ => {}
+    }
+}
+
+/// The MCP target: the served app (both real listeners, over loopback HTTP), driven through
+/// one MCP session with every tool listed. The first byte picks the input's shape:
+///
+/// - 0: up to 4 `tools/call`s, tool and arguments chosen by [`Unstructured`] (an unknown
+///   name now and then);
+/// - 1: the second byte picks a tool, the rest is a JSON text sent as its arguments (the
+///   dictionary and the seeds speak JSON);
+/// - 2: the rest is a raw JSON-RPC body on the session (rmcp's parsing, every method);
+/// - 3: fuzzer-chosen headers and body on the MCP endpoint, then a raw body on BRP.
+///
+/// Invariants: every request is answered (no transport error, within
+/// [`MCP_FUZZ_REQUEST`]); every tool call answers a result with content or a well-formed
+/// error; a request with an id answers that id; nothing panics on any thread; the app
+/// still answers afterwards. Tools' long waits are capped ([`cap_waits`]).
+pub fn mcp_target(data: &[u8]) {
+    let fuzz = McpFuzz::get();
+    let Some((&mode, rest)) = data.split_first() else {
+        return;
+    };
+    match mode % 4 {
+        0 => {
+            let mut u = Unstructured::new(rest);
+            for _ in 0..4 {
+                if u.is_empty() {
+                    break;
+                }
+                let name = if u.ratio(15, 16).unwrap_or(true) {
+                    u.choose(&fuzz.tools).cloned().unwrap_or_default()
+                } else {
+                    u.arbitrary::<String>().unwrap_or_default()
+                };
+                let Ok(arguments) = arbitrary_object(&mut u, 3) else {
+                    break;
+                };
+                let mut arguments = Value::Object(arguments);
+                cap_waits(&mut arguments);
+                fuzz.call_tool(&name, &arguments);
+            }
+        }
+        1 => {
+            let Some((&tool, json_text)) = rest.split_first() else {
+                return;
+            };
+            let Ok(mut arguments) = serde_json::from_slice::<Value>(json_text) else {
+                return;
+            };
+            cap_waits(&mut arguments);
+            let name = &fuzz.tools[tool as usize % fuzz.tools.len()];
+            fuzz.call_tool(name, &arguments);
+        }
+        2 => {
+            // A body that parses as a request with an id and a method must answer that id;
+            // anything else must get some HTTP answer.
+            let request = serde_json::from_slice::<Value>(rest).ok();
+            let mut body = rest.to_vec();
+            if let Some(mut request) = request.clone() {
+                cap_waits(&mut request);
+                body = serde_json::to_vec(&request).unwrap();
+            }
+            let (_, headers, text) = fuzz.post_mcp(None, body);
+            if let Some(request) = request
+                && request["jsonrpc"] == json!("2.0")
+                && request["method"].is_string()
+                && (request["id"].is_u64() || request["id"].is_string())
+            {
+                let content_type = headers
+                    .get("content-type")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("");
+                if let Some(message) = mcp_message(content_type, &text) {
+                    assert!(
+                        message.get("result").is_some() || message.get("error").is_some(),
+                        "neither result nor error: {message}"
+                    );
+                }
+            }
+        }
+        _ => {
+            let mut u = Unstructured::new(rest);
+            let mut headers = Vec::new();
+            for name in ["Host", "Content-Type", "Accept", "Mcp-Session-Id", "Origin"] {
+                match u.int_in_range(0..=2u8).unwrap_or(0) {
+                    0 => {}
+                    1 => headers.push((
+                        name.to_owned(),
+                        u.arbitrary::<Vec<u8>>().unwrap_or_default(),
+                    )),
+                    _ => {
+                        let value = match name {
+                            "Host" => "127.0.0.1".to_owned(),
+                            "Content-Type" => "application/json".to_owned(),
+                            "Accept" => "application/json, text/event-stream".to_owned(),
+                            "Mcp-Session-Id" => fuzz.session.clone(),
+                            _ => "http://127.0.0.1".to_owned(),
+                        };
+                        headers.push((name.to_owned(), value.into_bytes()));
+                    }
+                }
+            }
+            let mcp_body = u.arbitrary::<Vec<u8>>().unwrap_or_default();
+            fuzz.post_mcp(Some(headers), mcp_body);
+            let brp_body = u.take_rest().to_vec();
+            fuzz.post_brp(brp_body, "application/json");
+        }
+    }
+    fuzz.reset();
 }
 
 /// The pure target: the parsers and validators that see caller input without touching a

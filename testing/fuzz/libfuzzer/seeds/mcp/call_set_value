@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 19, "method": "tools/call", "params": {"name": "set_value", "arguments": {"resource": "Time", "path": "x", "value": 1}}}

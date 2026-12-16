@@ -474,3 +474,25 @@ fn stamp_mistakes_name_the_field() {
     assert!(stamp("m\u{7}", "abc", None).contains("control character"));
     assert!(stamp("m", "abc", Some("middle")).contains("top-right, top-left"));
 }
+
+/// A `style` declaration and the presentation attribute it overrides are written once, with
+/// the declaration's value (CSS precedence), in either order; a later declaration wins.
+/// Writing both made a duplicate attribute — not well-formed XML, so sanitizing its own
+/// output failed (a fuzzcheck finding, `seeds/pure/style_overrides_attribute`).
+#[test]
+fn a_style_declaration_overrides_its_attribute_once() {
+    for svg in [
+        r#"<line stroke-width="3" style="stroke-width:0"/>"#,
+        r#"<line style="stroke-width:0" stroke-width="3"/>"#,
+        r#"<line style="stroke-width:5; stroke-width:0"/>"#,
+    ] {
+        let clean = fuzz::sanitize_svg(svg).expect(svg);
+        assert_eq!(clean.matches("stroke-width").count(), 1, "{svg} → {clean}");
+        assert!(clean.contains(r#"stroke-width="0""#), "{svg} → {clean}");
+        assert_eq!(
+            fuzz::sanitize_svg(&clean).as_ref(),
+            Ok(&clean),
+            "idempotent: {svg}"
+        );
+    }
+}

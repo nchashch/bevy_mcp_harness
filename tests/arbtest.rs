@@ -24,3 +24,13 @@ fn pure_target_survives_arbitrary_bytes() {
     })
     .budget_ms(2_000);
 }
+
+#[test]
+fn mcp_target_survives_arbitrary_bytes() {
+    arbtest(|u| {
+        let len = u.arbitrary_len::<u8>()?;
+        bevy_mcp_harness::fuzz::mcp_target(u.bytes(len)?);
+        Ok(())
+    })
+    .budget_ms(4_000);
+}

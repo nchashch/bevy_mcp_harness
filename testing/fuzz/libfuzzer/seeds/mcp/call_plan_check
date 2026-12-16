@@ -1,0 +1,1 @@
+{"jsonrpc": "2.0", "id": 25, "method": "tools/call", "params": {"name": "plan_check", "arguments": {"calls": [{"method": "game/screenshot", "params": {}}]}}}

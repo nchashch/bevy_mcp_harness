@@ -13,6 +13,10 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- `annotate`: an attribute set both directly and in `style` (`stroke-width="3"
+  style="stroke-width:0"`) was written twice, so the sanitized overlay was not
+  well-formed XML and usvg refused it. It is now written once, with the `style`
+  value (CSS precedence). Found by fuzzcheck.
 - A screenshot asked for as the game starts came back all black: the capture waited for
   compiling pipelines, but before the renderer's first frames none are queued yet. It now
   also waits for the first three rendered frames (seen at frame 1 on lavapipe, where those
@@ -20,6 +24,13 @@ The design history behind these changes lives in
 
 ### Testing
 
+- Fuzzing runs four drivers — cargo-fuzz, honggfuzz, fuzzcheck and test-fuzz (AFL++) —
+  over three targets, nightly. The new `mcp` target drives the served app through both
+  real listeners: tool calls with fuzzed arguments, raw JSON-RPC, hostile headers, raw BRP
+  bodies, with every request answered in time and a panic on any thread a crash. Findings
+  are encrypted with `age` before upload (`scripts/fuzz-triage.sh` decrypts and replays
+  them), and `cache.yml` builds each fuzz driver's and the mutants' dependencies once
+  instead of in every job (ADR 0017).
 - `tests/render.rs` runs the capture path on a Vulkan device — CI uses lavapipe, Mesa's
   software Vulkan: the start-up capture, the `depth`, `normals` and `wireframe` views, a
   camera capture (the cameras put back), marks (on the served view only) and the physics

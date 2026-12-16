@@ -12,10 +12,10 @@ on:
 permissions:
   contents: read
 
-env:
+env: # = cache.yml's `mutants` job (rust-cache keys on these)
   CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   mutants:
@@ -38,9 +38,15 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      # Built by cache.yml's `mutants` job (every group's baseline); restored only.
+      - id: cache
+        uses: Swatinem/rust-cache@v2
         with:
           shared-key: mutants
+          save-if: false
+      - name: Warn on a build-cache miss
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: echo "::warning::no exact 'mutants' build cache (dependencies or toolchain changed since cache.yml last ran on main, or this job's env differs from cache.yml's); building from scratch"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-mutants

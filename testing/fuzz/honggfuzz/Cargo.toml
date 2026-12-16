@@ -1,0 +1,46 @@
+[package]
+name = "bevy_mcp_harness_honggfuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# The same harnesses as `../libfuzzer`, driven by honggfuzz (hardware-counter feedback).
+# Run with `scripts/fuzz-honggfuzz.sh <target>`: it sets the `CFLAGS` that compile the
+# bundled honggfuzz C source against current binutils (see the script).
+
+[dependencies]
+# = the cargo-hfuzz that scripts/fuzz-setup.sh installs: the two must match exactly.
+honggfuzz = "=0.5.62"
+
+[dependencies.bevy_mcp_harness]
+path = "../../.."
+features = ["fuzzing"]
+
+# Not a member of any parent workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "brp"
+path = "targets/brp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pure"
+path = "targets/pure.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mcp"
+path = "targets/mcp.rs"
+test = false
+doc = false
+bench = false
+
+# Bevy is slow unoptimized.
+[profile.release]
+debug = 1

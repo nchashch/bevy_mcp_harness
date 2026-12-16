@@ -26,6 +26,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "mcp"
+path = "fuzz_targets/mcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "pure"
 path = "fuzz_targets/pure.rs"
 test = false

@@ -9,7 +9,8 @@ the token-efficiency tool set, robustness testing, and playing real games — ti
 world access, widget state — and the agent-ergonomics set: tool groups, per-session state,
 logs, step scripts, no built-in save states — annotated screenshots: a checked SVG
 subset rendered on the CPU — and provenance stamps, the monospace annotation font, the
-physics view's return and strict tool arguments). When a change alters behavior described here, update this
+physics view's return and strict tool arguments — four fuzz drivers, the MCP fuzz target and
+sealed findings — and, proposed, a shared SVG sanitizer crate with bevy_markup). When a change alters behavior described here, update this
 file in the same change; do not append changelog entries. Release-facing changes go in
 [`CHANGELOG.md`](CHANGELOG.md) in the same change.
 
@@ -161,7 +162,8 @@ cargo run -q --example physics_3d --features physics_debug -- --offscreen   # th
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   cargo test --features render_debug,physics_debug --test render -- --ignored   # captures, lavapipe
-scripts/fuzz.sh <brp|pure> [seconds]   # cargo-fuzz (nightly + cargo-fuzz installed)
+scripts/fuzz-<libfuzzer|honggfuzz|fuzzcheck|test-fuzz>.sh <brp|pure|mcp> [seconds]   # nightly + the driver
+scripts/fuzz-triage.sh [run-id]        # decrypt, replay and group a Nightly fuzz run's findings (age key)
 scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
 ```
 
@@ -169,7 +171,7 @@ Tests (`tests/*.rs` need `--features fuzzing`): `brp_robustness` (hostile params
 `game/*` method in-process), `input_model` (proptest-state-machine model of keyboard/mouse/
 gamepad: held sets, one-frame edges, reset counts), `mcp_properties` (MCP validators against
 independent oracles), `annotate` (anchors against arithmetic, the SVG allowlist as data,
-renders against pixel sets), `arbtest` (arbitrary bytes through both fuzz targets), `fuzz_corpus`
+renders against pixel sets), `arbtest` (arbitrary bytes through the three fuzz targets), `fuzz_corpus`
 (replays `testing/fuzz/libfuzzer/seeds/` — add every fuzz finding there), `network` (the real
 listeners over loopback: malformed bodies, hostile tool arguments, broken sessions, foreign
 `Host`; `mcp_tools_do_what_they_say` checks every tool's effect against the app — extend it
@@ -181,11 +183,19 @@ is stopped with SIGINT, so an instrumented run writes its coverage), `render` (`
 the `headless --render` and `physics_3d --offscreen` examples on a Vulkan device, their
 captures checked by pixel — the start-up capture, `depth`/`normals`/`wireframe`, a camera
 capture putting the cameras back, marks on the view only, the physics view for one capture).
-Fuzz targets (`testing/fuzz/libfuzzer/`, excluded from the package): `brp` (method calls +
-frames + a reset that must release everything) and `pure` (validators, parsers, PNG
-crop/downscale). CI: `ci.yml` (the tests above; its `render` job installs lavapipe —
-`mesa-vulkan-drivers` — and runs `render` with `--ignored`), `nightly.yml` (30 min per target, corpus
-carried over, crashing inputs uploaded), `mutants.yml` (weekly, informational).
+Fuzz targets (`src/fuzz.rs`, run by four drivers under `testing/fuzz/` — libFuzzer,
+honggfuzz, fuzzcheck, test-fuzz/AFL++; ADR 0017; excluded from the package): `brp` (method
+calls + frames + a reset that must release everything), `pure` (validators, parsers, PNG
+crop/downscale) and `mcp` (the served app over loopback HTTP: tool calls, raw JSON-RPC,
+hostile headers, raw BRP bodies; every request answered within 20 s, a panic on any thread
+aborts, the tools' own waits capped by `cap_waits`). honggfuzz is not vendored: its
+scripts pass `CFLAGS=-DTRUE=true` for current binutils, and the crate is pinned to the
+installed `cargo-hfuzz` (`=0.5.62`). CI: `ci.yml` (the tests above; its `render` job installs lavapipe —
+`mesa-vulkan-drivers` — and runs `render` with `--ignored`), `nightly.yml` (twelve campaigns: each
+driver × target, 30–60 min, corpora carried over; logs, crashing inputs and corpora sealed
+with `age` to `.github/fuzz-artifacts.age.pub` — the job log shows counts only, never an
+input), `mutants.yml` (weekly, informational), `cache.yml` (builds the `mutants`, `fuzz`
+and `fuzz-<driver>` caches the scheduled jobs restore; keep their `env` equal).
 
 The example runs ~10 minutes (60 fps, exits at frame 36000), logs observation lines every 120
 frames, and brings up both surfaces. Drive it from another terminal:

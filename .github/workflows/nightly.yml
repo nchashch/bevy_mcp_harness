@@ -1,85 +1,253 @@
-# Nightly fuzzing (cargo-fuzz / libFuzzer + AddressSanitizer; scripts/fuzz.sh) of the two
-# targets in testing/fuzz/libfuzzer: `brp` (the game/* handlers through the real registry) and
-# `pure` (the MCP tools' validators and the BRP parsers). The working corpus carries over
-# between nights in the Actions cache; the committed seeds are read-only input.
+# Nightly fuzzing: four drivers over the same three harnesses (`bevy_mcp_harness::fuzz`):
+# `brp` (the game/* handlers through the real registry, in-process), `pure` (the MCP tools'
+# validators, the BRP parsers, the annotation pipeline) and `mcp` (the served app: both real
+# listeners over loopback HTTP, an MCP session with every tool, hostile headers and raw
+# bodies). Different drivers find different bugs (bevy_markup's experience): libFuzzer
+# (cargo-fuzz, ASan), honggfuzz, fuzzcheck and test-fuzz (AFL++).
 #
-# A finding fails the job and uploads the crashing input(s) as a plain artifact (14 days):
-# the harness is a localhost debug tool, so a crash input is not sensitive. Reproduce with
-# `cargo +nightly fuzz run --fuzz-dir testing/fuzz/libfuzzer <target> <input>`, then add the
-# input to seeds/<target>/ so tests/fuzz_corpus.rs replays it on every push.
+# Each driver's build comes from its cache (cache.yml); the working corpus carries over
+# between nights in the Actions cache, and libFuzzer and honggfuzz start from each other's
+# corpus too (the same harness and byte format).
+#
+# Findings stay private: a public repository's artifacts and logs are public, and a finding
+# here is a way to crash or hang a game through its debug surface. The fuzzer's output goes
+# to a log that is encrypted with the crashing inputs and the corpus (scripts/fuzz-seal.sh,
+# to .github/fuzz-artifacts.age.pub); the job log and summary carry counts only.
+# scripts/fuzz-triage.sh downloads, decrypts and replays them locally. A fixed finding's
+# input goes to testing/fuzz/libfuzzer/seeds/<target>/ (tests/fuzz_corpus.rs replays it).
 name: Nightly fuzz
 
 on:
   schedule:
     - cron: "43 2 * * *"
   workflow_dispatch:
-    inputs:
-      minutes:
-        description: Minutes per target
-        default: "30"
 
 permissions:
   contents: read
 
-env:
+env: # = cache.yml's fuzz jobs (rust-cache keys on these)
   CARGO_TERM_COLOR: always
-  # A dated nightly, so the build cache survives across nights (the same pin as bevy_markup).
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  # A dated nightly, so the build caches survive across nights (the same pin as
+  # bevy_markup); = cache.yml. Bump both together.
   BEVY_MCP_HARNESS_NIGHTLY: nightly-2026-09-09
 
 jobs:
   fuzz:
-    name: Fuzz ${{ matrix.target }}
+    name: Fuzz ${{ matrix.target }} (cargo-fuzz, ${{ matrix.minutes }} min)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
-        target: [brp, pure]
+        include:
+          - { target: brp, minutes: 60, timeout: 120 }
+          - { target: mcp, minutes: 60, timeout: 120 }
+          - { target: pure, minutes: 30, timeout: 90 }
     steps:
       - uses: actions/checkout@v4
-      - name: Install system dependencies (Bevy/linux compile-time)
+      - name: Install age (artifact encryption) and ALSA headers
+        # A runner image whose apt can't find `age` falls back to the upstream release,
+        # checked against a pinned SHA-256 (= bevy_markup's nightly).
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev
+          if ! sudo apt-get install -y --no-install-recommends age; then
+            echo "::warning::apt has no age package; installing the upstream release"
+            curl -fsSLo /tmp/age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
+            echo "7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50  /tmp/age.tar.gz" | sha256sum -c -
+            tar -xzf /tmp/age.tar.gz -C /tmp
+            sudo install -m 0755 /tmp/age/age /usr/local/bin/age
+          fi
+          age --version
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.BEVY_MCP_HARNESS_NIGHTLY }}
-      - uses: Swatinem/rust-cache@v2
+      - id: cache
+        uses: Swatinem/rust-cache@v2
         with:
-          workspaces: testing/fuzz/libfuzzer
           shared-key: fuzz
+          workspaces: testing/fuzz/libfuzzer
+          save-if: false
+      - name: Warn on a build-cache miss
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: echo "::warning::no exact 'fuzz' build cache (dependencies or toolchain changed since cache.yml last ran, or this job's env differs from cache.yml's); building from scratch"
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-fuzz
-      - name: Restore the working corpus
+      - name: Restore the corpus from the last run
         uses: actions/cache/restore@v4
         with:
           path: testing/fuzz/libfuzzer/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: fuzz-corpus-${{ matrix.target }}-
+      # Read-only extra input: what honggfuzz found last night (the path must equal the one
+      # its job saves, for the cache to match).
+      - name: Restore honggfuzz's corpus of this target
+        uses: actions/cache/restore@v4
+        with:
+          path: testing/fuzz/honggfuzz/hfuzz_workspace/${{ matrix.target }}/input
+          key: fuzz-corpus-honggfuzz-${{ matrix.target }}-none
+          restore-keys: fuzz-corpus-honggfuzz-${{ matrix.target }}-
+      # Weekly (Sundays, UTC): drop inputs that add no coverage, so the corpus stays small
+      # and fast to replay.
+      - name: Minimize the corpus (Sundays)
+        run: |
+          dir=testing/fuzz/libfuzzer/corpus/${{ matrix.target }}
+          count() { find "$dir" -type f 2>/dev/null | wc -l; }
+          if [ "$(date -u +%u)" != 7 ] || [ "$(count)" = 0 ]; then exit 0; fi
+          before=$(count)
+          host=$(rustc -vV | sed -n 's/^host: //p')
+          cargo "+$BEVY_MCP_HARNESS_NIGHTLY" fuzz cmin --fuzz-dir testing/fuzz/libfuzzer --target "$host" ${{ matrix.target }} > /dev/null 2>&1
+          echo "corpus minimized: $before → $(count) inputs"
+      # Four workers (-fork=4) on the runner's four cores, carrying on after a crash (each
+      # is saved in testing/fuzz/libfuzzer/artifacts/<target>). 3 GB RSS each.
       - name: Fuzz
-        run: |
-          minutes=${{ github.event.inputs.minutes || '30' }}
-          scripts/fuzz.sh ${{ matrix.target }} $((minutes * 60)) -jobs=2 -workers=2
-      - name: Minimize the corpus
-        if: success()
-        run: |
-          host=$(rustc "+$BEVY_MCP_HARNESS_NIGHTLY" -vV | sed -n 's/^host: //p')
-          cargo "+$BEVY_MCP_HARNESS_NIGHTLY" fuzz cmin --fuzz-dir testing/fuzz/libfuzzer \
-            --target "$host" ${{ matrix.target }} > /dev/null 2>&1 || true
-      - name: Save the working corpus
-        if: success()
+        env:
+          FUZZ_EXTRA_CORPUS: testing/fuzz/honggfuzz/hfuzz_workspace/${{ matrix.target }}/input
+          CORPUS: testing/fuzz/libfuzzer/corpus/${{ matrix.target }}
+        run: >-
+          scripts/fuzz-ci-run.sh libfuzzer ${{ matrix.target }} $(( ${{ matrix.minutes }} * 60 ))
+          -fork=4 -ignore_crashes=1 -rss_limit_mb=3072
+      - name: Save the corpus for the next run
+        if: always()
         uses: actions/cache/save@v4
         with:
           path: testing/fuzz/libfuzzer/corpus/${{ matrix.target }}
-          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}
-      - name: Upload findings
-        if: failure()
+          key: fuzz-corpus-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Seal the log, crashing inputs and corpus
+        if: always()
+        run: |
+          scripts/fuzz-seal.sh libfuzzer-${{ matrix.target }} testing/fuzz/private testing/fuzz/libfuzzer/artifacts/${{ matrix.target }}
+          scripts/fuzz-seal.sh corpus-libfuzzer-${{ matrix.target }} testing/fuzz/libfuzzer/corpus/${{ matrix.target }}
+      - name: Upload the sealed files
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: fuzz-findings-${{ matrix.target }}
-          path: |
-            testing/fuzz/libfuzzer/artifacts/${{ matrix.target }}
-            fuzz-*.log
-          retention-days: 14
+          name: fuzz-sealed-libfuzzer-${{ matrix.target }}
+          path: testing/fuzz/sealed/
+          if-no-files-found: ignore
+          retention-days: 90
+
+  fuzz-drivers:
+    name: Fuzz ${{ matrix.target }} (${{ matrix.driver }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    # The other three drivers over the same harnesses. Durations (step `paths`): honggfuzz
+    # as cargo-fuzz (brp, mcp 60 min; pure 30) with four threads and cargo-fuzz's corpus as
+    # extra input; fuzzcheck and test-fuzz (single-threaded) 30 min.
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [honggfuzz, fuzzcheck, test-fuzz]
+        target: [brp, pure, mcp]
+        include: # = cache.yml `fuzz-drivers`
+          - driver: honggfuzz
+            workspaces: testing/fuzz/honggfuzz -> hfuzz_target
+            corpus: testing/fuzz/honggfuzz/hfuzz_workspace/TARGET/input
+            crashes: testing/fuzz/honggfuzz/hfuzz_workspace/TARGET
+          - driver: fuzzcheck
+            workspaces: testing/fuzz/fuzzcheck
+            corpus: testing/fuzz/fuzzcheck/fuzz/fuzz_TARGET/corpus
+            crashes: testing/fuzz/fuzzcheck/fuzz/fuzz_TARGET/artifacts
+          - driver: test-fuzz
+            workspaces: testing/fuzz/test-fuzz
+            directories: ~/.local/share/afl.rs
+            # AFL's queue isn't carried over: each night starts from the seeds the crate's
+            # `cargo test` run records.
+            corpus: ""
+            crashes: testing/fuzz/test-fuzz/target/afl/output
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install age (artifact encryption) and the build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev \
+            ${{ matrix.driver == 'honggfuzz' && 'binutils-dev libunwind-dev liblzma-dev' || '' }}
+          if ! sudo apt-get install -y --no-install-recommends age; then
+            echo "::warning::apt has no age package; installing the upstream release"
+            curl -fsSLo /tmp/age.tar.gz https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
+            echo "7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50  /tmp/age.tar.gz" | sha256sum -c -
+            tar -xzf /tmp/age.tar.gz -C /tmp
+            sudo install -m 0755 /tmp/age/age /usr/local/bin/age
+          fi
+          age --version
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.BEVY_MCP_HARNESS_NIGHTLY }}
+      - id: cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: fuzz-${{ matrix.driver }}
+          workspaces: ${{ matrix.workspaces }}
+          cache-directories: ${{ matrix.directories }}
+          save-if: false
+      - name: Warn on a build-cache miss
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: echo "::warning::no exact 'fuzz-${{ matrix.driver }}' build cache (dependencies or toolchain changed since cache.yml last ran, or this job's env differs from cache.yml's); installing the tools and building from scratch"
+      - name: Install the driver's tools and build its targets (little to do on a cache hit)
+        run: scripts/fuzz-setup.sh ${{ matrix.driver }}
+      - id: paths
+        name: Resolve this target's corpus and crash paths, and its time
+        run: |
+          corpus='${{ matrix.corpus }}'
+          crashes='${{ matrix.crashes }}'
+          echo "corpus=${corpus//TARGET/${{ matrix.target }}}" >> "$GITHUB_OUTPUT"
+          echo "crashes=${crashes//TARGET/${{ matrix.target }}}" >> "$GITHUB_OUTPUT"
+          case '${{ matrix.driver }}/${{ matrix.target }}' in
+            honggfuzz/pure) minutes=30 ;;
+            honggfuzz/*) minutes=60 ;;
+            *) minutes=30 ;;
+          esac
+          echo "seconds=$((minutes * 60))" >> "$GITHUB_OUTPUT"
+      - name: Restore the corpus from the last run
+        if: steps.paths.outputs.corpus != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ steps.paths.outputs.corpus }}
+          key: fuzz-corpus-${{ matrix.driver }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: fuzz-corpus-${{ matrix.driver }}-${{ matrix.target }}-
+      # Read-only extra input for honggfuzz: cargo-fuzz's corpus of the target (the path
+      # must equal the one the cargo-fuzz job saves).
+      - name: Restore cargo-fuzz's corpus of this target
+        if: matrix.driver == 'honggfuzz'
+        uses: actions/cache/restore@v4
+        with:
+          path: testing/fuzz/libfuzzer/corpus/${{ matrix.target }}
+          key: fuzz-corpus-${{ matrix.target }}-none
+          restore-keys: fuzz-corpus-${{ matrix.target }}-
+      # Each script exits non-zero when its driver saved a new crashing input (and only
+      # then: a time budget that runs out is success). honggfuzz: four threads, 3 GB address
+      # space each.
+      - name: Fuzz
+        env:
+          HFUZZ_RUN_ARGS: -t ${{ matrix.target == 'mcp' && '30' || '10' }} --rlimit_as 3072 -n 4
+          FUZZ_EXTRA_CORPUS: ${{ matrix.driver == 'honggfuzz' && format('testing/fuzz/libfuzzer/corpus/{0}', matrix.target) || '' }}
+          CORPUS: ${{ steps.paths.outputs.corpus }}
+        run: >-
+          scripts/fuzz-ci-run.sh ${{ matrix.driver }} ${{ matrix.target }}
+          ${{ steps.paths.outputs.seconds }}
+      - name: Save the corpus for the next run
+        if: always() && steps.paths.outputs.corpus != ''
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ steps.paths.outputs.corpus }}
+          key: fuzz-corpus-${{ matrix.driver }}-${{ matrix.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # Sealed (encrypted) before upload, as tarballs (AFL's file names hold `:`, which
+      # artifacts refuse).
+      - name: Seal the log, crashing inputs and corpus
+        if: always()
+        run: |
+          scripts/fuzz-seal.sh ${{ matrix.driver }}-${{ matrix.target }} testing/fuzz/private "${{ steps.paths.outputs.crashes }}"
+          if [ -n "${{ steps.paths.outputs.corpus }}" ]; then
+            scripts/fuzz-seal.sh corpus-${{ matrix.driver }}-${{ matrix.target }} "${{ steps.paths.outputs.corpus }}"
+          fi
+      - name: Upload the sealed files
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-sealed-${{ matrix.driver }}-${{ matrix.target }}
+          path: testing/fuzz/sealed/
+          if-no-files-found: ignore
+          retention-days: 90

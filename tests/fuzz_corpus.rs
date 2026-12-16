@@ -62,3 +62,11 @@ fn pure_seeds_replay_cleanly() {
         bevy_mcp_harness::fuzz::pure_target(&bytes);
     }
 }
+
+#[test]
+fn mcp_seeds_replay_cleanly() {
+    for (path, bytes) in corpus("mcp") {
+        eprintln!("replaying {}", path.display());
+        bevy_mcp_harness::fuzz::mcp_target(&bytes);
+    }
+}
