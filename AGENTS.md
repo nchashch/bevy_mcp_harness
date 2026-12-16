@@ -440,7 +440,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   every package) or a checkout at the `v<version>` tag with clean tracked files — and
   `<unreleased>` otherwise. `Cargo.toml` keeps the last release's number while `main` moves
   ahead, so reporting it alone labelled unreleased code as the release. A package whose
-  `.cargo_vcs_info.json` says `"dirty": true` is unreleased. The script watches `HEAD`, its
+  `.cargo_vcs_info.json` says `"dirty": true` is unreleased. A packaged build also watches
+  `.cargo_vcs_info.json`: `cargo package` verifies in the checkout's `target/` and can share
+  its build-script run, and the checkout then reported `0.5.0` for unreleased code until
+  `build.rs` changed (a missing watched file reruns the script). The script watches `HEAD`, its
   branch, `refs/tags` and `packed-refs`, and the index only while `HEAD` is tagged: a rerun
   recompiles the crate, and watching the index and every ref recompiled it after each
   `git status`/`add`/`fetch` (review_0002 B04). `/build.rs` must stay

@@ -10,6 +10,9 @@
 //!   tracked files are unchanged.
 //! - Anything else — `main` ahead of the tag, local changes, no git — is `<unreleased>`.
 //!
+//! A packaged build watches `.cargo_vcs_info.json` as well: `cargo package` verifies in the
+//! checkout's `target/`, and the checkout's next build must not keep the package's answer.
+//!
 //! The script reruns when the answer can change, and only then: a rerun recompiles the crate
 //! and relinks everything using it. It watches `HEAD`, the branch it points at, the tags and
 //! `packed-refs`, and the index only while `HEAD` is tagged. Off a tag, the answer is
@@ -24,6 +27,13 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     let vcs_info = Path::new(&dir).join(".cargo_vcs_info.json");
     let released = if let Ok(info) = std::fs::read_to_string(&vcs_info) {
+        // `cargo package` verifies the package in the checkout's own `target/`, and its
+        // build-script run can share the checkout's (same package, same features): an
+        // answer from the packaged copy, watching only `build.rs`, then stayed fresh for the
+        // checkout, which reported the release for unreleased code. Watching this file —
+        // missing in a checkout, and a missing path counts as changed — reruns the script
+        // there, and it takes the git branch.
+        println!("cargo:rerun-if-changed={}", vcs_info.display());
         let compact: String = info.split_whitespace().collect();
         !compact.contains("\"dirty\":true")
     } else {
