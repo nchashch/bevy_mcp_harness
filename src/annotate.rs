@@ -360,6 +360,111 @@ pub(crate) fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// `game/annotate`'s `stamp`: the provenance plate every annotated image carries (playtest
+/// guide §6a), drawn by the harness so it is the same everywhere — two bold lines in a
+/// corner, `annotated by <model> at <commit>` and `<UTC time> · bevy_mcp_harness <version>`,
+/// on a plate sized to them. The agent supplies what only it knows; the harness the rest.
+#[derive(serde::Deserialize, Clone, Debug, Default)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Stamp {
+    /// The annotating model's name (`Claude Opus 5.5`).
+    pub(crate) model: String,
+    /// The game's git commit, 8 characters, `+dirty` for uncommitted changes, or `no commit`.
+    pub(crate) commit: String,
+    /// `top-right` (default), `top-left`, `bottom-right` or `bottom-left`.
+    pub(crate) corner: Option<String>,
+}
+
+/// The most characters a stamp's `model` or `commit` may have.
+pub(crate) const MAX_STAMP_FIELD: usize = 64;
+
+/// The stamp's text size, and the plate's padding and distance from the image's edges.
+const STAMP_FONT_SIZE: u32 = 14;
+const STAMP_PADDING: u32 = 14;
+const STAMP_MARGIN: u32 = 16;
+const STAMP_HEIGHT: u32 = 52;
+
+/// The SVG for `stamp` on an image of `[width, height]` at Unix time `now`: a `<rect>` plate
+/// and two bold `<text>` lines, its text XML-escaped. Appended to the overlay after its
+/// anchors are expanded (so `{{` in a model name is text, not an anchor), and checked by
+/// [`sanitize_svg`] with the rest. The plate is `characters × 7 + 2 × 14` px wide: the bundled
+/// font is exactly 0.5 em, bold too. An empty or over-long field, a control character, or
+/// an unknown corner is an error naming it.
+pub(crate) fn stamp_svg(
+    stamp: &Stamp,
+    [width, height]: [u32; 2],
+    now: u64,
+) -> Result<String, String> {
+    let field = |name: &str, value: &str| -> Result<String, String> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(format!("stamp.{name} is empty"));
+        }
+        if value.chars().count() > MAX_STAMP_FIELD {
+            return Err(format!("stamp.{name} is over {MAX_STAMP_FIELD} characters"));
+        }
+        if value.chars().any(char::is_control) {
+            return Err(format!("stamp.{name} contains a control character"));
+        }
+        Ok(value.to_owned())
+    };
+    let model = field("model", &stamp.model)?;
+    let commit = field("commit", &stamp.commit)?;
+    let (left, top) = match stamp.corner.as_deref().map(str::trim) {
+        None | Some("top-right") => (false, true),
+        Some("top-left") => (true, true),
+        Some("bottom-right") => (false, false),
+        Some("bottom-left") => (true, false),
+        Some(other) => {
+            return Err(format!(
+                "stamp.corner {other:?}: use top-right, top-left, bottom-right or bottom-left"
+            ));
+        }
+    };
+    let lines = [
+        format!("annotated by {model} at {commit}"),
+        format!(
+            "{} · bevy_mcp_harness {}",
+            format_utc(now),
+            crate::HARNESS_VERSION
+        ),
+    ];
+    let chars = lines
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0) as u32;
+    let plate_width = chars * STAMP_FONT_SIZE / 2 + 2 * STAMP_PADDING;
+    let x = if left {
+        i64::from(STAMP_MARGIN)
+    } else {
+        i64::from(width) - i64::from(STAMP_MARGIN + plate_width)
+    };
+    let y = if top {
+        i64::from(STAMP_MARGIN)
+    } else {
+        i64::from(height) - i64::from(STAMP_MARGIN + STAMP_HEIGHT)
+    };
+    let escape = |text: &str| {
+        text.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    };
+    let text_x = x + i64::from(STAMP_PADDING);
+    Ok(format!(
+        "<rect x=\"{x}\" y=\"{y}\" width=\"{plate_width}\" height=\"{STAMP_HEIGHT}\" rx=\"6\" \
+         fill=\"#0b0e14\" opacity=\"0.8\"/>\
+         <text x=\"{text_x}\" y=\"{}\" font-size=\"{STAMP_FONT_SIZE}\" font-weight=\"bold\" \
+         fill=\"#e2e8f0\" xml:space=\"preserve\">{}</text>\
+         <text x=\"{text_x}\" y=\"{}\" font-size=\"{STAMP_FONT_SIZE}\" font-weight=\"bold\" \
+         fill=\"#e2e8f0\" xml:space=\"preserve\">{}</text>",
+        y + 21,
+        escape(&lines[0]),
+        y + 41,
+        escape(&lines[1]),
+    ))
+}
+
 /// A number as it goes into the SVG: two decimals at most, never `-0`.
 fn format_number(value: f64) -> String {
     let rounded = (value * 100.0).round() / 100.0;

@@ -102,7 +102,7 @@ jobs:
       - name: Physics debug (avian3d; the physics_3d example and the module's tests)
         run: |
           cargo clippy --all-targets --features fuzzing,physics_debug -- -D warnings
-          cargo test --lib --features physics_debug physics_debug
+          cargo test --lib --features physics_debug physics
 
       - name: Publish dry-run (standalone compile, package contents)
         run: cargo publish --dry-run

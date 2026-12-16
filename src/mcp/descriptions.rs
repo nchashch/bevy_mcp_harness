@@ -23,8 +23,9 @@ pub(super) const GAME_STATE: &str = "\
 
 /// `screenshot`.
 pub(super) const SCREENSHOT: &str = "\
-    Capture the game. Returns a text block (path of the full-resolution PNG, `state` as \
-    game_state gives it, the on-screen `entities` table, `alignment`) then the image. \
+    Capture the game. Returns a text block (path of the full-resolution PNG; the captured \
+    `frame`, its `state` as game_state gives it and its on-screen `entities` table, recorded \
+    in that frame; `alignment`) then the image. \
     `max_dimension` ~640 for overview checks (≈4× fewer vision tokens); `crop` [x,y,w,h] (a \
     rect from ui_tree) for a sharp region. `marks: true` draws a numbered box on every \
     on-screen entity and clickable UI element and adds a `marks` table (mark → entity, name or \
@@ -119,11 +120,12 @@ pub(super) const ANNOTATE: &str = "\
     box drawing, blocks and Braille line up for ASCII-art tables and charts. Give text a stroke (paint-order=\"stroke\") to read on any \
     background. Text is not wrapped: one line per <text>; draw a panel before its text, \
     characters × font-size / 2 wide plus padding. `warnings` say how far text runs past the image or the \
-    panel behind it — widen and draw again. Stamp every image in a corner, in bold \
-    (font-weight=\"bold\"; regular is too thin to read small), two lines: \
-    `annotated by <your model> at <8-char git commit>` and `{{utc}} · {{harness}}` ({{utc}} \
-    writes the time in UTC, {{harness}} `bevy_mcp_harness <version>`; never type a time or a \
-    version, or invent a commit).";
+    panel behind it — widen and draw again. Stamp every image: `stamp` = {model: your model \
+    name, commit: the game's 8-char git commit (+dirty for uncommitted changes; never \
+    invented), corner?: top-right (default), top-left, bottom-right, bottom-left} draws a \
+    bold plate with those and the UTC time and harness version, which the harness writes. \
+    `svg` may be left out to stamp only. ({{utc}} and {{harness}} write the same into your \
+    own text.)";
 
 /// `utc_now`.
 pub(super) const UTC_NOW: &str = "\

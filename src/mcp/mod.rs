@@ -1317,8 +1317,22 @@ impl GameTools {
     /// Starts one capture and polls `screenshot/get` for exactly that capture (by the `path`
     /// the start returned — never the previous capture still on disk) until it is ready.
     /// `unchanged: true` counts as ready. Not ready after [`CAPTURE_POLLS`] polls is an error.
+    /// The game takes one capture at a time ([`crate::brp::CAPTURE_IN_PROGRESS`]): while
+    /// another session's capture is in flight, the start is retried at the poll interval.
     async fn capture(&self, params: Value) -> Result<Value, ErrorData> {
-        let start = self.brp(&self.method("screenshot"), params.clone()).await?;
+        let mut attempts = 0;
+        let start = loop {
+            match self.brp(&self.method("screenshot"), params.clone()).await {
+                Err(error)
+                    if attempts < CAPTURE_POLLS
+                        && error.message.contains(crate::brp::CAPTURE_IN_PROGRESS) =>
+                {
+                    attempts += 1;
+                    tokio::time::sleep(CAPTURE_POLL_INTERVAL).await;
+                }
+                other => break other?,
+            }
+        };
         let path = start
             .get("path")
             .and_then(Value::as_str)
@@ -2007,11 +2021,13 @@ impl rmcp::ServerHandler for GameTools {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        // Borrowed, not cloned: an annotate SVG can be most of a megabyte.
+        let no_arguments = serde_json::Map::new();
         if let Some(tool) = self.router.get(&request.name)
             && let Some(message) = unknown_arguments(
                 &request.name,
                 &tool.input_schema,
-                &request.arguments.clone().unwrap_or_default(),
+                request.arguments.as_ref().unwrap_or(&no_arguments),
             )
         {
             return Err(ErrorData::invalid_params(message, None));

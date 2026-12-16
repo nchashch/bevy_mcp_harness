@@ -612,6 +612,28 @@ fn mcp_tools_do_what_they_say() {
         assert_eq!(stamped["result"]["content"][1]["type"], json!("image"), "{stamped}");
         let svg_drawn = std::fs::read_to_string(dir.join("5-annotate-stamp.svg")).unwrap();
         assert!(svg_drawn.contains(&iso[..4]) && svg_drawn.contains(" UTC</text>"), "{svg_drawn}");
+        // `stamp` alone: the harness draws the plate in the asked corner with the time and
+        // version; on a white capture its pixels are dark, the opposite corner untouched.
+        let plate_capture = dir.join("6-plate.png");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(640, 120, image::Rgb([255; 3])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        std::fs::write(&plate_capture, png.into_inner()).unwrap();
+        let stamp = json!({"model": "Test <Model>", "commit": "abcdef12", "corner": "bottom-left"});
+        let plated = mcp
+            .request("tools/call", json!({"name": "annotate", "arguments": {"stamp": stamp, "path": plate_capture}}))
+            .await;
+        let meta: Value = serde_json::from_str(plated["result"]["content"][0]["text"].as_str().unwrap()).unwrap_or_else(|_| panic!("{plated}"));
+        assert!(meta.get("warnings").is_none_or(|w| w.as_array().is_some_and(Vec::is_empty)), "{meta}");
+        let plate_svg = std::fs::read_to_string(dir.join("6-plate-annotated.svg")).unwrap();
+        assert!(plate_svg.contains("annotated by Test &lt;Model&gt; at abcdef12"), "{plate_svg}");
+        assert!(plate_svg.contains(&format!("bevy_mcp_harness {}", bevy_mcp_harness::HARNESS_VERSION.replace('<', "&lt;").replace('>', "&gt;"))), "{plate_svg}");
+        let plate_drawn = image::open(dir.join("6-plate-annotated.png")).unwrap().to_rgb8();
+        assert!(plate_drawn.get_pixel(18, 120 - 18).0[0] < 100, "the plate, bottom-left");
+        assert_eq!(plate_drawn.get_pixel(630, 10).0, [255; 3], "top-right untouched");
+        let nothing = mcp
+            .request("tools/call", json!({"name": "annotate", "arguments": {"path": plate_capture}}))
+            .await;
+        assert!(nothing.to_string().contains("nothing to draw"), "{nothing}");
         assert_eq!(server.mcp, format!("http://127.0.0.1:{}/mcp", info["mcp_port"]));
         assert_eq!(
             tool(&mut mcp, "game_state", json!({})).await,

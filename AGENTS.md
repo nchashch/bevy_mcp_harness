@@ -394,8 +394,13 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   cheap checks synchronously (so mistakes answer at once) and spawns the parse, render and
   PNG encode on `AsyncComputeTaskPool` (`Annotations` holds ≤ 4 in flight); the output is
   `<capture stem>-<label>.png` + the rendered `.svg` beside it via `.tmp` + rename. Anchors
-  resolve against the capture's **sidecar** (`entities`, `ui`, `marks` of that frame —
-  `write_sidecar` adds `ui` and `marks` for this), never the live game. Fonts (`assets/fonts/`,
+  resolve against the capture's **sidecar** (`frame`, `entities`, `ui`, `marks` of that
+  frame — see "A capture's tables are its own frame's"), never the live game. `stamp`
+  (`annotate::stamp_svg`) is the provenance plate drawn by the harness: the agent's `model`
+  and `commit` (≤ 64 characters, no control characters, XML-escaped), the UTC time and the
+  version, in a corner, sized `characters × 7 + 28` px. It is appended after the anchors
+  are expanded (`{{` in a model name stays text) and goes through `sanitize_svg` with the
+  rest. Fonts (`assets/fonts/`,
   *not* in LFS — `include_bytes!` of an LFS pointer would compile; the README there records
   the build): the default and `monospace` family is Iosevka Slab Mono Fixed, regular + bold.
   It is strictly 0.5 em with no ligatures, so the skills size panels by character count. It
@@ -409,7 +414,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   when the build is that release — a published package (cargo puts `.cargo_vcs_info.json` in
   every package) or a checkout at the `v<version>` tag with clean tracked files — and
   `<unreleased>` otherwise. `Cargo.toml` keeps the last release's number while `main` moves
-  ahead, so reporting it alone labelled unreleased code as the release. `/build.rs` must stay
+  ahead, so reporting it alone labelled unreleased code as the release. A package whose
+  `.cargo_vcs_info.json` says `"dirty": true` is unreleased. The script watches `HEAD`, its
+  branch, `refs/tags` and `packed-refs`, and the index only while `HEAD` is tagged: a rerun
+  recompiles the crate, and watching the index and every ref recompiled it after each
+  `git status`/`add`/`fetch` (review_0002 B04). `/build.rs` must stay
   in the package `include` list. `{{harness}}` writes the version XML-escaped (`&lt;unreleased&gt;`).
 - **`{{utc}}` and `{{harness}}` are the text anchors**: `{{utc}}` expands to the time the annotation was requested
   (`Anchors::now`, `annotate::format_utc`: `2026-12-16 14:05 UTC`, a hand-rolled
@@ -469,6 +478,24 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   answered with the previous capture while the new one encodes.
 - **Captures are encoded off the main thread** (`AsyncComputeTaskPool`) to `<path>.tmp`, then
   renamed: a poll sees no file or the whole file, never half of one.
+- **A capture's tables are its own frame's** (`CaptureRecords`, review_0002 B01): every
+  capture is spawned through `spawn_capture`, which records `frame`, the `game/state`
+  payload, the `entities` table and the `ui` rects in the same call. The poll serves that
+  record and writes it to the sidecar. Reading them at the poll described a frame several
+  later: on `arena_2d`, running, a box 34 px off the player. The deferred runners (plain
+  warm-up, debug views, physics) are in `Last` and requests in `RemoteLast`, both after
+  `PostUpdate`, so the record and the render see the same propagated transforms and layout.
+  A poll of a capture this process didn't take reads its sidecar, else the live world with
+  `frame: null`.
+- **One capture at a time** (`CaptureInFlight`, review_0002 B03): set by the request,
+  cleared by its `ScreenshotCaptured`. A request meanwhile is refused with
+  `CAPTURE_IN_PROGRESS` and the pending path; the MCP `capture` retries on it. Each deferred
+  kind was one resource, so a second request replaced the first's path (never taken), a
+  second wireframe request saved the harness's own config as the host's, and a camera
+  capture's restore is one resource. After `MAX_IN_FLIGHT_FRAMES` (600) a capture that never
+  completed stops blocking. Every fallible check (the physics view's availability, an
+  overlay's camera) runs before the request writes anything (review_0002 B02: a rejected
+  physics request left the cameras reordered).
 - **Camera-targeted captures** (`{"camera": id}`) raise `Camera.order` to 900_000, deactivate
   the other content cameras on the same target, raise the `IsDefaultUiCamera` holder to
   900_001 (UI and cursor stay in this frame's capture), and restore all of it via

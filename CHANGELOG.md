@@ -11,7 +11,8 @@ The design history behind these changes lives in
 
 ## [Unreleased]
 
-Fixes from [review_0001](docs/agents/reviews/review_0001.md) (finding ids in brackets), and
+Fixes from [review_0001](docs/agents/reviews/review_0001.md) and
+[review_0002](docs/agents/reviews/review_0002.md) (finding ids in brackets), and
 robustness testing ([ADR 0012](docs/agents/adr/0012-robustness-testing-property-fuzz-mutation.md))
 with the bugs it found.
 
@@ -120,8 +121,27 @@ with the bugs it found.
   `game/entities_on_screen`, which a pure-MCP agent couldn't reach before) [A16].
 - `game/screenshot/get` takes optional `path` (poll that capture) and `refresh` (serve the
   image even when unchanged); the MCP `screenshot` tool takes `refresh` [A03, A13].
+- `annotate` takes `stamp: {model, commit, corner?}` and draws the provenance plate itself:
+  bold, sized to its text, 16 px from a corner, with the UTC time and harness version written
+  by the harness. `svg` may be left out to stamp only [F01].
+- Screenshot responses and sidecars carry `frame`, the frame the capture shows [B01, F02].
 
 ### Fixed
+
+- **Screenshot tables and annotation anchors described a later frame than the image**: the
+  `entities` table, the `ui` rects and `state` were read when the capture was first polled.
+  On a running game, a box landed 34 px off a moving player. They are now recorded in the
+  frame the capture is taken (`state` too) [B01, F02].
+- **A rejected `physics` capture left the cameras reordered** (with `camera`, the other
+  cameras on the target stayed off) until the next successful capture. Every check now runs
+  before the request changes anything [B02].
+- **A second deferred capture silently dropped the first** (its file was never written, and
+  its poll answered `ready:false` until the tool timed out); a second wireframe request
+  could leave wireframes on for good. Captures are now one at a time: a request while one is
+  in flight is refused with its path, and the MCP `screenshot` tool waits and retries [B03].
+- **`build.rs` recompiled the crate after every `git status`, `add` or `fetch`** in a checkout.
+  It now watches the index only while `HEAD` is tagged [B04]. A `cargo package
+  --allow-dirty` build no longer reports itself as the release [B05].
 
 - **The agent's mouse missed in a window on a HiDPI display**: positions were written to
   bevy_picking in physical pixels, which it reads as logical for a window — on a scale-2
@@ -226,6 +246,9 @@ with the bugs it found.
 
 ### Changed
 
+- The deferred capture runners run in `Last` (were `Update`), after transforms and UI layout
+  are propagated, so a capture and its record show the same frame [B01].
+- `rust-version = "1.97.1"` (Bevy 0.20's own minimum) [B10].
 - **Annotation text defaults to Iosevka Slab Mono Fixed** (bundled, regular and bold, a
   0.28 MB WOFF2 subset covering Latin, Greek, Cyrillic, arrows, math, box drawing, blocks
   and Braille). It is monospaced with no ligatures: every character is exactly half the font
@@ -249,6 +272,11 @@ with the bugs it found.
   only the other agent had seen.
 - `tests/demos.rs` plays the new tools in the three demo games.
 - MCP tool results are compact JSON (they were pretty-printed: about a third more tokens).
+- **Breaking: an MCP tool call with an argument the tool doesn't declare is `invalid params`**
+  (-32602), naming the nearest declared argument (`did you mean debug_views?`) and listing
+  them all — built-ins and host `extra_tools` alike. Unknown arguments used to be dropped
+  without a word: `screenshot {"debug_view": "physics"}` took a plain capture. Schemas with
+  combinators or open `additionalProperties` are not checked.
 - A BRP execution error in an MCP tool is a tool result with `isError: true` (the agent sees
   the game's message) instead of a JSON-RPC error; malformed calls stay JSON-RPC errors.
   `game/screenshot` in `no_render` is such a result.

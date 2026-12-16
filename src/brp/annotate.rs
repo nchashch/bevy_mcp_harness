@@ -55,7 +55,10 @@ impl Annotations {
 struct AnnotateParams {
     /// The capture (a path `game/screenshot` returned); default: the latest.
     path: Option<PathBuf>,
+    #[serde(default)]
     svg: String,
+    /// The provenance plate, drawn by the harness (`crate::annotate::stamp_svg`).
+    stamp: Option<crate::annotate::Stamp>,
     /// The output's suffix: `<stem>-<label>.png`; default `annotated`.
     label: Option<String>,
 }
@@ -91,7 +94,8 @@ fn capture_path(
     Ok(path)
 }
 
-/// `game/annotate` — `{"svg": "<rect x='{{e:enemy_0.x}}' …/>", "path"?: capture, "label"?}` →
+/// `game/annotate` — `{"svg": "<rect x='{{e:enemy_0.x}}' …/>", "path"?: capture, "label"?,
+/// "stamp"?: {"model", "commit", "corner"?}}` (`svg`, `stamp` or both) →
 /// `{"path": <annotated png>, "svg_path", "anchors": n, "capture"}`; poll
 /// `game/annotate/get {"path": …}`.
 pub(crate) fn annotate_method(
@@ -105,6 +109,9 @@ pub(crate) fn annotate_method(
             params.svg.len(),
             crate::annotate::MAX_SVG_BYTES
         )));
+    }
+    if params.svg.trim().is_empty() && params.stamp.is_none() {
+        return Err(invalid_params("nothing to draw: give svg, stamp, or both"));
     }
     let Some(dir) = screenshots_dir(world) else {
         return Err(BrpError::internal(
@@ -123,8 +130,14 @@ pub(crate) fn annotate_method(
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
     let anchors = crate::annotate::Anchors::from_sidecar(size, sidecar.as_ref());
-    let (expanded, anchor_count) =
+    let (mut expanded, anchor_count) =
         crate::annotate::expand_anchors(&params.svg, &anchors).map_err(invalid_params)?;
+    // After the anchors: the stamp's text is the agent's, and `{{` in it stays text.
+    if let Some(stamp) = &params.stamp {
+        expanded.push_str(
+            &crate::annotate::stamp_svg(stamp, size, anchors.now).map_err(invalid_params)?,
+        );
+    }
     let body = crate::annotate::sanitize_svg(&expanded).map_err(invalid_params)?;
 
     let stem = capture

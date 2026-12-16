@@ -10,8 +10,9 @@
 //! whose `glyf`/`loca` (or `hmtx`) are *transformed* (what `woff2_compress` and fontTools
 //! write by default — about 15 % smaller) would need the glyph reconstruction of the spec's
 //! section 5; that is refused with an error instead, as are font collections. Never
-//! garbage: every length and offset is checked, and the output is bounded by the header's
-//! declared size.
+//! garbage: every length and offset is checked, the table lengths must add up to the
+//! decompressed size exactly, and nothing larger than `MAX_SFNT_SIZE` (64 MiB) is
+//! decompressed or accepted as the header's declared size.
 
 use std::io::Read;
 

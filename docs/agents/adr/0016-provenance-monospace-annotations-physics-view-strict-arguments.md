@@ -68,6 +68,11 @@ package), or a checkout at the `v<version>` tag with clean tracked files. Anythi
 `<unreleased>`. Reading crates.io at run time was rejected: the game may be offline, and a
 network call is the wrong cost for a label.
 
+> **Amended 2026-12-16 (review_0002 F01):** `annotate` takes `stamp: {model, commit,
+> corner?}` and draws the plate itself (bold, sized to the text, 16 px from a corner), so
+> the agent supplies only what it knows. Drawing it by hand with `{{utc}}`/`{{harness}}`
+> still works for placements the argument doesn't offer.
+
 Every date in a report or bug report is UTC and read from a clock (`utc_now` or `date -u`),
 never written by hand.
 

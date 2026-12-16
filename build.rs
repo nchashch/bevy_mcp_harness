@@ -4,10 +4,17 @@
 //! ahead of it, so the version field alone would label unreleased code as the release.
 //!
 //! - Built from a published package: cargo writes `.cargo_vcs_info.json` into every packaged
-//!   crate, so its presence means crates.io (or a vendored copy of it) — the release.
+//!   crate, so its presence means crates.io (or a vendored copy of it) — the release, unless
+//!   it says `"dirty": true` (`cargo package --allow-dirty` of uncommitted changes).
 //! - Built from a checkout: the release only when `HEAD` carries the tag `v<version>` and the
 //!   tracked files are unchanged.
 //! - Anything else — `main` ahead of the tag, local changes, no git — is `<unreleased>`.
+//!
+//! The script reruns when the answer can change, and only then: a rerun recompiles the crate
+//! and relinks everything using it. It watches `HEAD`, the branch it points at, the tags and
+//! `packed-refs`, and the index only while `HEAD` is tagged. Off a tag, the answer is
+//! `<unreleased>` whatever the files are, and `git status`, `add` and `fetch` (which write the
+//! index and refs) recompiled the crate every time (review_0002 B04).
 use std::path::Path;
 use std::process::Command;
 
@@ -15,34 +22,12 @@ fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let version = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     println!("cargo:rerun-if-changed=build.rs");
-    let released = if Path::new(&dir).join(".cargo_vcs_info.json").exists() {
-        true
+    let vcs_info = Path::new(&dir).join(".cargo_vcs_info.json");
+    let released = if let Ok(info) = std::fs::read_to_string(&vcs_info) {
+        let compact: String = info.split_whitespace().collect();
+        !compact.contains("\"dirty\":true")
     } else {
-        let git = |args: &[&str]| {
-            Command::new("git")
-                .arg("-C")
-                .arg(&dir)
-                .args(args)
-                .output()
-                .ok()
-                .filter(|output| output.status.success())
-                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        };
-        // Re-run when HEAD, the refs (tags included) or the index move.
-        if let Some(git_dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-            let git_dir = Path::new(git_dir.trim());
-            for watched in ["HEAD", "refs", "packed-refs", "index"] {
-                let path = git_dir.join(watched);
-                if path.exists() {
-                    println!("cargo:rerun-if-changed={}", path.display());
-                }
-            }
-        }
-        let tagged = git(&["tag", "--points-at", "HEAD"])
-            .is_some_and(|tags| tags.lines().any(|tag| tag.trim() == format!("v{version}")));
-        let clean = git(&["status", "--porcelain", "--untracked-files=no"])
-            .is_some_and(|status| status.trim().is_empty());
-        tagged && clean
+        released_checkout(&dir, &version)
     };
     let reported = if released {
         version.as_str()
@@ -50,4 +35,45 @@ fn main() {
         "<unreleased>"
     };
     println!("cargo:rustc-env=BEVY_MCP_HARNESS_VERSION={reported}");
+}
+
+/// Whether the checkout at `dir` is the tagged, clean `v<version>`; prints the paths to
+/// watch (see the module docs).
+fn released_checkout(dir: &str, version: &str) -> bool {
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(args)
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    let watch = |path: &Path| {
+        // A missing path would count as changed on every build.
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    };
+    let (Some(git_dir), Some(common_dir)) = (
+        git(&["rev-parse", "--absolute-git-dir"]),
+        git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    ) else {
+        return false;
+    };
+    let (git_dir, common_dir) = (Path::new(&git_dir), Path::new(&common_dir));
+    watch(&git_dir.join("HEAD"));
+    if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
+        watch(&common_dir.join(branch));
+    }
+    watch(&common_dir.join("refs/tags"));
+    watch(&common_dir.join("packed-refs"));
+    let tagged = git(&["tag", "--points-at", "HEAD"])
+        .is_some_and(|tags| tags.lines().any(|tag| tag.trim() == format!("v{version}")));
+    if !tagged {
+        return false;
+    }
+    watch(&git_dir.join("index"));
+    git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|status| status.is_empty())
 }

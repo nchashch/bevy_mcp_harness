@@ -85,11 +85,123 @@ pub(crate) struct PendingPlainCapture {
 
 /// Spawns the plain capture entity with its encode and restore observers.
 fn spawn_plain_capture(world: &mut World, path: PathBuf) {
+    spawn_capture(world, path);
+}
+
+/// The most captures whose frame record ([`CaptureRecords`]) is kept for their polls.
+const MAX_CAPTURE_RECORDS: usize = 32;
+
+/// What each recent capture showed, recorded in the frame it was taken — the `frame` number,
+/// the `game/state` payload, the `entities` projection and the `ui` rects — by capture path.
+/// `game/screenshot/get` serves these (and writes them to the sidecar that `game/annotate`'s
+/// anchors read), never the live world: the poll that finds the PNG runs frames after the
+/// capture, and on a running game everything has moved by then (review_0002 B01: a box 34 px
+/// off a player moving at 220 px/s).
+#[derive(Resource, Default)]
+pub(crate) struct CaptureRecords(std::collections::VecDeque<(PathBuf, serde_json::Value)>);
+
+impl CaptureRecords {
+    fn get(&self, path: &Path) -> Option<&serde_json::Value> {
+        self.0
+            .iter()
+            .rev()
+            .find(|(recorded, _)| recorded == path)
+            .map(|(_, record)| record)
+    }
+}
+
+/// Records the frame a capture shows (see [`CaptureRecords`]).
+fn record_capture(world: &mut World, path: &Path) {
+    let frame = world
+        .get_resource::<bevy::diagnostic::FrameCount>()
+        .map(|frame| frame.0);
+    let record = json!({
+        "frame": frame,
+        "state": game_state_snapshot(world),
+        "entities": screenshot_get_entities(world),
+        "ui": sidecar_ui_table(world),
+    });
+    let mut records = world.get_resource_or_init::<CaptureRecords>();
+    records.0.retain(|(recorded, _)| recorded != path);
+    records.0.push_back((path.to_owned(), record));
+    while records.0.len() > MAX_CAPTURE_RECORDS {
+        records.0.pop_front();
+    }
+}
+
+/// Spawns the `Screenshot` entity for `path` — every capture kind goes through here — with the
+/// encode, camera-restore and in-flight observers, and records the frame it shows
+/// ([`record_capture`]). Called after `PostUpdate` (the runners are in `Last`, requests in
+/// `RemoteLast`), so the record and the render both see this frame's propagated transforms
+/// and UI layout: the render app extracts this frame right after. The caller adds its own
+/// restore observer.
+pub(crate) fn spawn_capture(world: &mut World, path: PathBuf) -> EntityWorldMut<'_> {
+    record_capture(world, &path);
     let capture = capture_screenshot(world);
+    let mut entity = world.spawn(capture);
+    entity
+        .observe(save_encoded_to_disk(path.clone()))
+        .observe(restore_camera_order)
+        .observe(finish_in_flight(path));
+    entity
+}
+
+/// Text every "a capture is already in flight" error starts with; the MCP tool waits and
+/// retries on it.
+pub(crate) const CAPTURE_IN_PROGRESS: &str = "another capture is in progress";
+
+/// Frames after which an in-flight capture that never completed (a window that stopped
+/// rendering) no longer blocks new ones — longer than a deferred capture's longest warm-up.
+pub(crate) const MAX_IN_FLIGHT_FRAMES: u32 = 2 * MAX_WARMUP_FRAMES;
+
+/// The capture between its request and its `ScreenshotCaptured`. One at a time: every
+/// deferred kind is a single resource (a second request replaced the first's path, and that
+/// capture was never taken — review_0002 B03), a debug view changes render settings for its
+/// frames (a second wireframe request saved the harness's own config as the host's), and a
+/// camera capture's restore is one resource too.
+#[derive(Resource)]
+pub(crate) struct CaptureInFlight {
+    path: PathBuf,
+    since_frame: u32,
+}
+
+fn frame_now(world: &World) -> u32 {
     world
-        .spawn(capture)
-        .observe(save_encoded_to_disk(path))
-        .observe(restore_camera_order);
+        .get_resource::<bevy::diagnostic::FrameCount>()
+        .map_or(0, |frame| frame.0)
+}
+
+/// Clears [`CaptureInFlight`] when its capture completes.
+fn finish_in_flight(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>, Commands) {
+    move |_captured: On<ScreenshotCaptured>, mut commands: Commands| {
+        let path = path.clone();
+        commands.queue(move |world: &mut World| {
+            if world
+                .get_resource::<CaptureInFlight>()
+                .is_some_and(|in_flight| in_flight.path == path)
+            {
+                world.remove_resource::<CaptureInFlight>();
+            }
+        });
+    }
+}
+
+/// The error for a request made while [`CaptureInFlight`] holds a capture (`None`: free, or
+/// the held one is older than [`MAX_IN_FLIGHT_FRAMES`] and is given up on).
+fn capture_in_flight_error(world: &World) -> Option<BrpError> {
+    let in_flight = world.get_resource::<CaptureInFlight>()?;
+    let age = frame_now(world).wrapping_sub(in_flight.since_frame);
+    if age >= MAX_IN_FLIGHT_FRAMES {
+        warn!(
+            "screenshot: {} never completed after {age} frames; taking the next capture anyway",
+            in_flight.path.display()
+        );
+        return None;
+    }
+    Some(BrpError::internal(format!(
+        "{CAPTURE_IN_PROGRESS} ({}): poll it with game/screenshot/get, then ask again",
+        in_flight.path.display()
+    )))
 }
 
 /// Spawns a [`PendingPlainCapture`] when the pipelines are warm (or the wait ran out).
@@ -108,9 +220,9 @@ pub(crate) fn plain_capture_runner(world: &mut World) {
             "screenshot: {compiling} pipelines still compiling after {frames} frames; capturing anyway"
         );
     }
-    let pending = world
-        .remove_resource::<PendingPlainCapture>()
-        .expect("checked above");
+    let Some(pending) = world.remove_resource::<PendingPlainCapture>() else {
+        return;
+    };
     spawn_plain_capture(world, pending.path);
 }
 
@@ -238,6 +350,20 @@ pub(crate) fn screenshot_start_method(
         .camera
         .map(|EntityParam(entity)| require_camera(world, entity))
         .transpose()?;
+    if let Some(error) = capture_in_flight_error(world) {
+        return Err(error);
+    }
+    // The debug views' own checks, here and not in their `begin_*` (review_0002 B02: the
+    // physics view's ran after the camera capture was set up, and left it set up).
+    match &debug_view {
+        #[cfg(feature = "physics_debug")]
+        DebugView::Physics => physics_debug::check_available(world)?,
+        #[cfg(feature = "render_debug")]
+        DebugView::Overlay { .. } => {
+            render_debug::resolve_camera(world, capture_camera)?;
+        }
+        _ => {}
+    }
     let Some(dir) = screenshots_dir(world) else {
         return Err(BrpError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
@@ -262,6 +388,10 @@ pub(crate) fn screenshot_start_method(
     if let Some(camera) = capture_camera {
         begin_camera_capture(world, camera);
     }
+    world.insert_resource(CaptureInFlight {
+        path: path.clone(),
+        since_frame: frame_now(world),
+    });
     let mut response = json!({
         "status": "capturing",
         "poll": "game/screenshot/get",
@@ -299,7 +429,7 @@ pub(crate) fn screenshot_start_method(
         }
         #[cfg(feature = "physics_debug")]
         DebugView::Physics => {
-            physics_debug::begin_capture(world, path)?;
+            physics_debug::begin_capture(world, path).inspect_err(|_| abort_request(world))?;
             Some((
                 "physics".to_owned(),
                 "collider wireframes from the game's avian3d debug renderer, in its colours \
@@ -310,7 +440,8 @@ pub(crate) fn screenshot_start_method(
         }
         #[cfg(feature = "render_debug")]
         DebugView::Overlay { name, mode } => {
-            render_debug::begin_overlay_capture(world, mode, capture_camera, path)?;
+            render_debug::begin_overlay_capture(world, mode, capture_camera, path)
+                .inspect_err(|_| abort_request(world))?;
             Some((
                 name,
                 "debug view applied deferred — the first game/screenshot/get poll may return \
@@ -591,8 +722,16 @@ pub(crate) fn restore_camera_order(
     }
 }
 
+/// Undoes what `screenshot_start_method` set up before a deferred start that failed (its
+/// checks ran first, so this is defensive): the camera capture and the in-flight marker.
+#[cfg(any(feature = "render_debug", feature = "physics_debug"))]
+pub(crate) fn abort_request(world: &mut World) {
+    undo_camera_capture(world);
+    world.remove_resource::<CaptureInFlight>();
+}
+
 /// [`restore_camera_order`]'s work from `&mut World`, for a capture that will never complete.
-#[cfg(feature = "render_debug")]
+#[cfg(any(feature = "render_debug", feature = "physics_debug"))]
 pub(crate) fn undo_camera_capture(world: &mut World) {
     let Some(restore) = world.remove_resource::<CameraCaptureRestore>() else {
         return;
@@ -826,8 +965,28 @@ pub(crate) fn screenshot_get_method(
     let Ok(bytes) = std::fs::read(&path) else {
         return Ok(json!({"ready": false, "path": path.display().to_string()}));
     };
-    let state = game_state_snapshot(world);
-    let entities = screenshot_get_entities(world);
+    // The frame the capture shows ([`CaptureRecords`]); else the sidecar an earlier poll (or
+    // process) wrote; else — a capture this process never took and nobody polled — the live
+    // world, with `frame: null` to say so.
+    let record = world
+        .get_resource::<CaptureRecords>()
+        .and_then(|records| records.get(&path))
+        .cloned()
+        .or_else(|| {
+            std::fs::read(path.with_extension("json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        })
+        .unwrap_or_else(|| {
+            json!({
+                "frame": null,
+                "state": game_state_snapshot(world),
+                "entities": screenshot_get_entities(world),
+                "ui": sidecar_ui_table(world),
+            })
+        });
+    let state = record["state"].clone();
+    let entities = record["entities"].clone();
 
     // The request's crop/downscale, from [`LastCaptureParams`] — matched by path, so a stale
     // entry can't shape the wrong capture.
@@ -856,15 +1015,7 @@ pub(crate) fn screenshot_get_method(
     // draws at the wrong scale.
     let alignment = screenshot_get_alignment(world, &bytes, view_size, crop, max_dimension);
     if !path.with_extension("json").exists() {
-        let ui = sidecar_ui_table(world);
-        write_sidecar(
-            &path,
-            &state,
-            &entities,
-            &alignment,
-            &ui,
-            marks_table.as_ref(),
-        );
+        write_sidecar(&path, &record, &alignment, marks_table.as_ref());
     }
 
     // Unchanged-view suppression: hash the bytes actually *served* (the view), not the file —
@@ -883,6 +1034,7 @@ pub(crate) fn screenshot_get_method(
     let mut response = json!({
         "ready": true,
         "path": path.display().to_string(),
+        "frame": record["frame"],
         "state": state,
         "entities": entities,
         "alignment": alignment,
@@ -975,17 +1127,15 @@ fn sidecar_ui_table(world: &mut World) -> serde_json::Value {
 }
 
 /// Writes `<capture>.json` on the first poll that finds the capture, whether or not the view is
-/// suppressed: `entities`, `ui`, `marks` and `alignment` are included so it is a self-contained
-/// annotation source — the per-frame tables and the encode geometry live only in the poll
-/// response otherwise, and a post-hoc annotator (`game/annotate`'s anchors, a later session, a
-/// human) can't re-derive them: `entities_on_screen` projects the *current* frame, not the
-/// captured one.
+/// suppressed: the capture's frame record (`frame`, `state`, `entities`, `ui` — see
+/// [`CaptureRecords`]), `marks` and `alignment`, so it is a self-contained annotation source —
+/// the per-frame tables and the encode geometry live only in the poll response otherwise, and
+/// a post-hoc annotator (`game/annotate`'s anchors, a later session, a human) can't re-derive
+/// them: `entities_on_screen` projects the *current* frame, not the captured one.
 fn write_sidecar(
     path: &Path,
-    state: &serde_json::Value,
-    entities: &serde_json::Value,
+    frame_record: &serde_json::Value,
     alignment: &serde_json::Value,
-    ui: &serde_json::Value,
     marks: Option<&serde_json::Value>,
 ) {
     let sidecar = path.with_extension("json");
@@ -994,9 +1144,10 @@ fn write_sidecar(
     }
     let mut record = json!({
         "screenshot": path.display().to_string(),
-        "state": state,
-        "entities": entities,
-        "ui": ui,
+        "frame": frame_record["frame"],
+        "state": frame_record["state"],
+        "entities": frame_record["entities"],
+        "ui": frame_record["ui"],
         "alignment": alignment,
     });
     if let Some(marks) = marks {

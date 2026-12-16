@@ -280,5 +280,55 @@ is the record of past sessions; what to delete is the user's call.
 
 ## Filed
 
-No bug reports were filed; the findings are fixed in the session that wrote
-this report. The disposition follows below once the fixes land.
+No bug reports were filed; the findings were fixed in the session that wrote
+this report. CHANGELOG 0.5.0 maps each fix to its finding id.
+
+## Fix disposition — 2026-12-16
+
+**Fixed and verified live:**
+
+- **B01:** every capture goes through `spawn_capture`, which records `frame`,
+  `state`, `entities` and `ui` (`CaptureRecords`); the poll and the sidecar serve
+  that. The deferred runners moved from `Update` to `Last`, so the record and the
+  render see the same propagated frame. `arena_2d`, running with D held, three
+  captures: table x 724–763 / pixels 724–763 (frame 60), 873–912 / 873–912
+  (frame 71), 1003–1042 / 1003–1043 (frame 81, the last column anti-aliased).
+  Test: `a_capture_serves_the_tables_of_its_own_frame`.
+- **B02:** the physics view's and an overlay's checks run before anything is
+  written. `headless --render` with `physics_debug`: after the refusal, cameras
+  `[(None, active, 2), (main_camera, active, 1)]`, and the next capture starts.
+  Test: `a_rejected_physics_capture_changes_nothing` (CI's physics step now runs
+  the `physics` filter).
+- **B03:** `CaptureInFlight`, one capture at a time; a request meanwhile is
+  refused with `another capture is in progress (<first path>)`, and the MCP
+  `capture` retries on it. `physics_3d`: back-to-back BRP requests → the second
+  refused, the first written. Two MCP sessions at once → both captures served
+  (the second about 0.9 s later), each with its wireframes (3409 cyan px), and the
+  plain capture after them with none. Test: `one_capture_at_a_time`.
+- **B04:** `touch .git/index; git status; cargo build -v` → `Fresh
+  bevy_mcp_harness`.
+- **B05:** `cargo package --allow-dirty` (`"dirty": true`) → the verify build
+  reports `<unreleased>`.
+
+**Fixed (release):** B06 `version = "0.5.0"`; B07 CHANGELOG `[0.5.0] -
+2026-12-16` with an empty `[Unreleased]` and compare links, plus the missing
+entry for the unknown-argument rejection (breaking); B08 compatibility row and
+"Status" paragraph. **B09** is the tag on the release commit, for the person
+releasing (`git tag v0.5.0` on the commit that is published).
+
+**B10:** the WOFF2 comment states the real bound; `call_tool` borrows the
+arguments; `rust-version = "1.97.1"` — Bevy 0.20's own minimum, which is above
+the let-chains floor named in the finding.
+
+**F01:** `annotate {"stamp": {"model", "commit", "corner"?}}`
+(`annotate::stamp_svg`), with properties in `tests/annotate.rs` (corner,
+width arithmetic, escaping, the allowlist; the text fits its plate per the
+renderer's own overflow check), a `fuzz::pure_target` branch, and a
+`tests/network.rs` check over MCP. Live on `physics_3d`: the plate top-right,
+`annotated by Claude Opus 5.5 at 444a538+dirty` / `2026-12-16 00:33 UTC ·
+bevy_mcp_harness <unreleased>`. The playtest skill and the tool description
+use it; drawing by hand stays documented.
+
+**F02:** `state` is part of the frame record (B01).
+
+Not done, by decision: automatic deletion of old captures.

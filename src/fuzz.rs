@@ -638,7 +638,8 @@ pub fn pure_target(data: &[u8]) {
         return;
     };
     let mut u = Unstructured::new(rest);
-    let _ = match selector % 15 {
+    let _ = match selector % 16 {
+        15 => check_stamp(&mut u),
         14 => {
             // The bundled-font decoder: any bytes are an sfnt or an error, never a panic.
             let _ = woff2_decode(rest);
@@ -990,6 +991,21 @@ fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
 /// (or raw text), through the whole annotate pipeline on a tiny capture: anchors expand or
 /// fail, the sanitizer is idempotent on what it accepts, and rendering answers without a panic
 /// and keeps the capture's size.
+/// The annotation stamp: any model, commit and corner on any image size is a plate that
+/// passes the SVG allowlist, or an error — never a panic, never markup from the fields.
+fn check_stamp(u: &mut Unstructured) -> ArbResult<()> {
+    let model: String = u.arbitrary()?;
+    let commit: String = u.arbitrary()?;
+    let corner: Option<String> = u.arbitrary()?;
+    let size = [u.int_in_range(0..=8192)?, u.int_in_range(0..=8192)?];
+    let now: u64 = u.arbitrary()?;
+    if let Ok(svg) = annotation_stamp(&model, &commit, corner.as_deref(), size, now) {
+        let body = sanitize_svg(&svg).expect("a stamp passes the allowlist");
+        assert_eq!(body.matches("<text").count(), 2, "{body}");
+    }
+    Ok(())
+}
+
 fn check_annotation(u: &mut Unstructured) -> ArbResult<()> {
     const ELEMENTS: &[&str] = &[
         "rect", "circle", "line", "path", "polyline", "text", "tspan", "g", "use", "image",
@@ -1450,6 +1466,25 @@ pub fn unknown_arguments(
 /// The bundled-font WOFF2 decoder (`src/woff2.rs`): an sfnt, or why not.
 pub fn woff2_decode(woff2: &[u8]) -> Result<Vec<u8>, String> {
     crate::woff2::decode(woff2)
+}
+
+/// `game/annotate`'s `stamp` plate for an image of `size` at Unix time `now`.
+pub fn annotation_stamp(
+    model: &str,
+    commit: &str,
+    corner: Option<&str>,
+    size: [u32; 2],
+    now: u64,
+) -> Result<String, String> {
+    crate::annotate::stamp_svg(
+        &crate::annotate::Stamp {
+            model: model.to_owned(),
+            commit: commit.to_owned(),
+            corner: corner.map(str::to_owned),
+        },
+        size,
+        now,
+    )
 }
 
 /// Levenshtein distance (the unknown-argument check's "did you mean").

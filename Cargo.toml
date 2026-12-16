@@ -2,6 +2,8 @@
 name = "bevy_mcp_harness"
 version = "0.4.0"
 edition = "2024"
+# Bevy 0.20's own minimum.
+rust-version = "1.97.1"
 description = "Localhost MCP + BRP tool surface for agent-driven QA playtesting of Bevy apps"
 license = "MIT OR Apache-2.0"
 readme = "README.md"

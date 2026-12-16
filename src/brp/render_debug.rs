@@ -158,7 +158,7 @@ pub(crate) struct RenderDebugRestore {
     pub deferred: bool,
 }
 
-/// Runs every `Update`: applies the pending overlay on the first call, then spawns the
+/// Runs every `Last`: applies the pending overlay on the first call, then spawns the
 /// capture a few frames later (once the overlay has been extracted and rendered); with
 /// no pending capture, nothing happens.
 // `drop(pending)` releases the `Mut` borrow early (the field clones above end the
@@ -184,7 +184,7 @@ pub(crate) fn runner(world: &mut World) {
             let Ok(mut entity) = world.get_entity_mut(camera) else {
                 warn!("debug_view capture dropped: camera {camera} was despawned");
                 world.remove_resource::<PendingDebugView>();
-                undo_camera_capture(world);
+                abort_request(world);
                 return;
             };
             entity.insert(RenderDebugOverlay {
@@ -239,11 +239,7 @@ pub(crate) fn runner(world: &mut World) {
         motion: missing.contains(&"MotionVectorPrepass"),
         deferred: missing.contains(&"DeferredPrepass"),
     });
-    world
-        .spawn(capture_screenshot(world))
-        .observe(save_encoded_to_disk(capture.path))
-        .observe(restore_render_debug)
-        .observe(restore_camera_order);
+    spawn_capture(world, capture.path).observe(restore_render_debug);
     world.remove_resource::<PendingDebugView>();
 }
 
@@ -296,7 +292,7 @@ pub(crate) struct WireframeRestore {
     pub previous_config: Option<bevy::pbr::wireframe::WireframeConfig>,
 }
 
-/// Runs every `Update`: spawns the capture after the wireframe pipeline has warmed up,
+/// Runs every `Last`: spawns the capture after the wireframe pipeline has warmed up,
 /// then restores the previous config.
 // Same deliberate `Mut`-borrow release as `runner` (see its comment).
 #[allow(clippy::drop_non_drop)]
@@ -314,11 +310,7 @@ pub(crate) fn wireframe_runner(world: &mut World) {
     let (path, previous_config) = (pending.path.clone(), pending.previous_config.clone());
 
     world.insert_resource(WireframeRestore { previous_config });
-    world
-        .spawn(capture_screenshot(world))
-        .observe(save_encoded_to_disk(path))
-        .observe(wireframe_restore)
-        .observe(restore_camera_order);
+    spawn_capture(world, path).observe(wireframe_restore);
     world.remove_resource::<PendingWireframeCapture>();
 }
 

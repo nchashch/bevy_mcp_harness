@@ -110,7 +110,11 @@ pub struct LogsParams {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct AnnotateParams {
     /// SVG elements in the capture's pixel space; `{{e:name.cx}}`-style anchors become numbers.
-    pub svg: String,
+    /// May be left out when `stamp` is given.
+    pub svg: Option<String>,
+    /// Draws the provenance stamp in a corner (bold, plate sized to the text): `annotated by
+    /// <model> at <commit>` and the UTC time and harness version, which the harness writes.
+    pub stamp: Option<StampArgs>,
     /// The capture to draw on (the `path` a screenshot returned); default: the latest.
     pub path: Option<String>,
     /// Output name suffix: `<capture>-<label>.png` (default `annotated`; same label overwrites).
@@ -119,6 +123,18 @@ pub struct AnnotateParams {
     pub max_dimension: Option<u32>,
     /// Show only this region `[x, y, w, h]` of the result (capture pixels).
     pub crop: Option<Vec<f64>>,
+}
+
+/// The `annotate` tool's `stamp`.
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct StampArgs {
+    /// Your model name as you know it, e.g. `Claude Opus 5.5`.
+    pub model: String,
+    /// The game's git commit: `git rev-parse HEAD | cut -c1-8`, plus `+dirty` with uncommitted
+    /// changes to running code; `no commit` without a repository. Never made up.
+    pub commit: String,
+    /// `top-right` (default), `top-left`, `bottom-right` or `bottom-left` — clear of the HUD.
+    pub corner: Option<String>,
 }
 
 /// The `click_entity` tool's parameters: an entity id or a name.
@@ -355,6 +371,7 @@ impl GameTools {
         &self,
         Parameters(AnnotateParams {
             svg,
+            stamp,
             path,
             label,
             max_dimension,
@@ -374,7 +391,7 @@ impl GameTools {
         let started = self
             .brp(
                 &self.method("annotate"),
-                json!({"svg": svg, "path": path, "label": label}),
+                json!({"svg": svg.unwrap_or_default(), "stamp": stamp, "path": path, "label": label}),
             )
             .await?;
         view["path"] = started["path"].clone();

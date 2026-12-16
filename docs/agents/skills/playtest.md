@@ -625,9 +625,12 @@ your report (§9) instead of squelching it with screenshots.
   cropped or downscaled — use it for annotation and report embeds.
   `{"camera": <id>}` renders one camera's view (its render target is
   borrowed for one frame, then restored).
-- The response embeds the `game/state` payload sampled at poll time, the per-frame
-  `entities` projection table, and an `alignment` block; the same payload is written to a
-  `<capture>.json` sidecar next to the PNG.
+- The response embeds what the capture shows, recorded in the frame it was taken: its
+  `frame` number, the `game/state` payload, and the `entities` projection table (plus the
+  `ui` rects in the sidecar), and an `alignment` block. The same is written to a
+  `<capture>.json` sidecar next to the PNG, which `annotate`'s anchors read. On a running
+  game the world has moved on by the time the image arrives: for the live state, call
+  `game_state`.
 - Annotate captures by measuring pixels, not by eyeballing memory: unique-color
   counts via PIL tell you instantly whether a frame rendered (hundreds of
   colors), is the clear color (1 color), or is a menu (~200 colors).
@@ -736,17 +739,21 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
      (`main`, local changes). `client_info` reports the same as `harness_version`. Never
      write a version from `Cargo.toml` by hand: it names the last release, not what runs.
 
-   ```xml
-   <rect x="{{image.w-408}}" y="16" width="392" height="52" rx="6" fill="#0b0e14" opacity="0.8"/>
-   <text x="{{image.w-394}}" y="37" font-size="14" font-weight="bold" fill="#e2e8f0">annotated by Claude Opus 5.5 at a1bb6a67</text>
-   <text x="{{image.w-394}}" y="57" font-size="14" font-weight="bold" fill="#e2e8f0">{{utc}} · {{harness}}</text>
+   Let the harness draw it: pass `stamp` with the two parts only you know.
+
+   ```json
+   "stamp": {"model": "Claude Opus 5.5", "commit": "a1bb6a67", "corner": "top-right"}
    ```
 
-   Set the stamp in **bold** (`font-weight="bold"`): at 14 px the regular weight's thin
-   strokes blur away once the image is downscaled or viewed small. Bold has the same 0.5 em
-   advance, so the panel rule doesn't change. Size the plate by the panel rule above; pick a corner clear of the game's HUD and your
-   other panels. If the HUD spans the top of the frame, put the plate just below it
-   rather than over it. Raw captures are never stamped: they stay the untouched record, and their
+   It draws the plate in the corner (`top-right` by default; `top-left`, `bottom-right`,
+   `bottom-left`), 16 px from the edges, sized to the text, in bold — at 14 px the regular
+   weight's thin strokes blur away once the image is downscaled. It writes the time and the
+   version itself. Pick a corner clear of the game's HUD and your other panels. `stamp`
+   works with or without `svg`, so an image can be stamped alone.
+
+   Drawing it yourself (a corner position the argument doesn't offer): a `<rect>` plate and
+   two `<text font-weight="bold">` lines with `{{utc}} · {{harness}}` as the second, sized by
+   the panel rule above. Raw captures are never stamped: they stay the untouched record, and their
    sidecar and file name (a millisecond timestamp) already carry the time.
 5. **Naming and provenance**: the result is `<capture>-<label>.png` beside the capture (full
    resolution; `label` defaults to `annotated`), with the exact SVG drawn as

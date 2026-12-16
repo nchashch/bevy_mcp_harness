@@ -2266,3 +2266,110 @@ fn a_window_pointer_takes_logical_pixels_and_reads_back_physical() {
         "physical, like the screenshot"
     );
 }
+
+// ---------------------------------------------------------------------------
+// review_0002: a capture's tables are its own frame's (B01), one capture at a time (B03),
+// and a rejected request changes nothing (B02).
+// ---------------------------------------------------------------------------
+
+fn start_capture(
+    world: &mut World,
+    params: serde_json::Value,
+) -> Result<String, bevy::remote::BrpError> {
+    super::screenshot_start_method(In(Some(params)), world)
+        .map(|started| started["path"].as_str().unwrap().to_owned())
+}
+
+/// The entity table a poll serves is the one recorded when the capture was taken: the object
+/// moved after the request, and the poll still boxes it where the image shows it.
+#[test]
+fn a_capture_serves_the_tables_of_its_own_frame() {
+    let (mut world, _dir) = capture_world("own-frame");
+    world.insert_resource(bevy::diagnostic::FrameCount(7));
+    projection_camera(&mut world);
+    let mover = aabb_entity(
+        &mut world,
+        "mover",
+        Vec3::new(0.0, 0.0, -10.0),
+        Vec3::ZERO,
+        1.0,
+    );
+    let path = start_capture(&mut world, json!({})).unwrap();
+    let recorded = visible_entities(&mut world);
+    *world.get_mut::<GlobalTransform>(mover).unwrap() =
+        GlobalTransform::from_translation(Vec3::new(4.0, 0.0, -10.0));
+    assert_ne!(
+        visible_entities(&mut world),
+        recorded,
+        "the live table moved"
+    );
+    world.insert_resource(bevy::diagnostic::FrameCount(19));
+    std::fs::write(&path, tiny_png(16, 16)).unwrap();
+    let served = poll(&mut world, json!({"path": path}));
+    assert_eq!(served["frame"], json!(7), "{served}");
+    let center = &served["entities"][0]["center"];
+    assert_eq!(
+        [center[0].as_f64(), center[1].as_f64()],
+        [Some(recorded[0].1[0]), Some(recorded[0].1[1])],
+        "{served}"
+    );
+    let sidecar: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::path::Path::new(&path).with_extension("json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sidecar["entities"], served["entities"]);
+    assert_eq!(sidecar["frame"], json!(7));
+}
+
+/// A second capture while one is in flight is refused with the first's path — it used to
+/// replace the deferred capture's path, and the first was never taken — and a capture that
+/// never completes stops blocking after `MAX_IN_FLIGHT_FRAMES`.
+#[test]
+fn one_capture_at_a_time() {
+    let (mut world, _dir) = capture_world("in-flight");
+    world.insert_resource(bevy::diagnostic::FrameCount(1));
+    let first = start_capture(&mut world, json!({"label": "first"})).unwrap();
+    let refused = start_capture(&mut world, json!({"label": "second"})).unwrap_err();
+    assert!(
+        refused.message.starts_with(super::CAPTURE_IN_PROGRESS),
+        "{}",
+        refused.message
+    );
+    assert!(refused.message.contains(&first), "{}", refused.message);
+    world.insert_resource(bevy::diagnostic::FrameCount(
+        1 + 2 * super::MAX_WARMUP_FRAMES,
+    ));
+    start_capture(&mut world, json!({"label": "third"})).expect("the stuck capture is given up");
+}
+
+/// The physics view's availability is checked before the camera capture is set up: a
+/// rejected request leaves the cameras, the last-capture record and the in-flight marker as
+/// they were.
+#[cfg(feature = "physics_debug")]
+#[test]
+fn a_rejected_physics_capture_changes_nothing() {
+    let (mut world, _dir) = capture_world("physics-rejected");
+    let camera = projection_camera(&mut world);
+    let other = projection_camera(&mut world);
+    let error = start_capture(
+        &mut world,
+        json!({"camera": camera.to_bits(), "debug_view": "physics"}),
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains("PhysicsDebugPlugin"),
+        "{}",
+        error.message
+    );
+    for entity in [camera, other] {
+        let state = world.get::<Camera>(entity).unwrap();
+        assert_eq!((state.order, state.is_active), (0, true));
+    }
+    assert!(world.get_resource::<super::LastCaptureParams>().is_none());
+    assert!(world.get_resource::<super::CaptureInFlight>().is_none());
+    assert!(
+        world
+            .get_resource::<super::CameraCaptureRestore>()
+            .is_none()
+    );
+}

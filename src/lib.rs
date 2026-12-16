@@ -592,17 +592,20 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
         if !app.is_plugin_added::<bevy::pbr::wireframe::WireframePlugin>() {
             app.add_plugins(bevy::pbr::wireframe::WireframePlugin::default());
         }
-        app.add_systems(Update, brp::render_debug::runner);
-        app.add_systems(Update, brp::render_debug::wireframe_runner);
+        app.add_systems(Last, brp::render_debug::runner);
+        app.add_systems(Last, brp::render_debug::wireframe_runner);
     }
 
     // The `physics` debug view (`physics_debug` feature) drives the host's own
     // `PhysicsDebugPlugin` — never added here: see `brp::physics_debug` for why.
     #[cfg(feature = "physics_debug")]
-    app.add_systems(Update, brp::physics_debug::runner);
+    app.add_systems(Last, brp::physics_debug::runner);
 
-    // A plain screenshot requested while render pipelines compile waits for them.
-    app.add_systems(Update, brp::plain_capture_runner);
+    // A plain screenshot requested while render pipelines compile waits for them. The
+    // capture runners are in `Last`: a capture spawned there shows this frame, after
+    // `PostUpdate` propagated transforms and laid out the UI, and its frame record
+    // (`brp::CaptureRecords`) is read in the same state.
+    app.add_systems(Last, brp::plain_capture_runner);
 
     app.insert_resource(config.clone());
     app.init_resource::<brp::LastServedCapture>();

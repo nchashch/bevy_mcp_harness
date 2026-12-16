@@ -151,7 +151,7 @@ pub(crate) fn begin_capture(world: &mut World, path: PathBuf) -> Result<(), BrpE
     Ok(())
 }
 
-/// Runs every `Update`: spawns the capture once the gizmos have been drawn and their pipelines
+/// Runs every `Last`: spawns the capture once the gizmos have been drawn and their pipelines
 /// compiled.
 pub(crate) fn runner(world: &mut World) {
     let Some(mut pending) = world.get_resource_mut::<PendingPhysicsCapture>() else {
@@ -166,11 +166,7 @@ pub(crate) fn runner(world: &mut World) {
         return;
     };
     world.insert_resource(PhysicsRestore { host: pending.host });
-    world
-        .spawn(capture_screenshot(world))
-        .observe(save_encoded_to_disk(pending.path))
-        .observe(restore)
-        .observe(restore_camera_order);
+    spawn_capture(world, pending.path).observe(restore);
 }
 
 /// Puts the host's gizmo settings back once the capture is taken — unless another physics

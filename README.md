@@ -177,9 +177,13 @@ the agent, so it can check the picture says what it meant before putting it in a
 
 The bundled playtesting guide has the agent stamp every image it annotates with its model
 name, the git commit of the game, the time in UTC and the harness version, so an image still
-says where it came from when it's seen on its own. The harness writes the last two itself
-(`{{utc}}`, `{{harness}}`), so the agent never guesses them. The version is the crate's
+says where it came from when it's seen on its own. The agent passes
+`"stamp": {"model": …, "commit": …}` and the harness draws the plate in a corner, writing the
+time and version itself, so the agent never guesses them. The version is the crate's
 release, or `<unreleased>` for code ahead of it.
+
+Anchors and the screenshot's tables describe the frame the image shows. They're recorded
+when the capture is taken, so a box lands on a moving object even if the game kept running.
 
 The overlay is drawn inside the game process, so the harness accepts only a checked subset of
 SVG: shapes, paths, groups and text, with no references to files or other elements. Text uses
