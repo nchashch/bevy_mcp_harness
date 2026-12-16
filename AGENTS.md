@@ -419,7 +419,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   resolve against the capture's **sidecar** (`frame`, `entities`, `ui`, `marks` of that
   frame — see "A capture's tables are its own frame's"), never the live game. `stamp`
   (`annotate::stamp_svg`) is the provenance plate drawn by the harness: the agent's `model`
-  and `commit` (≤ 64 characters, no control characters, XML-escaped), the UTC time and the
+  and `commit` (≤ 64 characters, no control characters or U+FFFE/U+FFFF, XML-escaped), the UTC time and the
   version, in a corner, sized `characters × 7 + 28` px. It is appended after the anchors
   are expanded (`{{` in a model name stays text) and goes through `sanitize_svg` with the
   rest. Fonts (`assets/fonts/`,

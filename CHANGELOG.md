@@ -250,6 +250,9 @@ with the bugs it found.
   style="stroke-width:0"`) was written twice, so the sanitized overlay was not
   well-formed XML and usvg refused it. It is now written once, with the `style`
   value (CSS precedence). Found by fuzzcheck.
+- `annotate`: a stamp `model` or `commit` holding U+FFFE or U+FFFF (not XML characters)
+  failed as "not well-formed XML" in the overlay; the field is now refused by name. Found
+  by honggfuzz.
 - A screenshot asked for as the game starts came back all black: the capture waited for
   compiling pipelines, but before the renderer's first frames none are queued yet. It now
   also waits for the first three rendered frames (seen at frame 1 on lavapipe, where those

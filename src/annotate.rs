@@ -406,6 +406,14 @@ pub(crate) fn stamp_svg(
         if value.chars().any(char::is_control) {
             return Err(format!("stamp.{name} contains a control character"));
         }
+        // U+FFFE and U+FFFF are valid in a `str` but not XML characters: escaping can't
+        // write them, and the stamped overlay failed sanitizing as "not well-formed XML" —
+        // an error about the agent's overlay, for a field (found by honggfuzz).
+        if value.chars().any(|c| matches!(c, '\u{fffe}' | '\u{ffff}')) {
+            return Err(format!(
+                "stamp.{name} contains a noncharacter (U+FFFE or U+FFFF), which XML can't hold"
+            ));
+        }
         Ok(value.to_owned())
     };
     let model = field("model", &stamp.model)?;

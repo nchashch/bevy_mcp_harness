@@ -1374,10 +1374,6 @@ fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
     Ok(())
 }
 
-/// An overlay from a small grammar over allowed and forbidden elements, attributes and values
-/// (or raw text), through the whole annotate pipeline on a tiny capture: anchors expand or
-/// fail, the sanitizer is idempotent on what it accepts, and rendering answers without a panic
-/// and keeps the capture's size.
 /// The annotation stamp: any model, commit and corner on any image size is a plate that
 /// passes the SVG allowlist, or an error — never a panic, never markup from the fields.
 fn check_stamp(u: &mut Unstructured) -> ArbResult<()> {
@@ -1393,6 +1389,10 @@ fn check_stamp(u: &mut Unstructured) -> ArbResult<()> {
     Ok(())
 }
 
+/// An overlay from a small grammar over allowed and forbidden elements, attributes and values
+/// (or raw text), through the whole annotate pipeline on a tiny capture: anchors expand or
+/// fail, the sanitizer is idempotent on what it accepts, and rendering answers without a panic
+/// and keeps the capture's size.
 fn check_annotation(u: &mut Unstructured) -> ArbResult<()> {
     const ELEMENTS: &[&str] = &[
         "rect", "circle", "line", "path", "polyline", "text", "tspan", "g", "use", "image",

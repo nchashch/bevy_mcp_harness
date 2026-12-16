@@ -40,15 +40,15 @@ fi
 # Coverage, by each driver's own measure.
 case $driver in
     libfuzzer)
-        start=$(grep -oE 'cov: [0-9]+' "$log" | head -1 | grep -oE '[0-9]+')
+        start=$(grep -m1 -oE 'cov: [0-9]+' "$log" | head -1 | grep -oE '[0-9]+')
         end=$(grep -oE 'cov: [0-9]+' "$log" | tail -1 | grep -oE '[0-9]+')
         unit=edges ;;
     honggfuzz)
-        start=$(grep -oE 'Cur:[0-9/]+' "$log" | head -1 | cut -d/ -f4)
+        start=$(grep -m1 -oE 'Cur:[0-9/]+' "$log" | head -1 | cut -d/ -f4)
         end=$(grep -oE 'Cur:[0-9/]+' "$log" | tail -1 | cut -d/ -f4)
         unit=edges ;;
     fuzzcheck)
-        start=$(grep -oE 'cov: [0-9]+' "$log" | head -1 | grep -oE '[0-9]+')
+        start=$(grep -m1 -oE 'cov: [0-9]+' "$log" | head -1 | grep -oE '[0-9]+')
         end=$(grep -oE 'cov: [0-9]+' "$log" | tail -1 | grep -oE '[0-9]+')
         unit=counters ;;
     test-fuzz)

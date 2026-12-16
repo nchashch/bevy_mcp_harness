@@ -71,12 +71,14 @@ host=$(rustc "+$toolchain" -vV | sed -n 's/^host: //p')
 
 signature_of() {
     # The first line naming the failure: a panic's location, a sanitizer's report, a
-    # libFuzzer verdict or a signal.
-    grep -m1 -oE "panicked at [^ ]+|ERROR: AddressSanitizer: [a-z-]+|ERROR: libFuzzer: [a-z-]+|SUMMARY: [A-Za-z]+: [a-z-]+|deadly signal|fatal runtime error: [a-z ]+" "$1" ||
-        echo "unclassified"
+    # libFuzzer verdict or a signal. Paths are made relative to the checkout (and $HOME),
+    # so one bug has one signature on every machine.
+    { grep -m1 -oE "panicked at [^ ]+|ERROR: AddressSanitizer: [a-z-]+|ERROR: libFuzzer: [a-z-]+|SUMMARY: [A-Za-z]+: [a-z-]+|deadly signal|fatal runtime error: [a-z ]+" "$1" ||
+        echo "unclassified"; } | sed -e "s|$PWD/||g" -e "s|$HOME/|~/|g" -e 's/:$//'
 }
 
 for dir in "$inbox"/*/; do
+    dir=${dir%/}
     bundle=$(basename "$dir")
     case $bundle in download | replays | corpus-*) continue ;; esac
     driver=${bundle%-*}

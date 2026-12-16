@@ -472,6 +472,8 @@ fn stamp_mistakes_name_the_field() {
     assert!(stamp(" ", "abc", None).contains("stamp.model is empty"));
     assert!(stamp("m", &"c".repeat(65), None).contains("stamp.commit is over 64"));
     assert!(stamp("m\u{7}", "abc", None).contains("control character"));
+    assert!(stamp("m", "a\u{ffff}", None).contains("stamp.commit contains a noncharacter"));
+    assert!(stamp("\u{fffe}", "abc", None).contains("stamp.model contains a noncharacter"));
     assert!(stamp("m", "abc", Some("middle")).contains("top-right, top-left"));
 }
 
