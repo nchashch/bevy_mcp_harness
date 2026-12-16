@@ -122,18 +122,18 @@
 //! ```
 
 mod annotate;
-pub mod brp;
+mod brp;
 mod compare;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzz;
-pub mod headless;
+mod headless;
 mod logs;
-pub mod mcp;
+mod mcp;
 mod woff2;
 
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
-pub use logs::{LOG_CAPACITY, LogBuffer, log_capture_layer};
+pub use logs::log_capture_layer;
 pub use mcp::{BrpClient, HarnessTool};
 
 // Re-exported for hosts: useful for `HarnessTool`-adjacent code without adding a version-matched
@@ -211,7 +211,7 @@ pub struct McpHarnessConfig {
     pub offscreen: OffscreenMode,
     /// Marker mode for render-less headless hosts: no wgpu/Vulkan at all. Screenshots return a
     /// clean error instead of waiting on a capture that can never complete, and
-    /// [`headless::shim_camera_computed`] feeds each camera's `Camera.computed.target_info` by
+    /// the harness's `shim_camera_computed` feeds each camera's `Camera.computed.target_info` by
     /// hand so UI layout, `game/ui`, hover, and clicks still work. In [`OffscreenMode::
     /// HostManaged`] the harness adds the marker but not the shim — the host owns
     /// `target_info` feeding (it owns the cameras).

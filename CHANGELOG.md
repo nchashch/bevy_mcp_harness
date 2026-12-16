@@ -269,6 +269,15 @@ with the bugs it found.
 
 ### Changed
 
+- **Breaking:** the public API is the crate root only. The `brp`, `mcp` and `headless`
+  modules are private: the MCP tools' argument structs, the BRP handlers and helpers, the
+  headless systems and `start_mcp_server` were never meant for hosts, and each new tool
+  argument was formally a breaking change. Still public at the root: `BevyMcpHarnessPlugin`,
+  `McpHarnessConfig`, `OffscreenMode`, `ToolProfile`, `register_game_method`,
+  `register_game_method_with_precondition`, `BrpClient`, `HarnessTool`, `log_capture_layer`,
+  `isolated_screenshots_dir`, `OffscreenRenderTarget` (its handle and `size`; `new` is
+  internal), `NoRenderMode`, `HeadlessUiCameraBootstrap`, the hook types and the constants.
+  `LogBuffer` and `LOG_CAPACITY` are no longer exported (a host had nothing to call on them).
 - **Breaking:** `McpHarnessConfig` has two new public fields, `tool_profile` and `app_name`.
   A host that builds it with `..Default::default()` (as the examples do) needs no change; one
   that lists every field must add them.

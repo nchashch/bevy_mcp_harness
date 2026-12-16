@@ -15,7 +15,6 @@ use std::sync::Arc;
 // repo checkout, no CWD assumptions). Paths are relative to this source file.
 mod descriptions;
 mod play;
-pub use play::{AimAtParams, ClickEntityParams, EnableToolsParams, LogsParams};
 #[cfg(feature = "fuzzing")]
 pub(crate) use play::{click_points, plan_world_wait, secant_gain};
 
@@ -774,7 +773,7 @@ fn node_texts(payload: &serde_json::Value) -> impl Iterator<Item = &str> {
 /// custom methods the host registered — see the crate docs' "Extending" section).
 ///
 /// One HTTP client (connection pool) is shared by every clone. Each call times out after
-/// [`BRP_CALL_TIMEOUT`]: BRP requests are answered once per frame, so a stalled app (a
+/// `BRP_CALL_TIMEOUT` (30 s): BRP requests are answered once per frame, so a stalled app (a
 /// debugger breakpoint, a long blocking load) would otherwise hang every tool call forever.
 #[derive(Clone)]
 pub struct BrpClient {

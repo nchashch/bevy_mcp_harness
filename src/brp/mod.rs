@@ -49,7 +49,6 @@ mod time;
 mod ui;
 mod world;
 
-pub use annotate::Annotations;
 pub(crate) use annotate::*;
 pub(crate) use cursor::*;
 pub(crate) use info::*;

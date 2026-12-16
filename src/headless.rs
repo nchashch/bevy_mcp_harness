@@ -34,7 +34,7 @@ impl CaptureTarget {
 }
 
 impl OffscreenRenderTarget {
-    pub fn new(width: u32, height: u32, images: &mut Assets<Image>) -> Self {
+    pub(crate) fn new(width: u32, height: u32, images: &mut Assets<Image>) -> Self {
         let mut image =
             Image::new_target_texture(width, height, TextureFormat::Rgba8UnormSrgb, None);
         // The screenshot readback copies from this texture; the default render-attachment
@@ -50,7 +50,7 @@ impl OffscreenRenderTarget {
 }
 
 /// Marker for render-less mode (headless agent host with the render plugins disabled — no
-/// wgpu/Vulkan at all). Consumers: [`crate::brp`]'s screenshot methods return a clean error
+/// wgpu/Vulkan at all). Consumers: the harness's screenshot methods return a clean error
 /// instead of waiting on a capture that can never complete.
 #[derive(Resource)]
 pub struct NoRenderMode;
@@ -179,7 +179,7 @@ pub fn retarget_cameras_to_offscreen(
 
 /// Marks headless mode's `Startup`-spawned UI camera specifically, distinguishing it from the
 /// app's own content cameras (which may also carry `IsDefaultUiCamera`) so
-/// [`maintain_default_ui_camera`] can hand the marker between holders.
+/// `maintain_default_ui_camera` can hand the marker between holders.
 #[derive(Component)]
 pub struct HeadlessUiCameraBootstrap;
 

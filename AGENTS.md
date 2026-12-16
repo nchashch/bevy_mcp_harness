@@ -50,6 +50,13 @@ file in the same change; do not append changelog entries. Release-facing changes
 - **MCP handlers never touch the Bevy `World`.** They run on a separate thread; all `World`
   access lives in BRP handler systems. A new tool that "just reads one component" still goes
   through BRP.
+- **The public API is the crate root, and stays minimal.** `brp`, `mcp` and `headless` are
+  private modules; what a host uses is re-exported at the root (the plugin and its config,
+  `register_game_method*`, `BrpClient`/`HarnessTool`, `log_capture_layer`, the headless
+  marker types, the hook type aliases, a few constants; `schemars`/`serde_json`, which the
+  hook and tool signatures use). Every public item is a semver promise: a tool's argument
+  struct once was one, so each new argument was formally a breaking change. Make a new item
+  public only when a host needs it, and run `cargo semver-checks` before a release.
 - **Check dependency advisories regularly**: `cargo deny check advisories` (RustSec) at the
   start of a session that touches dependencies, before every release, and whenever the
   weekly `advisories.yml` run fails. The harness parses untrusted network input with its
@@ -622,6 +629,6 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - `image` 0.25 (`png` only) is the same line bevy_render pulls for screenshots — capture crops
   (`imageops::crop_imm`) and PNG encoding happen on the host side of the `ScreenshotCaptured`
   observer.
-- Host-facing extension API re-exports: `BrpClient`, `HarnessTool` (crate root). The host also
+- Host-facing extension API: `BrpClient`, `HarnessTool` (crate root). The host also
   needs `serde` + `schemars` derives for its args structs — that is the only reason they are
   public-facing.
