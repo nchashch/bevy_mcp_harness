@@ -12,7 +12,7 @@ or GPU at all.
 > **For development and QA builds only.** The plugin gives anything on your machine control of
 > the game. Never ship it in a build players get. See [Security](#security).
 
-![A frame of the quest_3d demo annotated by an AI agent: the hero, two goblins, the Ring of Opening and the castle gate boxed and labelled, a dashed route from the hero to the ring and on to the gate, a caption with the plan, and a stamp naming the model, the commit, the time in UTC and the harness version](./docs/screenshots/quest_3d-annotated.png)
+![A frame of the quest_3d demo annotated by an AI agent: the hero, two goblins, the Ring of Opening and the castle gate boxed and labelled, a dashed route from the hero to the ring and on to the gate, a caption with the plan, and a stamp naming the game and its commit, the time in UTC, the harness version and the annotating model](./docs/screenshots/quest_3d-annotated.png)
 
 Above: a frame of the `quest_3d` demo game, annotated by an LLM agent (Claude Code) while it
 played the game through this plugin's MCP tools. The agent paused the game, opened the chest
@@ -161,7 +161,7 @@ of guessing coordinates it anchors each shape to something the capture recorded:
 numbered mark 3. The harness draws it onto a copy of the capture and shows the result back to
 the agent, so it can check the picture says what it meant before putting it in a report.
 
-![An annotated capture of the menu_ui settings screen: the volume slider boxed in orange with an arrow and the note "Volume: no value label", and the level list outlined in blue with "5 of 30 levels visible, scroll to reach the rest", and a stamp naming the model, the commit, the time in UTC and the harness version](./docs/screenshots/annotated.png)
+![An annotated capture of the menu_ui settings screen: the volume slider boxed in orange with an arrow and the note "Volume: no value label", and the level list outlined in blue with "5 of 30 levels visible, scroll to reach the rest", and a stamp naming the game and its commit, the time in UTC, the harness version and the annotating model](./docs/screenshots/annotated.png)
 
 ```xml
 <rect x="{{ui:volume_slider.x-6}}" y="{{ui:volume_slider.y-6}}"
@@ -232,7 +232,7 @@ a bug you can only see that way. Space drops a crate, R resets, C shows the coll
 cargo run --example physics_3d --release --features physics_debug
 ```
 
-![A frame of the physics_3d demo taken with the physics debug view and annotated by an AI agent: every collider is drawn in cyan over its mesh, the barrel's collider is a box around the cylinder, a dashed red box and the label "cylinder mesh, box collider, spin stays ≈ 0 rad/s" point at it, a caption reads "Bug: the barrel slides down the ramp instead of rolling", a box-drawn table lists the barrel's spin and position measured with step_frames, and a stamp names the model, the commit, the time in UTC and the harness version](./docs/screenshots/physics_3d-annotated.png)
+![A frame of the physics_3d demo taken with the physics debug view and annotated by an AI agent: every collider is drawn in cyan over its mesh, the barrel's collider is a box around the cylinder, a dashed red box and the label "cylinder mesh, box collider, spin stays ≈ 0 rad/s" point at it, a caption reads "Bug: the barrel slides down the ramp instead of rolling", a box-drawn table lists the barrel's spin and position measured with step_frames, and a stamp names the game and its commit, the time in UTC, the harness version and the annotating model](./docs/screenshots/physics_3d-annotated.png)
 
 Above: an agent's find in `physics_3d`. Played normally, the barrel looks fine. It slides
 down the ramp with the crates, and it's easy to miss that it never rolls. The agent paused
