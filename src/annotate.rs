@@ -361,9 +361,11 @@ pub(crate) fn unix_now() -> u64 {
 }
 
 /// `game/annotate`'s `stamp`: the provenance plate every annotated image carries (playtest
-/// guide §6a), drawn by the harness so it is the same everywhere — two bold lines in a
-/// corner, `annotated by <model> at <commit>` and `<UTC time> · bevy_mcp_harness <version>`,
-/// on a plate sized to them. The agent supplies what only it knows; the harness the rest.
+/// guide §6a), drawn by the harness so it is the same everywhere — three bold lines in a
+/// corner, `<app> at <commit>`, `<UTC time> · bevy_mcp_harness <version>` and
+/// `annotated by <model>` (authorship last, like a signature), on a plate sized to them. The
+/// agent supplies what only it knows (its model, the commit); the host the app's name
+/// ([`crate::McpHarnessConfig::app_name`]); the harness the rest.
 #[derive(serde::Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stamp {
@@ -382,40 +384,48 @@ pub(crate) const MAX_STAMP_FIELD: usize = 64;
 const STAMP_FONT_SIZE: u32 = 14;
 const STAMP_PADDING: u32 = 14;
 const STAMP_MARGIN: u32 = 16;
-const STAMP_HEIGHT: u32 = 52;
+const STAMP_HEIGHT: u32 = 72;
 
-/// The SVG for `stamp` on an image of `[width, height]` at Unix time `now`: a `<rect>` plate
-/// and two bold `<text>` lines, its text XML-escaped. Appended to the overlay after its
+/// The SVG for `stamp` of the app named `app` on an image of `[width, height]` at Unix time
+/// `now`: a `<rect>` plate and three bold `<text>` lines, its text XML-escaped. Appended to the overlay after its
 /// anchors are expanded (so `{{` in a model name is text, not an anchor), and checked by
 /// [`sanitize_svg`] with the rest. The plate is `characters × 7 + 2 × 14` px wide: the bundled
 /// font is exactly 0.5 em, bold too. An empty or over-long field, a control character, or
-/// an unknown corner is an error naming it.
+/// an unknown corner is an error naming it (`app` is checked like the fields, and named
+/// as the config's).
 pub(crate) fn stamp_svg(
+    app: &str,
     stamp: &Stamp,
     [width, height]: [u32; 2],
     now: u64,
 ) -> Result<String, String> {
     let field = |name: &str, value: &str| -> Result<String, String> {
+        let name = if name == "app_name" {
+            "McpHarnessConfig::app_name".to_owned()
+        } else {
+            format!("stamp.{name}")
+        };
         let value = value.trim();
         if value.is_empty() {
-            return Err(format!("stamp.{name} is empty"));
+            return Err(format!("{name} is empty"));
         }
         if value.chars().count() > MAX_STAMP_FIELD {
-            return Err(format!("stamp.{name} is over {MAX_STAMP_FIELD} characters"));
+            return Err(format!("{name} is over {MAX_STAMP_FIELD} characters"));
         }
         if value.chars().any(char::is_control) {
-            return Err(format!("stamp.{name} contains a control character"));
+            return Err(format!("{name} contains a control character"));
         }
         // U+FFFE and U+FFFF are valid in a `str` but not XML characters: escaping can't
         // write them, and the stamped overlay failed sanitizing as "not well-formed XML" —
         // an error about the agent's overlay, for a field (found by honggfuzz).
         if value.chars().any(|c| matches!(c, '\u{fffe}' | '\u{ffff}')) {
             return Err(format!(
-                "stamp.{name} contains a noncharacter (U+FFFE or U+FFFF), which XML can't hold"
+                "{name} contains a noncharacter (U+FFFE or U+FFFF), which XML can't hold"
             ));
         }
         Ok(value.to_owned())
     };
+    let app = field("app_name", app)?;
     let model = field("model", &stamp.model)?;
     let commit = field("commit", &stamp.commit)?;
     let (left, top) = match stamp.corner.as_deref().map(str::trim) {
@@ -430,12 +440,14 @@ pub(crate) fn stamp_svg(
         }
     };
     let lines = [
-        format!("annotated by {model} at {commit}"),
+        format!("{app} at {commit}"),
         format!(
             "{} · bevy_mcp_harness {}",
             format_utc(now),
             crate::HARNESS_VERSION
         ),
+        // Authorship last, like a signature.
+        format!("annotated by {model}"),
     ];
     let chars = lines
         .iter()
@@ -465,11 +477,15 @@ pub(crate) fn stamp_svg(
          <text x=\"{text_x}\" y=\"{}\" font-size=\"{STAMP_FONT_SIZE}\" font-weight=\"bold\" \
          fill=\"#e2e8f0\" xml:space=\"preserve\">{}</text>\
          <text x=\"{text_x}\" y=\"{}\" font-size=\"{STAMP_FONT_SIZE}\" font-weight=\"bold\" \
+         fill=\"#e2e8f0\" xml:space=\"preserve\">{}</text>\
+         <text x=\"{text_x}\" y=\"{}\" font-size=\"{STAMP_FONT_SIZE}\" font-weight=\"bold\" \
          fill=\"#e2e8f0\" xml:space=\"preserve\">{}</text>",
         y + 21,
         escape(&lines[0]),
         y + 41,
         escape(&lines[1]),
+        y + 61,
+        escape(&lines[2]),
     ))
 }
 

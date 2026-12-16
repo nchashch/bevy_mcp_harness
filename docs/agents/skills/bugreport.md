@@ -95,8 +95,8 @@ Required fields:
    Convention and working example: `docs/agents/skills/playtest.md` §6a. A caption
    or label on a panel must fit inside it: size the panel per §6a, and don't attach
    an image whose `annotate` result still has `warnings`. Every annotated image
-   carries the stamp `annotated by <model> at <commit>` / `<UTC time> · bevy_mcp_harness
-   <version>` (§6a step 4); the report's metadata names the harness version too
+   carries the stamp `<app> at <commit>` / `<UTC time> · bevy_mcp_harness <version>` /
+   `annotated by <model>` (§6a step 4); the report's metadata names the harness version too
    (`client_info` `harness_version`).
    Timestamps in the evidence are UTC.
 5. **Root cause** — only what is *confirmed*. Hypotheses go here explicitly

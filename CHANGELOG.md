@@ -29,6 +29,9 @@ with the bugs it found.
 
 ### Added
 
+- `McpHarnessConfig::app_name`: the game's name on the annotation stamp, now three lines —
+  `<app_name> at <commit>`, `<UTC time> · bevy_mcp_harness <version>`, `annotated by
+  <model>`. Unset, it is the executable's name; `client_info` reports it as `app_name`.
 - **The `physics` debug view is back** (`physics_debug` feature, avian3d 0.8 on Bevy 0.20).
   `debug_view: "physics"` captures the frame with Avian3D's collider gizmos (every collider's shape) drawn over
   it, for that capture only. The game adds avian's `PhysicsDebugPlugin` itself. The harness

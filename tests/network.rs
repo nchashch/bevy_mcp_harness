@@ -557,6 +557,7 @@ fn mcp_tools_do_what_they_say() {
 
         let info = tool(&mut mcp, "client_info", json!({})).await;
         assert_eq!(info["no_render"], json!(true), "{info}");
+        assert_eq!(info["app_name"], json!("served_app"), "{info}");
         assert_eq!(
             (&info["harness"], &info["harness_version"]),
             (&json!("bevy_mcp_harness"), &json!(bevy_mcp_harness::HARNESS_VERSION)),
@@ -625,7 +626,8 @@ fn mcp_tools_do_what_they_say() {
         let meta: Value = serde_json::from_str(plated["result"]["content"][0]["text"].as_str().unwrap()).unwrap_or_else(|_| panic!("{plated}"));
         assert!(meta.get("warnings").is_none_or(|w| w.as_array().is_some_and(Vec::is_empty)), "{meta}");
         let plate_svg = std::fs::read_to_string(dir.join("6-plate-annotated.svg")).unwrap();
-        assert!(plate_svg.contains("annotated by Test &lt;Model&gt; at abcdef12"), "{plate_svg}");
+        assert!(plate_svg.contains(">served_app at abcdef12<"), "{plate_svg}");
+        assert!(plate_svg.contains(">annotated by Test &lt;Model&gt;<"), "{plate_svg}");
         assert!(plate_svg.contains(&format!("bevy_mcp_harness {}", bevy_mcp_harness::HARNESS_VERSION.replace('<', "&lt;").replace('>', "&gt;"))), "{plate_svg}");
         let plate_drawn = image::open(dir.join("6-plate-annotated.png")).unwrap().to_rgb8();
         assert!(plate_drawn.get_pixel(18, 120 - 18).0[0] < 100, "the plate, bottom-left");

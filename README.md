@@ -17,8 +17,8 @@ or GPU at all.
 Above: a frame of the `quest_3d` demo game, annotated by an LLM agent (Claude Code) while it
 played the game through this plugin's MCP tools. The agent paused the game, opened the chest
 with a click, took the screenshot, and drew the boxes, labels, route and caption with the
-`annotate` tool. The stamp in the top-right corner records who annotated the frame, at which
-commit, when, and with which version of the harness. Each shape is anchored to an entity's screen position, which the harness
+`annotate` tool. The stamp in the top-right corner records which game and commit the frame
+is from, when it was annotated and with which version of the harness, and who annotated it. Each shape is anchored to an entity's screen position, which the harness
 recorded with that frame, so nothing was placed by hand. Then the agent played its plan: it
 walked to the Ring of Opening in short steps, reading the hero's position between them, and went
 up the path and through the gate without losing a heart. The game's own log of that run, as the
@@ -175,11 +175,12 @@ the agent, so it can check the picture says what it meant before putting it in a
       paint-order="stroke">Volume: no value label</text>
 ```
 
-The bundled playtesting guide has the agent stamp every image it annotates with its model
-name, the git commit of the game, the time in UTC and the harness version, so an image still
-says where it came from when it's seen on its own. The agent passes
+The bundled playtesting guide has the agent stamp every image it annotates with the game's
+name and git commit, the time in UTC, the harness version and its own model name, so an image
+still says where it came from when it's seen on its own. The agent passes
 `"stamp": {"model": …, "commit": …}` and the harness draws the plate in a corner, writing the
-time and version itself, so the agent never guesses them. The version is the crate's
+game's name (`McpHarnessConfig::app_name`, by default the executable's name), the time and the
+version itself, so the agent never guesses them. The version is the crate's
 release, or `<unreleased>` for code ahead of it.
 
 Anchors and the screenshot's tables describe the frame the image shows. They're recorded

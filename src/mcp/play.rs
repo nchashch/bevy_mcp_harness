@@ -112,8 +112,9 @@ pub struct AnnotateParams {
     /// SVG elements in the capture's pixel space; `{{e:name.cx}}`-style anchors become numbers.
     /// May be left out when `stamp` is given.
     pub svg: Option<String>,
-    /// Draws the provenance stamp in a corner (bold, plate sized to the text): `annotated by
-    /// <model> at <commit>` and the UTC time and harness version, which the harness writes.
+    /// Draws the provenance stamp in a corner (bold, plate sized to the text): `<app> at
+    /// <commit>`, the UTC time and harness version, and `annotated by <model>`; the harness
+    /// writes the app's name, the time and the version.
     pub stamp: Option<StampArgs>,
     /// The capture to draw on (the `path` a screenshot returned); default: the latest.
     pub path: Option<String>,

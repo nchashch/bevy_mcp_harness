@@ -51,7 +51,8 @@ pub(super) const ENTITIES_ON_SCREEN: &str = "\
 pub(super) const CLIENT_INFO: &str = "\
     The harness's configuration: no_render (no screenshots), ports, screenshots_dir, the \
     offscreen target size, harness_version (the release, or <unreleased> for code ahead of \
-    it). Call it first: it says which tools mean anything on this host.";
+    it), app_name (the game, as annotate stamps name it). Call it first: it says which tools \
+    mean anything on this host.";
 
 /// `read_guide`.
 pub(super) const READ_GUIDE: &str = "\
@@ -123,7 +124,8 @@ pub(super) const ANNOTATE: &str = "\
     panel behind it — widen and draw again. Stamp every image: `stamp` = {model: your model \
     name, commit: the game's 8-char git commit (+dirty for uncommitted changes; never \
     invented), corner?: top-right (default), top-left, bottom-right, bottom-left} draws a \
-    bold plate with those and the UTC time and harness version, which the harness writes. \
+    bold plate: \"<app> at <commit>\", the UTC time and harness version, \"annotated by \
+    <model>\" — the harness writes the app's name (client_info app_name), time and version. \
     `svg` may be left out to stamp only. ({{utc}} and {{harness}} write the same into your \
     own text.)";
 

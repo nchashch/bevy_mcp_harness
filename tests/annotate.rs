@@ -416,6 +416,7 @@ proptest! {
     /// edges, the text is escaped, and the result passes the allowlist.
     #[test]
     fn the_stamp_sits_in_its_corner_sized_to_its_text(
+        app in "[^\\p{Cc}]{1,64}",
         model in "[^\\p{Cc}]{1,64}",
         commit in "[^\\p{Cc}]{1,64}",
         corner in 0usize..4,
@@ -423,27 +424,29 @@ proptest! {
         height in 120u32..3000,
         now in 0u64..4_102_444_800,
     ) {
-        prop_assume!(!model.trim().is_empty() && !commit.trim().is_empty());
-        let svg = fuzz::annotation_stamp(&model, &commit, Some(CORNERS[corner]), [width, height], now)
+        prop_assume!([&app, &model, &commit].iter().all(|field| !field.trim().is_empty()));
+        prop_assume!(![&app, &model, &commit].iter().any(|field| field.contains(['\u{fffe}', '\u{ffff}'])));
+        let svg = fuzz::annotation_stamp(&app, &model, &commit, Some(CORNERS[corner]), [width, height], now)
             .unwrap();
         let [x, y, w, h] = plate(&svg);
-        let line_one = format!("annotated by {} at {}", model.trim(), commit.trim()).chars().count();
-        let line_two = format!(
+        let line_one = format!("{} at {}", app.trim(), commit.trim()).chars().count();
+        let line_two = format!("annotated by {}", model.trim()).chars().count();
+        let line_three = format!(
             "{} · bevy_mcp_harness {}",
             fuzz::format_utc(now),
             bevy_mcp_harness::HARNESS_VERSION
         )
         .chars()
         .count();
-        prop_assert_eq!(w, line_one.max(line_two) as i64 * 7 + 28);
-        prop_assert_eq!(h, 52);
+        prop_assert_eq!(w, line_one.max(line_two).max(line_three) as i64 * 7 + 28);
+        prop_assert_eq!(h, 72);
         let (left, top) = (corner % 2 == 1, corner < 2);
         prop_assert_eq!(x, if left { 16 } else { i64::from(width) - 16 - w });
-        prop_assert_eq!(y, if top { 16 } else { i64::from(height) - 16 - 52 });
-        // No markup from the fields: exactly the plate and two text lines survive.
+        prop_assert_eq!(y, if top { 16 } else { i64::from(height) - 16 - 72 });
+        // No markup from the fields: exactly the plate and three text lines survive.
         let body = fuzz::sanitize_svg(&svg).unwrap();
         prop_assert_eq!(body.matches("<rect").count(), 1);
-        prop_assert_eq!(body.matches("<text").count(), 2);
+        prop_assert_eq!(body.matches("<text").count(), 3);
     }
 }
 
@@ -453,6 +456,7 @@ proptest! {
 fn the_stamp_text_fits_its_plate() {
     for corner in CORNERS {
         let svg = fuzz::annotation_stamp(
+            "physics_3d",
             "Claude Opus 5.5",
             "052b7cd8+dirty",
             Some(corner),
@@ -467,8 +471,18 @@ fn the_stamp_text_fits_its_plate() {
 #[test]
 fn stamp_mistakes_name_the_field() {
     let stamp = |model: &str, commit: &str, corner: Option<&str>| {
-        fuzz::annotation_stamp(model, commit, corner, [1280, 800], 0).unwrap_err()
+        fuzz::annotation_stamp("menu_ui", model, commit, corner, [1280, 800], 0).unwrap_err()
     };
+    assert!(
+        fuzz::annotation_stamp("", "m", "abc", None, [1280, 800], 0)
+            .unwrap_err()
+            .contains("McpHarnessConfig::app_name is empty")
+    );
+    assert!(
+        fuzz::annotation_stamp("a\u{1b}", "m", "abc", None, [1280, 800], 0)
+            .unwrap_err()
+            .contains("McpHarnessConfig::app_name contains a control character")
+    );
     assert!(stamp(" ", "abc", None).contains("stamp.model is empty"));
     assert!(stamp("m", &"c".repeat(65), None).contains("stamp.commit is over 64"));
     assert!(stamp("m\u{7}", "abc", None).contains("control character"));

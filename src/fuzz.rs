@@ -175,6 +175,7 @@ fn spawn_server_at(brp_port: u16, mcp_port: u16, frame: std::time::Duration) {
                         brp_port,
                         mcp_port,
                         state_snapshot: Some(std::sync::Arc::new(served_snapshot)),
+                        app_name: Some("served_app".to_owned()),
                         ..harness_config(&screenshots_dir)
                     },
                 },
@@ -1374,17 +1375,18 @@ fn check_targets_and_schemas(u: &mut Unstructured) -> ArbResult<()> {
     Ok(())
 }
 
-/// The annotation stamp: any model, commit and corner on any image size is a plate that
+/// The annotation stamp: any app name, model, commit and corner on any image size is a plate that
 /// passes the SVG allowlist, or an error — never a panic, never markup from the fields.
 fn check_stamp(u: &mut Unstructured) -> ArbResult<()> {
+    let app: String = u.arbitrary()?;
     let model: String = u.arbitrary()?;
     let commit: String = u.arbitrary()?;
     let corner: Option<String> = u.arbitrary()?;
     let size = [u.int_in_range(0..=8192)?, u.int_in_range(0..=8192)?];
     let now: u64 = u.arbitrary()?;
-    if let Ok(svg) = annotation_stamp(&model, &commit, corner.as_deref(), size, now) {
+    if let Ok(svg) = annotation_stamp(&app, &model, &commit, corner.as_deref(), size, now) {
         let body = sanitize_svg(&svg).expect("a stamp passes the allowlist");
-        assert_eq!(body.matches("<text").count(), 2, "{body}");
+        assert_eq!(body.matches("<text").count(), 3, "{body}");
     }
     Ok(())
 }
@@ -1855,8 +1857,9 @@ pub fn woff2_decode(woff2: &[u8]) -> Result<Vec<u8>, String> {
     crate::woff2::decode(woff2)
 }
 
-/// `game/annotate`'s `stamp` plate for an image of `size` at Unix time `now`.
+/// `game/annotate`'s `stamp` plate of the app `app` for an image of `size` at Unix time `now`.
 pub fn annotation_stamp(
+    app: &str,
     model: &str,
     commit: &str,
     corner: Option<&str>,
@@ -1864,6 +1867,7 @@ pub fn annotation_stamp(
     now: u64,
 ) -> Result<String, String> {
     crate::annotate::stamp_svg(
+        app,
         &crate::annotate::Stamp {
             model: model.to_owned(),
             commit: commit.to_owned(),

@@ -244,6 +244,12 @@ pub struct McpHarnessConfig {
     /// [`ToolProfile::Core`]). Unlisted tools still answer calls; an agent lists more with the
     /// `enable_tools` tool.
     pub tool_profile: ToolProfile,
+    /// The app's name, as the provenance stamp of every annotated image writes it:
+    /// `<app_name> at <commit>` (and `game/client_info` reports it). `None` = the executable's
+    /// file name without extension — a cargo example's binary is the example's name. At most
+    /// 64 characters, no control characters; a stamp with an invalid one is refused, naming
+    /// this field.
+    pub app_name: Option<String>,
 }
 
 /// Which built-in MCP tools a session's `tools/list` starts with. Every tool definition an
@@ -300,11 +306,23 @@ impl Default for McpHarnessConfig {
             method_prefix: "game".to_owned(),
             disabled_tools: Vec::new(),
             tool_profile: ToolProfile::Core,
+            app_name: None,
         }
     }
 }
 
 impl McpHarnessConfig {
+    /// [`app_name`](Self::app_name), or the executable's file stem when unset (`"app"` if
+    /// the platform can't say).
+    pub fn resolved_app_name(&self) -> String {
+        self.app_name.clone().unwrap_or_else(|| {
+            std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.file_stem()?.to_str().map(str::to_owned))
+                .unwrap_or_else(|| "app".to_owned())
+        })
+    }
+
     /// Reads the CLI flags out of the process args: `--brp-port N`, `--mcp-port N`,
     /// `--no-render`, with **client-flavored defaults** (BRP 15702, MCP 15710). Server
     /// binaries with their own port conventions use
@@ -725,6 +743,18 @@ mod config_tests {
             (15702, 15710, false)
         );
         assert!(default.screenshots_dir.ends_with("mcp_harness/screenshots"));
+    }
+
+    #[test]
+    fn the_app_name_defaults_to_the_executable() {
+        let exe = std::env::current_exe().unwrap();
+        let stem = exe.file_stem().unwrap().to_str().unwrap();
+        assert_eq!(McpHarnessConfig::default().resolved_app_name(), stem);
+        let named = McpHarnessConfig {
+            app_name: Some("quest_3d".to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(named.resolved_app_name(), "quest_3d");
     }
 
     #[test]

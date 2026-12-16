@@ -418,9 +418,12 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `<capture stem>-<label>.png` + the rendered `.svg` beside it via `.tmp` + rename. Anchors
   resolve against the capture's **sidecar** (`frame`, `entities`, `ui`, `marks` of that
   frame — see "A capture's tables are its own frame's"), never the live game. `stamp`
-  (`annotate::stamp_svg`) is the provenance plate drawn by the harness: the agent's `model`
-  and `commit` (≤ 64 characters, no control characters or U+FFFE/U+FFFF, XML-escaped), the UTC time and the
-  version, in a corner, sized `characters × 7 + 28` px. It is appended after the anchors
+  (`annotate::stamp_svg`) is the provenance plate drawn by the harness, three lines:
+  `<app_name> at <commit>`, `<UTC time> · bevy_mcp_harness <version>`, `annotated by
+  <model>`. `model` and `commit` are the agent's, `app_name` the host's
+  (`McpHarnessConfig::app_name`, default the executable's name; the demos set theirs) — each
+  ≤ 64 characters, no control characters or U+FFFE/U+FFFF, XML-escaped. In a corner,
+  sized `characters × 7 + 28` px. It is appended after the anchors
   are expanded (`{{` in a model name stays text) and goes through `sanitize_svg` with the
   rest. Fonts (`assets/fonts/`,
   *not* in LFS — `include_bytes!` of an LFS pointer would compile; the README there records

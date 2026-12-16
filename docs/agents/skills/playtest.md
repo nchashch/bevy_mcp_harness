@@ -720,12 +720,16 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
 3. **Look at what you made.** The tool returns the result (downscaled to `max_dimension`,
    1024 by default) — check that it says what you meant before you put it in a report.
 4. **Stamp every annotated image** — required, so the image explains itself when it is
-   seen alone (pasted in a chat, attached to an issue): a small plate in a corner, two lines:
+   seen alone (pasted in a chat, attached to an issue): a small plate in a corner, three lines:
 
    ```text
-   annotated by <model> at <commit>
+   <app> at <commit>
    <time> · bevy_mcp_harness <version>
+   annotated by <model>
    ```
+
+   - `<app>`: the game's name, which the host configures (`client_info` `app_name`); the
+     harness writes it.
 
    - `<model>`: your own model name as you know it (`Claude Opus 5.5`), not a vendor name
      or "an AI".
@@ -748,13 +752,14 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
 
    It draws the plate in the corner (`top-right` by default; `top-left`, `bottom-right`,
    `bottom-left`), 16 px from the edges, sized to the text, in bold — at 14 px the regular
-   weight's thin strokes blur away once the image is downscaled. It writes the time and the
-   version itself. Pick a corner clear of the game's HUD and your other panels. `stamp`
+   weight's thin strokes blur away once the image is downscaled. It writes the app's name, the
+   time and the version itself. Pick a corner clear of the game's HUD and your other panels. `stamp`
    works with or without `svg`, so an image can be stamped alone.
 
    Drawing it yourself (a corner position the argument doesn't offer): a `<rect>` plate and
-   two `<text font-weight="bold">` lines with `{{utc}} · {{harness}}` as the second, sized by
-   the panel rule above. Raw captures are never stamped: they stay the untouched record, and their
+   three `<text font-weight="bold">` lines — `<app> at <commit>` with `client_info`'s
+   `app_name`, then `{{utc}} · {{harness}}`, then `annotated by <model>` — sized by the
+   panel rule above. Raw captures are never stamped: they stay the untouched record, and their
    sidecar and file name (a millisecond timestamp) already carry the time.
 5. **Naming and provenance**: the result is `<capture>-<label>.png` beside the capture (full
    resolution; `label` defaults to `annotated`), with the exact SVG drawn as

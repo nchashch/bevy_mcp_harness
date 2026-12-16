@@ -95,7 +95,8 @@ fn capture_path(
 }
 
 /// `game/annotate` — `{"svg": "<rect x='{{e:enemy_0.x}}' …/>", "path"?: capture, "label"?,
-/// "stamp"?: {"model", "commit", "corner"?}}` (`svg`, `stamp` or both) →
+/// "stamp"?: {"model", "commit", "corner"?}}` (`svg`, `stamp` or both; the stamp names the
+/// app by [`crate::McpHarnessConfig::app_name`]) →
 /// `{"path": <annotated png>, "svg_path", "anchors": n, "capture"}`; poll
 /// `game/annotate/get {"path": …}`.
 pub(crate) fn annotate_method(
@@ -118,6 +119,10 @@ pub(crate) fn annotate_method(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };
+    let app = world
+        .get_resource::<crate::McpHarnessConfig>()
+        .map(crate::McpHarnessConfig::resolved_app_name)
+        .unwrap_or_default();
     let capture = capture_path(world, &dir, params.path)?;
     let mut header = [0u8; 24];
     let size = std::fs::File::open(&capture)
@@ -135,7 +140,7 @@ pub(crate) fn annotate_method(
     // After the anchors: the stamp's text is the agent's, and `{{` in it stays text.
     if let Some(stamp) = &params.stamp {
         expanded.push_str(
-            &crate::annotate::stamp_svg(stamp, size, anchors.now).map_err(invalid_params)?,
+            &crate::annotate::stamp_svg(&app, stamp, size, anchors.now).map_err(invalid_params)?,
         );
     }
     let body = crate::annotate::sanitize_svg(&expanded).map_err(invalid_params)?;
