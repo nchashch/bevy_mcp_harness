@@ -113,9 +113,12 @@ pub fn host_app(title: &str, customize: impl FnOnce(&mut McpHarnessConfig)) -> A
             bevy::picking::InteractionPlugin,
         ));
         // Routes key presses to the focused widget: a text field types nothing without it.
+        // Ctrl-C (SIGINT) exits through `AppExit`, as with `DefaultPlugins`: `tests/demos.rs`
+        // stops a demo that way, so an instrumented run writes its coverage.
         app.add_plugins((
             bevy::input_focus::InputDispatchPlugin,
             bevy::state::app::StatesPlugin,
+            bevy::app::TerminalCtrlCHandlerPlugin,
         ));
         // UiPlugin's image-node systems read it; a render plugin normally registers it.
         app.init_asset::<bevy::image::TextureAtlasLayout>();

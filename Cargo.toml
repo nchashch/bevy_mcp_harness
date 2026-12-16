@@ -126,7 +126,7 @@ proptest-state-machine = "0.9"
 arbtest = "0.3"
 arbitrary = "1.4"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
 
 # The robustness suites drive the real handlers through `bevy_mcp_harness::fuzz`.
 [[test]]
@@ -156,3 +156,8 @@ required-features = ["fuzzing"]
 [[test]]
 name = "network"
 required-features = ["fuzzing"]
+
+# The GPU capture path on a Vulkan device (lavapipe in CI); `#[ignore]`d, run with `--ignored`.
+[[test]]
+name = "render"
+required-features = ["render_debug", "physics_debug"]

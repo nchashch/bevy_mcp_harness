@@ -16,14 +16,30 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-/// A running demo; killed on drop, so a failed assertion leaves no process holding ports.
+/// A running demo; stopped on drop, so a failed assertion leaves no process holding ports.
 struct Demo {
     child: Child,
     mcp: Mcp,
 }
 
 impl Drop for Demo {
+    /// Ctrl-C first: the demo exits through `AppExit` and returns from `main`, so an
+    /// instrumented build (`cargo llvm-cov`) writes its profile — a killed one writes
+    /// nothing. Killed if it is still running after a few seconds.
     fn drop(&mut self) {
+        #[cfg(unix)]
+        {
+            let _ = Command::new("kill")
+                .args(["-INT", &self.child.id().to_string()])
+                .status();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if let Ok(Some(_)) = self.child.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

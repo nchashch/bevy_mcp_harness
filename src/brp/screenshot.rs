@@ -19,7 +19,7 @@ pub(crate) const WARMUP_FRAMES: u32 = 5;
 /// first), then while pipelines are still compiling, up to [`MAX_WARMUP_FRAMES`].
 #[cfg(any(feature = "render_debug", feature = "physics_debug"))]
 pub(crate) fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
-    if frames < WARMUP_FRAMES {
+    if frames < WARMUP_FRAMES || (!render_started(world) && frames < MAX_WARMUP_FRAMES) {
         return true;
     }
     let compiling = pipelines_compiling(world);
@@ -42,8 +42,20 @@ pub(crate) fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
 /// `normals` capture of a mesh scene — a `NormalPrepass` newly added to the camera — came back
 /// black after a fixed warm-up (observed on the example's scene). A retry was correct both
 /// times.
+///
+/// It also counts the render frames run: before the render app's first frames no pipeline
+/// has been *queued* yet, so "none compiling" means nothing. A capture asked for at frame 1
+/// (an agent connecting as the game starts) came back all black, not even the clear colour —
+/// on lavapipe, where the first frames take seconds; a fast GPU only narrows the window.
 #[derive(Resource, Clone, Default)]
-pub(crate) struct PendingPipelines(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+pub(crate) struct PendingPipelines {
+    pub(crate) waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    pub(crate) rendered: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+/// Render frames a capture waits for after start-up, before "no pipelines compiling" is
+/// believed: the first frame queues the scene's pipelines, the next ones report them.
+pub(crate) const RENDER_STARTUP_FRAMES: u32 = 3;
 
 /// Installs the [`PendingPipelines`] mirror when the app has a render sub-app. Call from
 /// `Plugin::finish` (the render app exists by then). Without it captures don't wait (plain) or
@@ -59,8 +71,12 @@ pub(crate) fn mirror_pending_pipelines(app: &mut App) {
         |cache: Res<PipelineCache>, pending: Res<PendingPipelines>| {
             let waiting = cache.waiting_pipelines().count();
             pending
-                .0
+                .waiting
                 .store(waiting, std::sync::atomic::Ordering::Relaxed);
+            let rendered = &pending.rendered;
+            if rendered.load(std::sync::atomic::Ordering::Relaxed) < RENDER_STARTUP_FRAMES {
+                rendered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
         },
     );
     app.insert_resource(pending);
@@ -71,8 +87,24 @@ pub(crate) fn pipelines_compiling(world: &World) -> usize {
     world
         .get_resource::<PendingPipelines>()
         .map_or(0, |pending| {
-            pending.0.load(std::sync::atomic::Ordering::Relaxed)
+            pending.waiting.load(std::sync::atomic::Ordering::Relaxed)
         })
+}
+
+/// Whether the render app has run its first [`RENDER_STARTUP_FRAMES`] frames (true without
+/// the mirror: nothing to wait for).
+pub(crate) fn render_started(world: &World) -> bool {
+    world
+        .get_resource::<PendingPipelines>()
+        .is_none_or(|pending| {
+            pending.rendered.load(std::sync::atomic::Ordering::Relaxed) >= RENDER_STARTUP_FRAMES
+        })
+}
+
+/// Whether a plain capture can be taken now: the render app has started and no pipeline is
+/// compiling.
+fn render_warm(world: &World) -> bool {
+    render_started(world) && pipelines_compiling(world) == 0
 }
 
 /// A plain capture requested while pipelines were compiling: spawned by
@@ -211,13 +243,14 @@ pub(crate) fn plain_capture_runner(world: &mut World) {
     };
     pending.frames += 1;
     let frames = pending.frames;
-    let compiling = pipelines_compiling(world);
-    if compiling > 0 && frames < MAX_WARMUP_FRAMES {
+    if !render_warm(world) && frames < MAX_WARMUP_FRAMES {
         return;
     }
-    if compiling > 0 {
+    if !render_warm(world) {
         warn!(
-            "screenshot: {compiling} pipelines still compiling after {frames} frames; capturing anyway"
+            "screenshot: the renderer is not warm after {frames} frames ({} pipelines \
+             compiling); capturing anyway",
+            pipelines_compiling(world)
         );
     }
     let Some(pending) = world.remove_resource::<PendingPlainCapture>() else {
@@ -401,16 +434,17 @@ pub(crate) fn screenshot_start_method(
     });
     // `(debug_view, note)` for a deferred capture.
     let deferred: Option<(String, &str)> = match debug_view {
-        // Taken now unless render pipelines are still compiling (a fresh 3D scene's first
-        // second): then it waits for them — see [`PendingPipelines`].
-        DebugView::Plain if pipelines_compiling(world) == 0 => {
+        // Taken now unless the renderer is still starting or compiling pipelines (a fresh 3D
+        // scene's first second): then it waits — see [`PendingPipelines`].
+        DebugView::Plain if render_warm(world) => {
             spawn_plain_capture(world, path);
             None
         }
         DebugView::Plain => {
             world.insert_resource(PendingPlainCapture { path, frames: 0 });
             response["note"] = json!(
-                "render pipelines are still compiling — the capture waits for them; the first \
+                "the renderer is still starting or compiling pipelines — the capture waits for \
+                 it; the first \
                  game/screenshot/get poll may return ready:false for a moment"
             );
             None
@@ -659,7 +693,7 @@ pub(crate) struct CameraCaptureRestore {
 
 /// The draw order a camera-targeted capture raises its camera to (the UI camera goes one
 /// above).
-const CAPTURE_CAMERA_ORDER: isize = 900_000;
+pub(crate) const CAPTURE_CAMERA_ORDER: isize = 900_000;
 
 /// Whether two render targets are the same surface (`RenderTarget` has no `PartialEq`).
 pub(crate) fn same_render_target(a: &RenderTarget, b: &RenderTarget) -> bool {

@@ -318,13 +318,22 @@ impl McpHarnessConfig {
     /// [`from_env`](Self::from_env) with caller-chosen default ports — for apps whose port
     /// conventions differ from a windowed client's (a dedicated server, say).
     pub fn from_env_with_defaults(brp_default: u16, mcp_default: u16) -> Self {
-        let brp_port = port_flag("--brp-port").unwrap_or(brp_default);
-        let no_render = std::env::args().any(|arg| arg == "--no-render");
+        Self::from_args(
+            &std::env::args().collect::<Vec<_>>(),
+            brp_default,
+            mcp_default,
+        )
+    }
+
+    /// [`from_env_with_defaults`](Self::from_env_with_defaults) over a given argument list
+    /// (the parsing, testable without the process's arguments).
+    fn from_args(args: &[String], brp_default: u16, mcp_default: u16) -> Self {
+        let brp_port = port_flag(args, "--brp-port").unwrap_or(brp_default);
         Self {
             brp_port,
-            mcp_port: port_flag("--mcp-port").unwrap_or(mcp_default),
+            mcp_port: port_flag(args, "--mcp-port").unwrap_or(mcp_default),
             screenshots_dir: default_screenshots_dir(brp_port),
-            no_render,
+            no_render: args.iter().any(|arg| arg == "--no-render"),
             ..Default::default()
         }
     }
@@ -343,9 +352,8 @@ pub fn isolated_screenshots_dir(base: PathBuf, brp_port: u16) -> PathBuf {
     }
 }
 
-/// Reads `<flag> N` out of the process args. `None` when absent or malformed.
-fn port_flag(flag: &str) -> Option<u16> {
-    let args: Vec<String> = std::env::args().collect();
+/// Reads `<flag> N` out of `args`. `None` when absent or malformed.
+fn port_flag(args: &[String], flag: &str) -> Option<u16> {
     args.iter()
         .position(|arg| arg == flag)
         .and_then(|i| args.get(i + 1))
@@ -681,4 +689,69 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
             format!("{prefix}/screenshot"),
             Arc::new(brp::screenshot_precondition),
         );
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+
+    fn config(args: &[&str]) -> McpHarnessConfig {
+        let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+        McpHarnessConfig::from_args(&args, 15702, 15710)
+    }
+
+    #[test]
+    fn flags_set_the_ports_and_the_mode() {
+        let set = config(&[
+            "game",
+            "--brp-port",
+            "16000",
+            "--mcp-port",
+            "16010",
+            "--no-render",
+        ]);
+        assert_eq!(
+            (set.brp_port, set.mcp_port, set.no_render),
+            (16000, 16010, true)
+        );
+        // A non-default BRP port captures into its own directory (fleet isolation).
+        assert!(
+            set.screenshots_dir
+                .ends_with("mcp_harness/screenshots/client-16000")
+        );
+        let default = config(&["game"]);
+        assert_eq!(
+            (default.brp_port, default.mcp_port, default.no_render),
+            (15702, 15710, false)
+        );
+        assert!(default.screenshots_dir.ends_with("mcp_harness/screenshots"));
+    }
+
+    #[test]
+    fn a_malformed_or_missing_port_keeps_the_default() {
+        for args in [
+            &["game", "--brp-port"][..],
+            &["game", "--brp-port", "x"],
+            &["game", "--brp-port", "70000"],
+            &["game", "--brp-port", "-1"],
+            &["game", "--mcp-port", "--no-render"],
+        ] {
+            let config = config(args);
+            assert_eq!(
+                (config.brp_port, config.mcp_port),
+                (15702, 15710),
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn isolation_is_only_for_non_default_ports() {
+        let base = PathBuf::from("shots");
+        assert_eq!(isolated_screenshots_dir(base.clone(), 15702), base);
+        assert_eq!(
+            isolated_screenshots_dir(base.clone(), 15800),
+            base.join("client-15800")
+        );
+    }
 }

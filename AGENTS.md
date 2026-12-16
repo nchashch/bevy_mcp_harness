@@ -32,8 +32,10 @@ file in the same change; do not append changelog entries. Release-facing changes
   "Commands"). `cargo test --all-targets --features fuzzing` covers the pure functions,
   `no_render` scenes (`src/brp/tests.rs`, `src/brp/proptests.rs`) and the robustness suites
   under `tests/` (hostile input to every handler, the input-mock state machine, the MCP
-  validators' properties, fuzz seeds, the real listeners over loopback HTTP — ADR 0012); it
-  does not cover the GPU capture pipeline — the example is the live fixture for that.
+  validators' properties, fuzz seeds, the real listeners over loopback HTTP — ADR 0012),
+  and the harness side of a capture (a test fires `ScreenshotCaptured` itself: encode,
+  camera and debug-view restores, marks). What the GPU draws is `tests/render.rs`, on a
+  Vulkan device — lavapipe will do (below); run it when touching captures.
 - **Every network input is untrusted** (ADR 0012): BRP params and MCP arguments answer with a
   result or a JSON-RPC error, never a panic — a panic in a BRP handler kills the host app,
   and any web page can reach BRP. Caller mistakes are `invalid params` (-32602, the
@@ -157,6 +159,8 @@ cargo run -q --example menu_ui                # also arena_2d, fps_3d, quest_3d:
 cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); --no-render: no GPU
 cargo run -q --example physics_3d --features physics_debug -- --offscreen   # the physics view's fixture
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
+  cargo test --features render_debug,physics_debug --test render -- --ignored   # captures, lavapipe
 scripts/fuzz.sh <brp|pure> [seconds]   # cargo-fuzz (nightly + cargo-fuzz installed)
 scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
 ```
@@ -172,10 +176,15 @@ listeners over loopback: malformed bodies, hostile tool arguments, broken sessio
 when a tool changes; it also pins the upstream BRP hole, so it fails when `bevy_remote`
 closes it), `demos` (builds the four demo games with `$CARGO build --example` and plays each
 over MCP, render-less, checking every action against the game — the examples' doc comments
-are its script; `cargo test --all-targets` alone would leave a stale example binary).
+are its script; `cargo test --all-targets` alone would leave a stale example binary; a demo
+is stopped with SIGINT, so an instrumented run writes its coverage), `render` (`#[ignore]`d:
+the `headless --render` and `physics_3d --offscreen` examples on a Vulkan device, their
+captures checked by pixel — the start-up capture, `depth`/`normals`/`wireframe`, a camera
+capture putting the cameras back, marks on the view only, the physics view for one capture).
 Fuzz targets (`testing/fuzz/libfuzzer/`, excluded from the package): `brp` (method calls +
 frames + a reset that must release everything) and `pure` (validators, parsers, PNG
-crop/downscale). CI: `ci.yml` (the tests above), `nightly.yml` (30 min per target, corpus
+crop/downscale). CI: `ci.yml` (the tests above; its `render` job installs lavapipe —
+`mesa-vulkan-drivers` — and runs `render` with `--ignored`), `nightly.yml` (30 min per target, corpus
 carried over, crashing inputs uploaded), `mutants.yml` (weekly, informational).
 
 The example runs ~10 minutes (60 fps, exits at frame 36000), logs observation lines every 120
@@ -282,6 +291,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   mirrored into the main world (`PendingPipelines`, wired in `Plugin::finish`). A plain
   capture requested while pipelines compile waits for them (`PendingPlainCapture`, at most 300
   frames) — the first screenshot of a fresh 3D scene showed only the UI over the clear colour.
+  It also waits until the render app has run `RENDER_STARTUP_FRAMES` (3) frames: before
+  them nothing is queued, so "none compiling" is meaningless — a capture asked for at frame
+  1 came back all black (lavapipe, where the first frames take seconds).
   A `debug_view` capture (`render_debug`) waits `WARMUP_FRAMES` (5) and then the same way;
   five frames alone served a black `normals` capture right after a `depth` one.
 - **A primary `Window` entity** when an `Owned` offscreen host has none (render-less hosts):
@@ -545,8 +557,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   2D, first- and third-person 3D. Text is exercised through the default font only. CJK /
   missing-glyph behavior of the `game/ui` text dump is inherited from bevy_text and untested
   here.
-- Screenshots are verified on one real GPU (NVIDIA, Vulkan) and the render-less path; no
-  lavapipe/software-Vulkan run has been done in this repo.
+- Screenshots are verified on one real GPU (NVIDIA, Vulkan), on lavapipe (`tests/render.rs`,
+  in CI) and on the render-less path; no other GPU vendor or backend has been tried.
 - Log capture needs the host's one-line `LogPlugin` change; events logged before `LogPlugin`
   builds, and logs from other processes, are not captured.
 - `annotate` draws a subset of SVG: no gradients, filters, masks, clip paths, patterns,

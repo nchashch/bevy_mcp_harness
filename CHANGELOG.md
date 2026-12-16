@@ -11,6 +11,22 @@ The design history behind these changes lives in
 
 ## [Unreleased]
 
+### Fixed
+
+- A screenshot asked for as the game starts came back all black: the capture waited for
+  compiling pipelines, but before the renderer's first frames none are queued yet. It now
+  also waits for the first three rendered frames (seen at frame 1 on lavapipe, where those
+  frames take seconds).
+
+### Testing
+
+- `tests/render.rs` runs the capture path on a Vulkan device — CI uses lavapipe, Mesa's
+  software Vulkan: the start-up capture, the `depth`, `normals` and `wireframe` views, a
+  camera capture (the cameras put back), marks (on the served view only) and the physics
+  view (the collider gizmos for one capture). The lib tests complete captures without a
+  device by firing `ScreenshotCaptured` themselves, covering the encode and every
+  restore. The demo games stop on SIGINT, so their coverage counts.
+
 ## [0.5.0] - 2026-12-16
 
 Fixes from [review_0001](docs/agents/reviews/review_0001.md) and

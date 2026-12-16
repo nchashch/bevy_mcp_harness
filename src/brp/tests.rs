@@ -12,9 +12,10 @@
 //!   `Pressed` projection is not a state machine in our code — it is a pure projection of
 //!   component state — so tests drive it by inserting components directly.
 //!
-//! Not covered here (deliberately): the GPU capture pipeline (deferred debug-view runner,
-//! camera retargeting — live verification on real hardware is the check) and the MCP HTTP
-//! layer (the `headless` example is the smoke test).
+//! Captures run to completion here by firing `ScreenshotCaptured` with a small image (the
+//! render app's one contribution): the encode, the camera and debug-view restores, marks.
+//! What the GPU draws is `tests/render.rs` (a Vulkan device; lavapipe in CI); the MCP HTTP
+//! layer is `tests/network.rs`.
 
 use bevy::app::TaskPoolPlugin;
 use bevy::camera::primitives::Aabb;
@@ -27,6 +28,7 @@ use bevy::math::{Mat4, UVec2, Vec3, Vec3A};
 use bevy::picking::backend::HitData;
 use bevy::picking::hover::HoverMap;
 use bevy::prelude::*;
+use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::time::TimePlugin;
 use bevy::ui::Pressed;
 use bevy::window::ExitCondition;
@@ -2372,4 +2374,302 @@ fn a_rejected_physics_capture_changes_nothing() {
             .get_resource::<super::CameraCaptureRestore>()
             .is_none()
     );
+}
+
+// ---------------------------------------------------------------------------
+// Captures run to completion without a GPU: the render app's part is one event,
+// `ScreenshotCaptured`, fired here with a small image. What follows it — the encode, the
+// camera restore, the debug views' restores, the in-flight release — is the harness's code.
+// ---------------------------------------------------------------------------
+
+/// A captured frame of one colour, as the render app hands it over.
+fn captured_image(width: u32, height: u32, rgba: [u8; 4]) -> Image {
+    Image::new_fill(
+        bevy::render::render_resource::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        bevy::render::render_resource::TextureDimension::D2,
+        &rgba,
+        bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+        bevy::asset::RenderAssetUsages::default(),
+    )
+}
+
+/// The spawned `Screenshot` entities.
+fn screenshots(world: &mut World) -> Vec<Entity> {
+    world
+        .query_filtered::<Entity, With<Screenshot>>()
+        .iter(world)
+        .collect()
+}
+
+/// Completes the one pending capture the way the render app does, and despawns it.
+fn complete_capture(world: &mut World, image: Image) {
+    let pending = screenshots(world);
+    assert_eq!(pending.len(), 1, "one capture spawned");
+    world.trigger(ScreenshotCaptured {
+        entity: pending[0],
+        image,
+    });
+    world.flush();
+    world.despawn(pending[0]);
+}
+
+/// Waits for the encoded file: the encode runs on `AsyncComputeTaskPool` once any test in
+/// this process has started the pool, inline otherwise.
+fn wait_for_file(path: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !std::path::Path::new(path).exists() {
+        assert!(std::time::Instant::now() < deadline, "{path} never written");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// A camera capture end to end: the borrowed camera is raised and the others switched off
+/// for the frame; when the frame arrives it is encoded to the path (no task pool here, so
+/// synchronously), the cameras are put back and the next capture may start.
+#[test]
+fn a_captured_frame_is_encoded_and_releases_the_cameras() {
+    let (mut world, _dir) = capture_world("completed");
+    world.insert_resource(bevy::diagnostic::FrameCount(3));
+    let camera = projection_camera(&mut world);
+    let other = projection_camera(&mut world);
+    let path = start_capture(&mut world, json!({"camera": camera.to_bits()})).unwrap();
+    let state = |world: &World, entity| {
+        let camera = world.get::<Camera>(entity).unwrap();
+        (camera.order, camera.is_active)
+    };
+    assert_eq!(state(&world, camera), (super::CAPTURE_CAMERA_ORDER, true));
+    assert_eq!(state(&world, other), (0, false));
+    assert!(world.contains_resource::<super::CaptureInFlight>());
+
+    complete_capture(&mut world, captured_image(4, 3, [200, 30, 40, 255]));
+    wait_for_file(&path);
+    let saved = image::open(&path).unwrap().to_rgb8();
+    assert_eq!(saved.dimensions(), (4, 3));
+    assert!(saved.pixels().all(|pixel| pixel.0 == [200, 30, 40]));
+    assert!(
+        !std::path::Path::new(&path)
+            .with_extension("png.tmp")
+            .exists()
+    );
+    assert_eq!(state(&world, camera), (0, true));
+    assert_eq!(state(&world, other), (0, true));
+    assert!(!world.contains_resource::<super::CaptureInFlight>());
+    assert!(!world.contains_resource::<super::CameraCaptureRestore>());
+    start_capture(&mut world, json!({})).expect("the next capture starts");
+}
+
+/// A plain capture waits while the renderer is not warm — pipelines compiling (the first
+/// capture of a fresh 3D scene showed only the UI), or the render app not past its first
+/// frames (a capture at frame 1 was all black) — then is taken; past `MAX_WARMUP_FRAMES` it
+/// is taken anyway.
+#[test]
+fn a_plain_capture_waits_for_a_warm_renderer() {
+    use std::sync::atomic::Ordering::Relaxed;
+    // (pipelines compiling, render frames run) while waiting, then after.
+    let cases = [
+        ((5, 3), (0, 3), 3),
+        ((0, 0), (0, 3), 3),
+        ((5, 3), (5, 3), super::MAX_WARMUP_FRAMES),
+        ((0, 1), (0, 2), super::MAX_WARMUP_FRAMES),
+    ];
+    for ((waiting, rendered), (waiting_after, rendered_after), frames) in cases {
+        let (mut world, _dir) = capture_world("warmup");
+        let pending = super::PendingPipelines::default();
+        world.insert_resource(pending.clone());
+        pending.waiting.store(waiting, Relaxed);
+        pending.rendered.store(rendered, Relaxed);
+        let started = super::screenshot_start_method(In(Some(json!({}))), &mut world).unwrap();
+        assert!(
+            started["note"].as_str().unwrap().contains("starting"),
+            "{started}"
+        );
+        for _ in 0..2 {
+            super::plain_capture_runner(&mut world);
+        }
+        assert!(screenshots(&mut world).is_empty(), "still waiting");
+        pending.waiting.store(waiting_after, Relaxed);
+        pending.rendered.store(rendered_after, Relaxed);
+        for _ in 2..frames {
+            super::plain_capture_runner(&mut world);
+        }
+        assert_eq!(
+            screenshots(&mut world).len(),
+            1,
+            "taken after {frames} frames"
+        );
+    }
+    // Warm: taken at once.
+    let (mut world, _dir) = capture_world("warm");
+    let pending = super::PendingPipelines::default();
+    pending
+        .rendered
+        .store(super::RENDER_STARTUP_FRAMES, Relaxed);
+    world.insert_resource(pending);
+    let started = super::screenshot_start_method(In(Some(json!({}))), &mut world).unwrap();
+    assert!(started.get("note").is_none(), "{started}");
+    assert_eq!(screenshots(&mut world).len(), 1);
+}
+
+/// Marks number the on-screen entities nearest first, and are drawn on the served view only:
+/// the poll's image has the boxes, the file on disk stays the clean capture.
+#[test]
+fn marks_number_entities_nearest_first_and_draw_on_the_view_only() {
+    let (mut world, _dir) = capture_world("marks");
+    projection_camera(&mut world);
+    aabb_entity(
+        &mut world,
+        "far",
+        Vec3::new(2.0, 0.0, -10.0),
+        Vec3::ZERO,
+        1.0,
+    );
+    aabb_entity(
+        &mut world,
+        "near",
+        Vec3::new(-1.0, 0.0, -5.0),
+        Vec3::ZERO,
+        1.0,
+    );
+    let path = start_capture(&mut world, json!({"marks": true})).unwrap();
+    complete_capture(&mut world, captured_image(100, 100, [128, 128, 128, 255]));
+    wait_for_file(&path);
+    let served = poll(&mut world, json!({"path": path}));
+    let marks = served["marks"].as_array().unwrap();
+    let names: Vec<&str> = marks.iter().map(|m| m["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["near", "far"], "{served}");
+    assert_eq!(marks[0]["mark"], json!(1));
+    use base64::Engine as _;
+    let view = image::load_from_memory(
+        &base64::engine::general_purpose::STANDARD
+            .decode(served["png_base64"].as_str().unwrap())
+            .unwrap(),
+    )
+    .unwrap()
+    .to_rgb8();
+    let grey = |pixel: &image::Rgb<u8>| pixel.0 == [128, 128, 128];
+    assert!(view.pixels().any(|pixel| !grey(pixel)), "boxes on the view");
+    let disk = image::open(&path).unwrap().to_rgb8();
+    assert!(disk.pixels().all(grey), "the file stays clean");
+}
+
+/// Clickable UI rows get marks too, after the entities, with their text.
+#[test]
+fn marks_cover_clickable_ui_rows() {
+    let mut app = no_render_app();
+    app.add_systems(Startup, |mut commands: Commands| {
+        spawn_button(&mut commands);
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    let (marks, table) = super::collect_marks(app.world_mut(), None);
+    let play = table
+        .iter()
+        .find(|row| row["text"] == json!("Play"))
+        .unwrap_or_else(|| panic!("the Play button is marked: {table:?}"));
+    assert_eq!(play["kind"], json!("ui"));
+    let number = play["mark"].as_u64().unwrap() as u32;
+    let mark = marks.iter().find(|mark| mark.number == number).unwrap();
+    let [x, y, w, h] = mark.rect;
+    let center = [
+        play["center"][0].as_f64().unwrap(),
+        play["center"][1].as_f64().unwrap(),
+    ];
+    assert!(
+        (x as f64..=(x + w) as f64).contains(&center[0])
+            && (y as f64..=(y + h) as f64).contains(&center[1]),
+        "{play}"
+    );
+}
+
+/// The physics view turns the host's gizmos on for the capture, spawns it after warm-up and
+/// puts the host's settings back when the frame arrives.
+#[cfg(feature = "physics_debug")]
+#[test]
+fn a_physics_capture_restores_the_host_gizmos() {
+    use avian3d::debug_render::PhysicsGizmos;
+    use bevy::gizmos::AppGizmoBuilder;
+    use bevy::gizmos::config::GizmoConfigStore;
+    let (mut world, _dir) = capture_world("physics-restore");
+    let mut app = App::new();
+    app.init_resource::<GizmoConfigStore>();
+    app.init_gizmo_group::<PhysicsGizmos>();
+    let store = app
+        .world_mut()
+        .remove_resource::<GizmoConfigStore>()
+        .unwrap();
+    world.insert_resource(store);
+    {
+        let mut store = world.resource_mut::<GizmoConfigStore>();
+        let (config, physics) = store.config_mut::<PhysicsGizmos>();
+        config.enabled = false;
+        // No colour of the host's own: the capture uses the harness's, then clears it again.
+        physics.collider_color = None;
+    }
+    world.insert_resource(avian3d::prelude::PhysicsLengthUnit::default());
+    world.insert_resource(avian3d::collider_tree::ColliderTrees::default());
+    world.insert_resource(avian3d::dynamics::solver::solver_body::SolverBodies::default());
+    world.insert_resource(Time::<avian3d::prelude::Substeps>::default());
+    let host = |world: &World| {
+        let (config, physics) = world
+            .resource::<GizmoConfigStore>()
+            .get_config::<PhysicsGizmos>()
+            .unwrap();
+        (config.enabled, physics.collider_color)
+    };
+    let path = start_capture(&mut world, json!({"debug_view": "physics"})).unwrap();
+    assert_eq!(
+        host(&world),
+        (true, Some(super::physics_debug::COLLIDER_COLOR))
+    );
+    for _ in 0..8 {
+        super::physics_debug::runner(&mut world);
+    }
+    complete_capture(&mut world, captured_image(4, 4, [0, 255, 128, 255]));
+    wait_for_file(&path);
+    assert_eq!(host(&world), (false, None), "the host's settings are back");
+    assert!(!world.contains_resource::<super::CaptureInFlight>());
+}
+
+/// The wireframe view sets a global `WireframeConfig` for the capture and puts the host's
+/// back (none here) when the frame arrives.
+#[cfg(feature = "render_debug")]
+#[test]
+fn a_wireframe_capture_restores_the_host_config() {
+    use bevy::pbr::wireframe::WireframeConfig;
+    let (mut world, _dir) = capture_world("wireframe-restore");
+    start_capture(&mut world, json!({"debug_view": "wireframe"})).unwrap();
+    assert!(world.resource::<WireframeConfig>().global);
+    for _ in 0..8 {
+        super::render_debug::wireframe_runner(&mut world);
+    }
+    complete_capture(&mut world, captured_image(4, 4, [0, 0, 0, 255]));
+    assert!(!world.contains_resource::<WireframeConfig>());
+    assert!(!world.contains_resource::<super::CaptureInFlight>());
+}
+
+/// An overlay view adds the overlay and the prepasses it needs to the camera for the
+/// capture, and removes what it added when the frame arrives.
+#[cfg(feature = "render_debug")]
+#[test]
+fn an_overlay_capture_restores_the_camera() {
+    use bevy::core_pipeline::prepass::DepthPrepass;
+    use bevy_dev_tools::render_debug::RenderDebugOverlay;
+    let (mut world, _dir) = capture_world("overlay-restore");
+    let camera = projection_camera(&mut world);
+    start_capture(&mut world, json!({"debug_view": "depth"})).unwrap();
+    super::render_debug::runner(&mut world);
+    assert!(world.get::<RenderDebugOverlay>(camera).is_some());
+    assert!(world.get::<DepthPrepass>(camera).is_some());
+    for _ in 0..8 {
+        super::render_debug::runner(&mut world);
+    }
+    complete_capture(&mut world, captured_image(4, 4, [0, 0, 0, 255]));
+    assert!(world.get::<RenderDebugOverlay>(camera).is_none());
+    assert!(world.get::<DepthPrepass>(camera).is_none());
+    assert!(!world.contains_resource::<super::CaptureInFlight>());
 }

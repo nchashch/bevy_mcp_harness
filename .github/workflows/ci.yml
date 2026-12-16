@@ -106,3 +106,38 @@ jobs:
 
       - name: Publish dry-run (standalone compile, package contents)
         run: cargo publish --dry-run
+
+  # The GPU capture path, on lavapipe (Mesa's software Vulkan): tests/render.rs runs the
+  # rendered examples and checks the captures' pixels — the plain capture at start-up, the
+  # debug views, a camera capture, marks, the physics view. `#[ignore]`d elsewhere (it needs a
+  # Vulkan device), so it runs here with `--ignored`. Also the lib tests with both debug-view
+  # features, which drive the views' restores without a device.
+  render:
+    name: Render path (lavapipe)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies (Bevy/linux compile-time + lavapipe)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwayland-dev libxkbcommon-dev libudev-dev libasound2-dev \
+            mesa-vulkan-drivers libvulkan1
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Lib tests with the debug views
+        run: cargo test --lib --features fuzzing,render_debug,physics_debug
+
+      - name: Clippy with the debug views
+        run: cargo clippy --all-targets --features fuzzing,render_debug,physics_debug -- -D warnings
+
+      - name: Captures on lavapipe
+        run: |
+          ICD=$(ls /usr/share/vulkan/icd.d/lvp_icd*.json | head -1)
+          echo "lavapipe ICD: $ICD"
+          VK_ICD_FILENAMES="$ICD" cargo test --features render_debug,physics_debug \
+            --test render -- --ignored
