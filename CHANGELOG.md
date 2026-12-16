@@ -269,6 +269,9 @@ with the bugs it found.
 
 ### Changed
 
+- **Breaking:** `McpHarnessConfig` has two new public fields, `tool_profile` and `app_name`.
+  A host that builds it with `..Default::default()` (as the examples do) needs no change; one
+  that lists every field must add them.
 - The deferred capture runners run in `Last` (were `Update`), after transforms and UI layout
   are propagated, so a capture and its record show the same frame [B01].
 - `rust-version = "1.97.1"` (Bevy 0.20's own minimum) [B10].
