@@ -14,9 +14,12 @@ categories = ["game-development", "development-tools::testing"]
 # An allowlist, so repository tooling (fuzz crate, CI, agent/AIWG workspace files, test suites)
 # never ships by accident. `read_guide` compiles in the two skills, AGENTS.md and README.md
 # (`include_str!`); the example is the reference host composition the README points to. The
-# `[[test]]` targets below are dropped from the published manifest (their files aren't packaged).
+# unit-test files are `cfg(test)` only (a third of `src/`'s size). The `[[test]]` targets
+# below are dropped from the published manifest (their files aren't packaged).
 include = [
     "/src/**/*.rs",
+    "!/src/brp/tests.rs",
+    "!/src/brp/proptests.rs",
     "/build.rs",
     "/assets/fonts/*",
     "/examples/headless.rs",
@@ -68,14 +71,17 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_ui",
     "serialize",
 ] }
-rmcp = { version = "3.5.1", features = [
+# At least 3.15: older versions' Streamable HTTP server caches tool schemas without a bound
+# (RUSTSEC-2026-0461). 3.15 is what the harness is tested with.
+rmcp = { version = "3.15", features = [
     "server",
     "macros",
     "schemars",
     "transport-streamable-http-server",
 ] }
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time"] }
+# At least 1.53.3 (RUSTSEC-2026-0386).
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "net", "time"] }
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",
@@ -92,7 +98,9 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # `brotli` crate.
 brotli-decompressor = "5"
 resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts"] }
-serde_json = "1"
+# At least 1.0.157: older versions overflow the stack parsing a `Value` from untrusted input
+# (RUSTSEC-2026-0650), which BRP params and MCP arguments are.
+serde_json = "1.0.157"
 serde = { version = "1", features = ["derive"] }
 # Names the offending field in a BRP `invalid params` error (`brp::parse_params`). Already in
 # the tree through axum (rmcp's HTTP transport).

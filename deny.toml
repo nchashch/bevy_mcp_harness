@@ -1,0 +1,12 @@
+# cargo-deny: only the advisories check is used (.github/workflows/advisories.yml,
+# `cargo deny check advisories`). Every ignore names why it is acceptable; remove it when an
+# upgrade exists.
+[advisories]
+ignore = [
+    # chrono is unmaintained; it comes in through rmcp and schemars (no maintained
+    # alternative in either yet). No vulnerability is reported against it.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained, pulled by rmcp and schemars; no upgrade" },
+    # ttf-parser is unmaintained: a dev-dependency (the font tests in src/woff2.rs) and
+    # through resvg's fontdb. No vulnerability is reported against it.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained, via resvg/fontdb and a dev-dependency; no upgrade" },
+]

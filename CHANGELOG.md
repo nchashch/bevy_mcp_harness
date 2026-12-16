@@ -21,6 +21,12 @@ with the bugs it found.
 
 ### Security
 
+- Dependency minimums raised past known advisories, so a host's own resolution can't pick the
+  vulnerable versions: `rmcp` 3.15 (its Streamable HTTP server cached tool schemas without a
+  bound, RUSTSEC-2026-0461), `serde_json` 1.0.157 (parsing a `Value` from untrusted input —
+  BRP params, MCP arguments — could overflow the stack, RUSTSEC-2026-0650) and `tokio`
+  1.53.3 (RUSTSEC-2026-0386). The lockfile is updated too, which also moves the loopback
+  client's rustls, rustls-webpki and webpki-roots past their advisories.
 - **A single BRP request crashed the host app**: `game/entities_on_screen` passed the
   caller's `camera` id to `Entity::from_bits`, which panics on bits that aren't a valid
   entity (`{"camera": 18446744069414584320}`), and BRP is reachable from any web page in the

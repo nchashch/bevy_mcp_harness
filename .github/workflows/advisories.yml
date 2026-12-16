@@ -1,0 +1,29 @@
+# Known advisories against the locked dependency tree (RustSec, through cargo-deny), weekly
+# and whenever a manifest or a lockfile changes. A stale Cargo.lock carried 16 advisories
+# (rmcp's unbounded server-side schema cache and serde_json's stack overflow on untrusted
+# input among them) into the 0.5.0 release preparation unnoticed. Accepted ones are listed,
+# with reasons, in deny.toml.
+name: Advisories
+
+on:
+  schedule:
+    - cron: "41 4 * * 1" # Mondays
+  push:
+    paths: ["**/Cargo.toml", "**/Cargo.lock", "deny.toml", ".github/workflows/advisories.yml"]
+  pull_request:
+    paths: ["**/Cargo.toml", "**/Cargo.lock", "deny.toml", ".github/workflows/advisories.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: cargo deny check advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories

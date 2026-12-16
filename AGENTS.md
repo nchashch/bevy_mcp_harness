@@ -50,6 +50,14 @@ file in the same change; do not append changelog entries. Release-facing changes
 - **MCP handlers never touch the Bevy `World`.** They run on a separate thread; all `World`
   access lives in BRP handler systems. A new tool that "just reads one component" still goes
   through BRP.
+- **Check dependency advisories regularly**: `cargo deny check advisories` (RustSec) at the
+  start of a session that touches dependencies, before every release, and whenever the
+  weekly `advisories.yml` run fails. The harness parses untrusted network input with its
+  dependencies (rmcp's HTTP transport, serde_json), so an advisory there is a hole in the
+  harness. Fix with `cargo update`; for a direct dependency, also raise its minimum version
+  in `Cargo.toml`, since hosts resolve their own lockfile and never read ours. Accept an
+  advisory only when no upgrade exists, in `deny.toml`, with the reason. 0.5.0's release
+  preparation found 16 in a stale `Cargo.lock`.
 
 ## What this is
 
@@ -165,6 +173,7 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 scripts/fuzz-<libfuzzer|honggfuzz|fuzzcheck|test-fuzz>.sh <brp|pure|mcp> [seconds]   # nightly + the driver
 scripts/fuzz-triage.sh [run-id]        # decrypt, replay and group a Nightly fuzz run's findings (age key)
 scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
+cargo deny check advisories            # RustSec advisories against Cargo.lock (deny.toml: accepted ones)
 ```
 
 Tests (`tests/*.rs` need `--features fuzzing`): `brp_robustness` (hostile params to every
@@ -194,7 +203,9 @@ installed `cargo-hfuzz` (`=0.5.62`). CI: `ci.yml` (the tests above; its `render`
 `mesa-vulkan-drivers` — and runs `render` with `--ignored`), `nightly.yml` (twelve campaigns: each
 driver × target, 30–60 min, corpora carried over; logs, crashing inputs and corpora sealed
 with `age` to `.github/fuzz-artifacts.age.pub` — the job log shows counts only, never an
-input), `mutants.yml` (weekly, informational), `cache.yml` (builds the `mutants`, `fuzz`
+input), `mutants.yml` (weekly, informational), `advisories.yml` (`cargo deny check
+advisories` weekly and on manifest/lockfile changes; accepted advisories are listed with
+reasons in `deny.toml`), `cache.yml` (builds the `mutants`, `fuzz`
 and `fuzz-<driver>` caches the scheduled jobs restore; keep their `env` equal).
 
 The example runs ~10 minutes (60 fps, exits at frame 36000), logs observation lines every 120
@@ -538,7 +549,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the UI camera is drawn last, so "highest order" alone projected the scene through it
   (review_0001 A04). Entity projections are scaled to physical pixels
   (`world_to_viewport` is logical) to share the screenshot's space.
-- **rmcp 3.5 API notes**: `ServerInfo` is a deprecated alias — use `ServerConfig`;
+- **rmcp 3.15 API notes**: `ServerInfo` is a deprecated alias — use `ServerConfig`;
   `#[tool_handler(router = self.router)]` takes an arbitrary expr (that is how `extra_tools`
   join the router); dynamic routes are `ToolRoute::new_dyn` over `ToolCallContext` (public
   `arguments` field); `CallToolResult` → `CallToolResponse` via `Into`.
@@ -599,7 +610,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 
 ## Dependency notes
 
-- `rmcp` 3.5.1 (`server`, `macros`, `schemars`,
+- `rmcp` 3.15 (at least: older versions cache tool schemas without a bound, RUSTSEC-2026-0461) (`server`, `macros`, `schemars`,
   `transport-streamable-http-server` features) runs its own tokio runtime on a dedicated
   `mcp-server` thread — spawned in `start_mcp_server`, two worker threads, never `async` into
   Bevy.
