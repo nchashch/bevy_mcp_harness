@@ -119,7 +119,8 @@ pub(super) const ANNOTATE: &str = "\
     box drawing, blocks and Braille line up for ASCII-art tables and charts. Give text a stroke (paint-order=\"stroke\") to read on any \
     background. Text is not wrapped: one line per <text>; draw a panel before its text, \
     characters × font-size / 2 wide plus padding. `warnings` say how far text runs past the image or the \
-    panel behind it — widen and draw again. Stamp every image in a corner, two lines: \
+    panel behind it — widen and draw again. Stamp every image in a corner, in bold \
+    (font-weight=\"bold\"; regular is too thin to read small), two lines: \
     `annotated by <your model> at <8-char git commit>` and `{{utc}} · {{harness}}` ({{utc}} \
     writes the time in UTC, {{harness}} `bevy_mcp_harness <version>`; never type a time or a \
     version, or invent a commit).";

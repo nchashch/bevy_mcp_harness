@@ -48,8 +48,8 @@ with the bugs it found.
 - `{{utc}}` in an `annotate` overlay writes the time of the annotation in UTC, and the MCP
   tool `utc_now` (group `report`) returns the current time in UTC from the game's clock —
   for dates in reports and the stamp the playtest skill now requires on every annotated
-  image (`annotated by <model> at <commit>` / `<time> · bevy_mcp_harness <version>`),
-  without a shell or a guess.
+  image (`annotated by <model> at <commit>` / `<time> · bevy_mcp_harness <version>`, set
+  in bold so it stays legible when the image is viewed small), without a shell or a guess.
 - `game/client_info` reports `harness` and `harness_version`, and `{{harness}}` writes
   `bevy_mcp_harness <version>` into an overlay. The version is the crate's release, or
   `<unreleased>` when the code runs ahead of it: `main` past the release tag, or local

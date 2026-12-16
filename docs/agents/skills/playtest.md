@@ -738,11 +738,13 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
 
    ```xml
    <rect x="{{image.w-408}}" y="16" width="392" height="52" rx="6" fill="#0b0e14" opacity="0.8"/>
-   <text x="{{image.w-394}}" y="37" font-size="14" fill="#c4ccd8">annotated by Claude Opus 5.5 at a1bb6a67</text>
-   <text x="{{image.w-394}}" y="57" font-size="14" fill="#c4ccd8">{{utc}} · {{harness}}</text>
+   <text x="{{image.w-394}}" y="37" font-size="14" font-weight="bold" fill="#e2e8f0">annotated by Claude Opus 5.5 at a1bb6a67</text>
+   <text x="{{image.w-394}}" y="57" font-size="14" font-weight="bold" fill="#e2e8f0">{{utc}} · {{harness}}</text>
    ```
 
-   Size the plate by the panel rule above; pick a corner clear of the game's HUD and your
+   Set the stamp in **bold** (`font-weight="bold"`): at 14 px the regular weight's thin
+   strokes blur away once the image is downscaled or viewed small. Bold has the same 0.5 em
+   advance, so the panel rule doesn't change. Size the plate by the panel rule above; pick a corner clear of the game's HUD and your
    other panels. If the HUD spans the top of the frame, put the plate just below it
    rather than over it. Raw captures are never stamped: they stay the untouched record, and their
    sidecar and file name (a millisecond timestamp) already carry the time.

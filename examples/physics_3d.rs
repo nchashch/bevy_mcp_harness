@@ -4,8 +4,9 @@
 //! Crates and a barrel slide down a ramp onto the yard. Space drops another crate from above
 //! the ramp; R resets the yard; C toggles the collider wireframes for a person watching. One
 //! bug is planted, visible only in the physics view: the barrel's collider is a box, so it
-//! slides down the ramp like a crate instead of rolling. `game/state`: `crates`, `barrel`
-//! (its position and its speed of rotation).
+//! slides down the ramp like a crate and stops just past its foot, where a barrel would roll
+//! on across the yard. `game/state`: `crates`, `barrel` (its position and its speed of
+//! rotation).
 //!
 //! ```sh
 //! cargo run --example physics_3d --features physics_debug                  # a window
@@ -14,10 +15,12 @@
 //!
 //! What an agent does with it:
 //! - `screenshot {"debug_view":"physics"}` — the same frame with every collider drawn over
-//!   its mesh (green: the game sets no collider colour). The barrel's wireframe is a box around
-//!   the cylinder. The wireframes are on for this one capture only; the next plain
-//!   `screenshot` is the game as the player sees it.
-//! - `game_state` — the barrel's `spin` stays near 0 while it moves: it doesn't roll.
+//!   its mesh, in the game's collider colour (cyan, chosen to stand out from the crates). The
+//!   barrel's wireframe is a box around the cylinder. The wireframes are on for this one
+//!   capture only; the next plain `screenshot` is the game as the player sees it.
+//! - `game_state` while it slides, and once the yard settles: `spin` stays near 0 (a rolling
+//!   barrel's would be several rad/s), and it comes to rest about 1.5 m past the foot of
+//!   the ramp instead of rolling on across the yard.
 //! - `key` Space — drops a crate; `game_state` `crates` counts it.
 #[path = "shared/host.rs"]
 mod host;
@@ -72,9 +75,13 @@ fn main() {
 }
 
 /// The debug plugin's gizmos start enabled; a player shouldn't see them. The harness's
-/// `physics` view turns them on for one capture and back off.
+/// `physics` view turns them on for one capture and back off, in the colour set here (avian's
+/// default orange disappears against the crates).
 fn hide_colliders(mut store: ResMut<GizmoConfigStore>) {
-    store.config_mut::<PhysicsGizmos>().0.enabled = false;
+    let (config, physics) = store.config_mut::<PhysicsGizmos>();
+    config.enabled = false;
+    config.line.width = 2.5;
+    physics.collider_color = Some(Color::srgb(0.2, 0.95, 1.0));
 }
 
 fn toggle_colliders(keys: Res<ButtonInput<KeyCode>>, mut store: ResMut<GizmoConfigStore>) {
@@ -95,7 +102,7 @@ fn setup(
     commands.spawn((
         Name::new("main_camera"),
         Camera3d::default(),
-        Transform::from_xyz(-9.0, 7.0, 14.0).looking_at(Vec3::new(0.0, 1.0, 0.0), Vec3::Y),
+        Transform::from_xyz(-7.5, 4.5, 6.0).looking_at(Vec3::new(0.0, 1.4, -2.2), Vec3::Y),
     ));
     commands.spawn((
         Name::new("sun"),
