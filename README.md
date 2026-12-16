@@ -405,6 +405,7 @@ Bevy; no audio is ever started.
 
 | bevy_mcp_harness | Bevy |
 |---|---|
+| 0.5 | 0.20 |
 | 0.4 | 0.20 |
 | 0.1 – 0.3 | 0.19.1 or later 0.19.x (not 0.19.0) |
 
@@ -440,9 +441,7 @@ testing runs weekly ([ADR 0012](docs/agents/adr/0012-robustness-testing-property
 ## Status
 
 The crate is young: `0.x`, and breaking changes are possible between minor versions. Check
-[CHANGELOG.md](CHANGELOG.md) before upgrading. Some tools above are on `main` and not yet in a
-release: `type_text`, `find_entities` / `inspect` / `set_value`, `time_control` and
-`step_frames`. Screenshots are tested on NVIDIA/Vulkan and in render-less mode. For an example
+[CHANGELOG.md](CHANGELOG.md) before upgrading. Screenshots are tested on NVIDIA/Vulkan and in render-less mode. For an example
 of the harness in use, see [this repo](https://github.com/nchashch/p19).
 
 ## License

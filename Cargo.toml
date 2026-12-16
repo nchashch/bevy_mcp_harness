@@ -1,6 +1,6 @@
 [package]
 name = "bevy_mcp_harness"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 # Bevy 0.20's own minimum.
 rust-version = "1.97.1"

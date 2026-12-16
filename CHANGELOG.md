@@ -11,6 +11,8 @@ The design history behind these changes lives in
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-16
+
 Fixes from [review_0001](docs/agents/reviews/review_0001.md) and
 [review_0002](docs/agents/reviews/review_0002.md) (finding ids in brackets), and
 robustness testing ([ADR 0012](docs/agents/adr/0012-robustness-testing-property-fuzz-mutation.md))
@@ -615,7 +617,8 @@ already folded in.
   and hides the tools that are meaningless without a world render/window),
   and `pub use schemars; pub use serde_json;` re-exports.
 
-[Unreleased]: https://github.com/nchashch/bevy_mcp_harness/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/nchashch/bevy_mcp_harness/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/nchashch/bevy_mcp_harness/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/nchashch/bevy_mcp_harness/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/nchashch/bevy_mcp_harness/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nchashch/bevy_mcp_harness/compare/v0.2.1...v0.3.0
