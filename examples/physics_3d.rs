@@ -14,7 +14,7 @@
 //! ```
 //!
 //! What an agent does with it:
-//! - `screenshot {"debug_view":"physics"}` — the same frame with every collider drawn over
+//! - `screenshot {"debug_views":["physics"]}` — the same frame with every collider drawn over
 //!   its mesh, in the game's collider colour (cyan, chosen to stand out from the crates). The
 //!   barrel's collider outline is a box around the cylinder. The gizmos are on for this one
 //!   capture only; the next plain `screenshot` is the game as the player sees it.
