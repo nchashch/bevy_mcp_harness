@@ -227,6 +227,17 @@ a bug you can only see that way. Space drops a crate, R resets, C shows the coll
 cargo run --example physics_3d --release --features physics_debug
 ```
 
+![A frame of the physics_3d demo taken with the physics debug view and annotated by an AI agent: every collider is drawn in cyan over its mesh, the barrel's collider is a box around the cylinder, a dashed red box and the label "cylinder mesh, box collider, spin stays ≈ 0 rad/s" point at it, a caption reads "Bug: the barrel slides down the ramp instead of rolling", a box-drawn table lists the barrel's spin and position measured with step_frames, and a stamp names the model, the commit, the time in UTC and the harness version](./docs/screenshots/physics_3d-annotated.png)
+
+Above: an agent's find in `physics_3d`. Played normally, the barrel looks fine. It slides
+down the ramp with the crates, and it's easy to miss that it never rolls. The agent paused
+the game, reset the yard and stepped it frame by frame (`step_frames`). Then it took one
+capture with `debug_views: ["physics"]`, which draws every collider over its mesh: the
+barrel's collider is a box, not a cylinder. `game_state` confirms it. The barrel's `spin`
+stays near 0 while it slides, and it comes to rest just past the foot of the ramp. The
+table is ASCII art in the annotation font: monospaced, so the box-drawing lines join. The
+wireframes are on for that one capture only, and the game's own view is unchanged.
+
 ## Running without a window (headless)
 
 For automated runs you usually don't want a window. The harness supports two headless setups:
