@@ -432,7 +432,7 @@ pub(crate) fn screenshot_start_method(
             physics_debug::begin_capture(world, path).inspect_err(|_| abort_request(world))?;
             Some((
                 "physics".to_owned(),
-                "collider wireframes from the game's avian3d debug renderer, in its colours \
+                "collider gizmos from the game's avian3d debug renderer, in its colours \
                  (green when it sets none), for this capture only — the first \
                  game/screenshot/get poll may return ready:false while the gizmo pipeline \
                  compiles",
@@ -521,7 +521,7 @@ impl DebugView {
             #[cfg(not(feature = "physics_debug"))]
             Some("physics") => Err(invalid_params(
                 "debug_view \"physics\" requires bevy_mcp_harness's physics_debug cargo \
-                 feature (Avian3D collider wireframes; the game needs avian3d 0.8 and its \
+                 feature (Avian3D collider gizmos; the game needs avian3d 0.8 and its \
                  PhysicsDebugPlugin)",
             )),
             Some(name) => Self::parse_render_debug(name),

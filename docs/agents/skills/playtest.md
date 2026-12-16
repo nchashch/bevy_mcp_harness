@@ -642,9 +642,10 @@ your report (§9) instead of squelching it with screenshots.
   harness — far cheaper than an OCR pass on a full-color frame.
 - **Colliders** — `game/screenshot {"debug_view": "physics"}` (MCP `screenshot
   {"debug_views":["physics"]}`; `physics_debug` builds of an Avian3D game) draws every
-  collider's wireframe over the scene, in the game's debug colours (avian's default is
-  orange), for that one capture. Compare each wireframe with its mesh: a box around a
-  cylinder, a collider offset from its model, or a wall with no wireframe at all are physics
+  collider's shape outlined over the scene (avian's collider gizmos, not mesh wireframes),
+  in the game's debug colours (avian's default is orange), for that one capture. Compare
+  each outline with its mesh: a box around a cylinder, a collider offset from its model,
+  or a wall with no outline at all are physics
   bugs no plain screenshot shows. The error, when there is one, names the line the game
   needs (avian's `PhysicsDebugPlugin`).
 

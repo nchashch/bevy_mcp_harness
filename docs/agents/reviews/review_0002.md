@@ -249,7 +249,7 @@ writes `https://github.com/<repo>/raw/HEAD/<path>`, which follows LFS
   computes one edit distance (first unknown name × short declared names).
 - **The physics view's restore:** written with `bypass_change_detection`
   (unit-tested), restored on `ScreenshotCaptured`, and verified live earlier
-  (wireframes in the physics capture; none in the plain capture after it:
+  (collider gizmos in the physics capture; none in the plain capture after it:
   7048 cyan pixels against 0).
 - **Panics:** the only non-test `expect` (`screenshot.rs:113`) follows the
   `contains_resource` check it names.
@@ -303,7 +303,7 @@ this report. CHANGELOG 0.5.0 maps each fix to its finding id.
   refused with `another capture is in progress (<first path>)`, and the MCP
   `capture` retries on it. `physics_3d`: back-to-back BRP requests → the second
   refused, the first written. Two MCP sessions at once → both captures served
-  (the second about 0.9 s later), each with its wireframes (3409 cyan px), and the
+  (the second about 0.9 s later), each with its collider gizmos (3409 cyan px), and the
   plain capture after them with none. Test: `one_capture_at_a_time`.
 - **B04:** `touch .git/index; git status; cargo build -v` → `Fresh
   bevy_mcp_harness`.

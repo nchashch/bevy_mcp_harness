@@ -33,7 +33,7 @@ pub(super) const SCREENSHOT: &str = "\
     shows your cursor (red idle, yellow hovering, white pressed). `unchanged: true` = no image: \
     identical to the last one you were served (refresh:true forces it). `debug_views` \
     (render_debug builds): depth, normals, wireframe, …; physics (physics_debug builds): \
-    Avian3D collider wireframes over the scene. One image each.";
+    Avian3D collider gizmos (every collider's shape outlined) over the scene. One image each.";
 
 /// `cameras`.
 pub(super) const CAMERAS: &str = "\

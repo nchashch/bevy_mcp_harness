@@ -111,10 +111,11 @@ contain.
 ### The physics view drives the host's debug plugin
 
 `debug_view: "physics"` (feature `physics_debug`, avian3d 0.8 with `parry-f32`, which its
-debug renderer needs to compile) captures one frame with collider wireframes.
+debug renderer needs to compile) captures one frame with the collider gizmos: every collider's shape outlined over its
+mesh.
 
 - **The host adds `PhysicsDebugPlugin`; the harness never does.** Added by the harness, the
-  plugin started enabled, so players saw the wireframes. Its `change_mesh_visibility` also
+  plugin started enabled, so players saw the collider gizmos. Its `change_mesh_visibility` also
   ran on the first frame with the config store marked changed, and wrote
   `Visibility::Inherited` on every rigid body, un-hiding what the game had hidden. Without
   the plugin, the view answers with the line to add.

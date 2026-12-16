@@ -240,7 +240,7 @@ capture with `debug_views: ["physics"]`, which draws every collider over its mes
 barrel's collider is a box, not a cylinder. `game_state` confirms it. The barrel's `spin`
 stays near 0 while it slides, and it comes to rest just past the foot of the ramp. The
 table is ASCII art in the annotation font: monospaced, so the box-drawing lines join. The
-wireframes are on for that one capture only, and the game's own view is unchanged.
+physics collider gizmos are on for that one capture only, and the game's own view is unchanged.
 
 ## Running without a window (headless)
 
@@ -390,7 +390,7 @@ All features are off by default.
 | Feature | What it enables |
 |---|---|
 | `render_debug` | Debug views in screenshots: depth, normals, motion vectors, wireframe, and the deferred buffers (`debug_view` / `debug_views`). Pulls in `bevy_dev_tools` and `bevy_pbr`. |
-| `physics_debug` | The `physics` debug view: a screenshot with Avian3D's collider wireframes drawn over the scene. Your game needs avian3d 0.8 (f32, the default) and adds avian's `PhysicsDebugPlugin` itself; the harness turns its wireframes on for the one capture and back off. Without the plugin the view says what to add. |
+| `physics_debug` | The `physics` debug view: a screenshot with Avian3D's collider gizmos (the outline of every collider's shape) drawn over the scene. Your game needs avian3d 0.8 (f32, the default) and adds avian's `PhysicsDebugPlugin` itself; the harness turns its gizmos on for the one capture and back off. Without the plugin the view says what to add. |
 | `fuzzing` | The crate's own test and fuzzing helpers. Games don't need this. |
 
 The crate depends on Bevy with `default-features = false` and only the features it uses, so

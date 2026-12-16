@@ -29,9 +29,9 @@ with the bugs it found.
 ### Added
 
 - **The `physics` debug view is back** (`physics_debug` feature, avian3d 0.8 on Bevy 0.20).
-  `debug_view: "physics"` captures the frame with Avian3D's collider wireframes drawn over
+  `debug_view: "physics"` captures the frame with Avian3D's collider gizmos (every collider's shape) drawn over
   it, for that capture only. The game adds avian's `PhysicsDebugPlugin` itself. The harness
-  doesn't, because adding it would show the wireframes to players and un-hide hidden rigid
+  doesn't, because adding it would show the collider gizmos to players and un-hide hidden rigid
   bodies. Without the plugin, or without physics running, the view answers with what to add.
   The toggle never marks the gizmo store changed, so the game's mesh visibility is left
   alone. The new `physics_3d` example shows it: the barrel's box collider is visible only in

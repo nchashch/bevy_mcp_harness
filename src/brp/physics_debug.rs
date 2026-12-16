@@ -1,8 +1,8 @@
 //! The `physics` screenshot `debug_view` (`physics_debug` feature): one capture with Avian3D's
-//! collider wireframes drawn over the scene, then the host's gizmo settings put back.
+//! collider gizmos (each collider's shape, outlined) drawn over the scene, then the host's gizmo settings put back.
 //!
 //! **The host adds `avian3d::prelude::PhysicsDebugPlugin`; the harness never does.** Adding it
-//! changes the game: the gizmo group starts enabled (players would see the wireframes), and the
+//! changes the game: the gizmo group starts enabled (players would see the collider gizmos), and the
 //! plugin's `change_mesh_visibility` runs on its first frame with the config store "changed",
 //! writing `Visibility::Inherited` on every rigid body — un-hiding any the game spawned hidden.
 //! Without the plugin the view answers with the line to add (like `game/logs` without the log
@@ -66,7 +66,7 @@ pub(crate) fn check_available(world: &World) -> Result<(), BrpError> {
         return Err(BrpError::internal(
             "debug_view \"physics\" draws the game's own avian3d debug renderer, and this game \
              doesn't add it: add `avian3d::prelude::PhysicsDebugPlugin` to the app (avian3d \
-             0.8, the version bevy_mcp_harness is built with), and to keep the wireframes \
+             0.8, the version bevy_mcp_harness is built with), and to keep the collider gizmos \
              hidden in normal play, disable its gizmo group at startup: \
              `store.config_mut::<PhysicsGizmos>().0.enabled = false`",
         ));

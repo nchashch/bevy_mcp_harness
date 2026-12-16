@@ -359,7 +359,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - **The `physics` debug view drives the host's `PhysicsDebugPlugin` and never adds it**
   (`brp/physics_debug.rs`, feature `physics_debug`, avian3d 0.8 with `parry-f32` — its debug
   renderer doesn't compile without a collider backend). Added by the harness, the plugin
-  starts enabled, so players see wireframes. Its `change_mesh_visibility` also runs on the
+  starts enabled, so players see the collider gizmos. Its `change_mesh_visibility` also runs on the
   first frame and writes `Visibility::Inherited` on every rigid body. The capture writes
   `GizmoConfigStore` through `bypass_change_detection`: avian rewrites rigid-body visibility
   whenever the store changes, and `extract_gizmo_data` reads it every frame either way. It is
@@ -368,7 +368,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   anything on it checks that `PhysicsPlugins` resources exist (`PhysicsLengthUnit`,
   `ColliderTrees`, `SolverBodies`, `Time<Substeps>`): avian's enabled draw systems read them,
   and a missing one would fail validation, which panics the game. Verified live on
-  `physics_3d --offscreen`: physics captures carry the wireframes (1117 orange px), and the
+  `physics_3d --offscreen`: physics captures carry the collider gizmos (1117 orange px), and the
   plain capture after them has none.
 - **Set-of-marks** (`brp/marks.rs`): marks are collected when the capture is *requested*
   (the frame being captured), stored in `LastCaptureParams`, and drawn on the served view

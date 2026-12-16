@@ -1,8 +1,8 @@
 //! Demo game: an Avian3D physics yard, for the `physics` screenshot `debug_view` (collider
-//! wireframes). Needs the `physics_debug` feature.
+//! gizmos). Needs the `physics_debug` feature.
 //!
 //! Crates and a barrel slide down a ramp onto the yard. Space drops another crate from above
-//! the ramp; R resets the yard; C toggles the collider wireframes for a person watching. One
+//! the ramp; R resets the yard; C toggles the collider gizmos for a person watching. One
 //! bug is planted, visible only in the physics view: the barrel's collider is a box, so it
 //! slides down the ramp like a crate and stops just past its foot, where a barrel would roll
 //! on across the yard. `game/state`: `crates`, `barrel` (its position and its speed of
@@ -16,7 +16,7 @@
 //! What an agent does with it:
 //! - `screenshot {"debug_view":"physics"}` — the same frame with every collider drawn over
 //!   its mesh, in the game's collider colour (cyan, chosen to stand out from the crates). The
-//!   barrel's wireframe is a box around the cylinder. The wireframes are on for this one
+//!   barrel's collider outline is a box around the cylinder. The gizmos are on for this one
 //!   capture only; the next plain `screenshot` is the game as the player sees it.
 //! - `game_state` while it slides, and once the yard settles: `spin` stays near 0 (a rolling
 //!   barrel's would be several rad/s), and it comes to rest about 1.5 m past the foot of
