@@ -52,7 +52,7 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "human",
-        "work with a human playtester: post a panel in their in-game overlay (F1), read their notes, wait for them",
+        "work with a human playtester: post a panel in their in-game overlay (F4), read their notes, wait for them",
         &["post_instructions", "read_notes", "wait_for_human"],
     ),
     (

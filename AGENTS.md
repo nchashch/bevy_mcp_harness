@@ -191,7 +191,7 @@ cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); -
 cargo run -q --example physics_3d --features physics_debug -- --offscreen   # the physics view's fixture
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 cargo test --lib --features overlay,render_debug   # the overlay and record/replay tests (src/overlay/tests.rs, src/record/tests.rs)
-cargo run -q --example menu_ui --features overlay -- --record   # F1: the playtest overlay; the session under mcp_harness/sessions/
+cargo run -q --example menu_ui --features overlay -- --record   # F4: the playtest overlay; the session under mcp_harness/sessions/
 cargo run -q --example menu_ui --features overlay -- --replay mcp_harness/sessions/<ms>   # same build only
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   cargo test --features render_debug,physics_debug --test render -- --ignored   # captures, lavapipe
@@ -623,7 +623,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - **Notes** (`game/note`, `game/notes`) are kept in a ring of 256 with a per-client read
   cursor, recorded or not; a note snapshots its entities (reflected components, the game's
   `describe_entity`). The overlay's are author `human`, presses on the agent's panel
-  `kind: press` with the button's `data-with`. A note's `frame` is the `FrameCount` (captures
+  `kind: press` with the button's `data-with` — clicks and submits only; the panel's
+  other signals (enter, leave, press, release) are renamed and dropped. A note's `frame` is the `FrameCount` (captures
   use it too); the session's line index is one less for a note sent from the overlay.
 - **The overlay calls methods, never reaches around them**: pause/resume/step are
   `game/time`, Capture is `game/screenshot` once per view this build has (plain, then
@@ -631,7 +632,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   time, each then polled with `game/screenshot/get` so its sidecar is written; the note is
   `game/note` with the selection and the capture. All through `dispatch::run_as(…,
   Some("human"))` in `HarnessDispatch`, so they are recorded like an agent's.
-- **The overlay's input is not the game's.** F1 is rewritten in `First` (`MessageMutator`,
+- **The overlay's input is not the game's.** F4 is rewritten in `First` (`MessageMutator`,
   the typed message and its `WindowEvent` copy) into `KeyCode::Unidentified`. While open:
   mouse buttons off the overlay become `MouseButton::Other(u16::MAX)` (picking skips it; in
   select mode a left press selects the nearest non-UI entity under the pointer, climbing to
@@ -666,11 +667,13 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 
 ## Known limitations
 
-- The playtest overlay (feature `overlay`) is a first version: the panel's hover signals and
-  keyboard activations are sent in `Update`, where the signal filter can't be ordered before a
-  game's readers (bevy_markup has no public set for them), so only pointer clicks and form
-  submits are certainly renamed before the game reads them. It takes F1, so with
-  `render_debug` bevy_dev_tools' F1 view cycling no longer reaches the game. Select mode
+- The playtest overlay (feature `overlay`) is a first version. Its signal filter runs after
+  bevy_markup's `HtmlSignalSystems` (`PreUpdate`), so every pointer signal — click, press,
+  release, submit, enter, leave — is renamed before a game's `Update` reader; an activation
+  is emitted where the game calls `HtmlFocus::activate`, so one the game itself triggers (its
+  own bindings, e.g. a gamepad's, which the overlay doesn't empty) on a focused panel element
+  can be read before the rename. It takes F4 (bevy_dev_tools has F1–F3), which a game that
+  binds F4 no longer sees. Select mode
   needs a picking backend for the game's entities (mesh/sprite picking); UI nodes are never
   selected. In a window the overlay vanishes for the frames a capture takes. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.

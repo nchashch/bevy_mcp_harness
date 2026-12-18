@@ -35,7 +35,7 @@ The design history behind these changes lives in
   (`--replay <dir>`), stopping at the first frame whose digest (`RecordAppExt::record_digest`)
   differs; `record_message`, `describe_entity`, `RecordSeed`; notes (`game/note`,
   `game/notes`).
-- Feature `overlay` (experimental, needs bevy_markup): the F1 playtest overlay — pause,
+- Feature `overlay` (experimental, needs bevy_markup): the F4 playtest overlay — pause,
   step, select, capture every debug view, a note for the agent — and the agent's panel
   (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
   `wait_for_human`.

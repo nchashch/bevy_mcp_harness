@@ -1,4 +1,4 @@
-//! The playtest overlay (feature `overlay`, ADR 0019): F1 opens a panel in the game, built with
+//! The playtest overlay (feature `overlay`, ADR 0019): F4 opens a panel in the game, built with
 //! bevy_markup, through which a person uses the harness's own methods (pause, step, select,
 //! capture, notes) and reads what an agent posted for them.
 //!
@@ -6,7 +6,7 @@
 //! call by `human` ([`crate::dispatch::run_as`]), run in the dispatch schedule after `Last` and
 //! recorded as a tool call. Frame by frame:
 //!
-//! - `First`, [`intercept`], before the recorder copies input: F1 is rewritten into a key nothing
+//! - `First`, [`intercept`], before the recorder copies input: F4 is rewritten into a key nothing
 //!   reacts to and toggles the overlay. While it is open, a mouse button off the overlay is
 //!   rewritten into a button picking skips (in select mode the click selects what is under it),
 //!   mouse motion is zeroed (a mouse-look camera stays put) and the wheel off the overlay is
@@ -17,7 +17,9 @@
 //!   emptied after bevy's input systems — the person types into the note box (text input reads
 //!   the messages), the game reads nothing. Opening releases every held key and button with real
 //!   messages, so the game doesn't keep walking, and a replay sees the same releases.
-//! - `PreUpdate`, [`filter_signals`], after picking: a signal from the overlay that isn't the
+//! - `PreUpdate`, [`filter_signals`], after bevy_markup's `HtmlSignalSystems` (by then every
+//!   signal from this frame's pointer input — clicks, submits, enter/leave — is written, and no
+//!   `Update` reader has run): a signal from the overlay that isn't the
 //!   overlay's own (`harness:`) is renamed, so content an agent included can't fire the game's
 //!   handlers; a press on the agent's panel is recorded as a note and renamed
 //!   `harness:panel:<name>`.
@@ -44,15 +46,14 @@ use bevy::input::ButtonState;
 use bevy::input::InputSystems;
 use bevy::input::keyboard::{Key, KeyboardInput, NativeKey, NativeKeyCode};
 use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseWheel};
-use bevy::picking::PickingSystems;
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowEvent};
 use bevy_markup::BevyMarkupPlugin;
 use bevy_markup::prelude::{
-    ElementSignal, HtmlElements, HtmlStylesheet, HtmlTemplate, HtmlUi, HtmlUiSystems,
-    TemplateContext,
+    ElementSignal, HtmlElements, HtmlSignalSystems, HtmlStylesheet, HtmlTemplate, HtmlUi,
+    HtmlUiSystems, SignalTrigger, TemplateContext,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,7 +66,7 @@ use crate::dispatch::{DispatchRun, HarnessDispatch, MethodResult, run_as};
 use crate::record::{NoteKind, OverlayHasInput, RecordSystems, add_note, frame_now};
 
 /// The key that opens and closes the overlay.
-const TOGGLE_KEY: KeyCode = KeyCode::F1;
+const TOGGLE_KEY: KeyCode = KeyCode::F4;
 /// A mouse button no game binds and picking ignores.
 const NEUTRAL_BUTTON: MouseButton = MouseButton::Other(u16::MAX);
 /// The longest panel markup accepted.
@@ -97,7 +98,7 @@ struct AgentPanelUi;
 #[derive(Component)]
 struct OutlineLayer;
 
-/// "A message from the agent — F1", while the overlay is closed.
+/// "A message from the agent — F4", while the overlay is closed.
 #[derive(Component)]
 struct Notice;
 
@@ -175,7 +176,7 @@ pub(crate) fn install(app: &mut App) {
             PreUpdate,
             (
                 isolate_input.after(InputSystems),
-                filter_signals.after(PickingSystems::Last),
+                filter_signals.after(HtmlSignalSystems),
             ),
         )
         .add_systems(Update, read_signals)
@@ -236,7 +237,7 @@ fn over_overlay(hover: Option<&HoverMap>, ui: &Query<(), With<HarnessUi>>) -> bo
         .is_some_and(|hits| hits.keys().any(|entity| ui.contains(*entity)))
 }
 
-/// See the module docs: F1, and the person's input while the overlay is open.
+/// See the module docs: F4, and the person's input while the overlay is open.
 #[allow(clippy::too_many_arguments)]
 fn intercept(
     mut overlay: ResMut<Overlay>,
@@ -317,8 +318,10 @@ fn isolate_input(
 }
 
 /// Renames signals from the overlay that aren't its own, and turns the agent panel's into
-/// presses. In `PreUpdate`, after picking (where click and submit signals are sent) and before
-/// the game's `Update` readers.
+/// presses. In `PreUpdate`, after `HtmlSignalSystems` (every pointer signal of the frame —
+/// click, press, release, submit, enter, leave — is written by then) and before the game's
+/// `Update` readers. An activation (`HtmlFocus::activate`) is emitted when the game triggers
+/// it, so one the game itself triggers on a focused overlay element can reach its readers first.
 fn filter_signals(
     mut signals: MessageMutator<ElementSignal>,
     panel: Query<(), With<AgentPanelUi>>,
@@ -332,10 +335,14 @@ fn filter_signals(
                 signal.name = format!("harness:panel:{}", signal.name).into();
                 continue;
             }
-            overlay.actions.push(Action::Press {
-                name: signal.name.to_string(),
-                payload: signal.payload.clone(),
-            });
+            // A click (or a form's submit) is the person's answer; hover, press and release
+            // are only renamed — a `data-on-enter` would otherwise send a note per hover.
+            if matches!(signal.trigger, SignalTrigger::Click | SignalTrigger::Submit) {
+                overlay.actions.push(Action::Press {
+                    name: signal.name.to_string(),
+                    payload: signal.payload.clone(),
+                });
+            }
             signal.name = format!("harness:panel:{}", signal.name).into();
         } else if ui.contains(signal.target) && !signal.name.starts_with("harness:") {
             signal.name = format!("harness:blocked:{}", signal.name).into();
@@ -474,7 +481,7 @@ fn open(world: &mut World) {
     world.resource_mut::<OverlayHasInput>().0 = true;
     crate::record::push_entry(world, crate::record::Entry::Overlay { open: true });
     spawn_overlay(world);
-    info!("playtest overlay open (F1 closes it)");
+    info!("playtest overlay open (F4 closes it)");
 }
 
 fn close(world: &mut World) {
@@ -705,7 +712,7 @@ fn show_notice(
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.06, 0.08, 0.1)),
-                Text::new("F1: a message from the agent"),
+                Text::new("F4: a message from the agent"),
                 TextFont {
                     font: font
                         .as_ref()
@@ -1038,7 +1045,7 @@ struct PanelParams {
 
 /// `game/panel` — the agent's panel in the playtest overlay. `{"markup": "<p>…</p>"}` (HTML, or
 /// Markdown with `"format": "markdown"`; at most 64 KiB) posts it: the person sees a notice
-/// until they open the overlay (F1), where it shows under a fixed "From the agent" header. The
+/// until they open the overlay (F4), where it shows under a fixed "From the agent" header. The
 /// markup is loaded by bevy_markup's loader from the embedded asset source: `{% include %}`
 /// resolves within it (the loader refuses network sources and paths out of the root), and the
 /// markup may not name any other asset source. Its buttons (`data-on-click="name"`, optional

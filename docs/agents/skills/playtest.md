@@ -861,13 +861,13 @@ reports go in the agent-facing area only. **[p19]** enforces this as
 
 ## 9a. Playing with a person (group `human`)
 
-A game built with the `overlay` feature has a playtest overlay a person opens with **F1**:
+A game built with the `overlay` feature has a playtest overlay a person opens with **F4**:
 it pauses the game, and the person can step frames, select things in the world, capture
 every debug view at once and write you a note. `enable_tools {"groups":["human"]}`:
 
 - `post_instructions {"markup":"…","format":"markdown"}` puts your panel in that overlay —
   what to try, what to look at, buttons for their answer. A button with
-  `data-signal="name"` (and optional `data-with='{"k":1}'`) comes back to you as a note of
+  `data-on-click="name"` (and optional `data-with='{"k":1}'`) comes back to you as a note of
   `kind: "press"`; it never reaches the game. In Markdown, put a button inside a `<div>`
   (alone on a line it is dropped). `{}` reads the panel's state (`seen`: the person
   opened the overlay since), `{"clear":true}` removes it.
@@ -877,7 +877,7 @@ every debug view at once and write you a note. `enable_tools {"groups":["human"]
   path (a PNG on disk with its `.json` sidecar of state, entities and UI for that frame —
   `annotate` it for a report).
 - While the overlay is open your input tools still run, but the game sees none of the
-  person's input; it resumes when they close it (F1 or Close).
+  person's input; it resumes when they close it (F4 or Close).
 - With `--record`, the whole session — their input, yours, every tool call and note — is
   written under `mcp_harness/sessions/`; `--replay <dir>` plays it back in the same build.
   Cite the session directory and frame in a report.

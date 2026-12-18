@@ -70,7 +70,7 @@ A headless, agent-only build enables neither and compiles exactly what it compil
 `bevy_markup` becomes `optional = true` (it is a plain dependency in the working tree now).
 
 Runtime configuration goes in `McpHarnessConfig`, in fields that exist only under their
-feature: `overlay: OverlayConfig` (the key, default F1; the other keys) and
+feature: `overlay: OverlayConfig` (the key, default F4; the other keys) and
 `record: RecordConfig` (`Off`, `Record { dir }`, `Replay { dir }`, read by `from_env` from
 `--record` / `--replay <dir>` as in the prototype). Every new field is a semver promise
 (AGENTS.md); the CHANGELOG entry marks them **Breaking** like the last ones.
@@ -97,8 +97,8 @@ The channel is in-process, so this works with every network listener off (below)
 
 ### What the overlay does (first slice)
 
-- **F1** pauses `Time<Virtual>` (only if it was running, as in the prototype) and opens
-  the overlay; F1 again closes it and resumes. Frame-step buttons sit in its toolbar.
+- **F4** pauses `Time<Virtual>` (only if it was running, as in the prototype) and opens
+  the overlay; F4 again closes it and resumes. Frame-step buttons sit in its toolbar.
 - **Select mode:** the entity under the pointer is outlined (the nearest non-UI picking
   hit, climbed to its nearest named ancestor, as in the prototype); a click selects or
   deselects it. Selected entities get a second colour.
@@ -121,7 +121,7 @@ The harness's own cursor overlay already polluted host queries (AGENTS.md's
 - **Captures don't show it.** The overlay is hidden for the capture frame and shown again
   on `ScreenshotCaptured`, the restore pattern the camera and physics captures already
   use.
-- **Its keys never reach the game**, by the prototype's `MessageMutator` rewrite: F1 and
+- **Its keys never reach the game**, by the prototype's `MessageMutator` rewrite: F4 and
   the other keys become `KeyCode::Unidentified`, and in select mode a left click becomes
   `MouseButton::Other(u16::MAX)` (bevy_picking skips it) with motion zeroed.
 - **Typing in the note box** is the hard case. bevy_ui_widgets' text input reads
@@ -272,7 +272,7 @@ for test builds.
 1. **`record` without the overlay:** port the prototype's format, recorder, replay and
    hooks; log tool calls as entries. Verify with the prototype's test, re-hosted, and an
    agent's `tests/demos.rs` run replayed with matching digests.
-2. **`overlay`, first slice:** F1 pause, select mode with outlines, capture with all
+2. **`overlay`, first slice:** F4 pause, select mode with outlines, capture with all
    views, the note box, `game/note`. Verify on `arena_2d` in a window, and over MCP that
    the overlay is absent from `ui_tree`, `entities_on_screen` and captures.
 3. **The agent channel:** the `human` group, the per-document panel limits in bevy_markup,
@@ -324,6 +324,14 @@ settled:
   paragraph text, which bevy_markup builds as text); the schema compactor dropped any
   argument named `format`; the overlay uses the bundled Iosevka (bevy's default font lacks
   `·`).
-- **Open**: panel hover and keyboard-activation signals are sent in `Update` and can't be
-  ordered before a game's readers without a public set in bevy_markup; the overlay takes F1
-  from bevy_dev_tools' view cycling; select mode depends on the game's picking backends.
+- **The key is F4**, not F1: bevy_dev_tools' render-debug overlay cycles views on F1 and
+  opacity on F2, and its picking-debug example uses F3. F4 is free in Bevy's own tools (Alt+F4
+  is the window manager's).
+- **Signal ordering** needed a public set in bevy_markup: `HtmlSignalSystems` (`PreUpdate`,
+  after picking), where `enter`/`leave` are now written and by whose end the picking
+  observers' click/press/release/submit are too. The filter runs after it, so every pointer
+  signal is renamed before a game's `Update` reader. Only clicks and submits on the panel
+  become notes.
+- **Open**: an activation (`HtmlFocus::activate`) is emitted where the game calls it, so one
+  the game triggers itself on a focused panel element can be read before the rename; select
+  mode depends on the game's picking backends.

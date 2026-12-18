@@ -224,7 +224,7 @@ pub(super) const STEP_FRAMES: &str = "\
 pub(super) const POST_INSTRUCTIONS: &str = "\
 Show the human playtester a panel in the game's playtest overlay (feature `overlay`): HTML, or \
 Markdown with format \"markdown\", at most 64 KiB, rendered by bevy_markup under a fixed \"From \
-the agent\" header. They see a notice until they press F1. Buttons (`<button \
+the agent\" header. They see a notice until they press F4. Buttons (`<button \
 data-on-click=\"retry\" data-with='{\"level\":2}'>`) come back as `press` notes in read_notes, \
 never to the game; in Markdown put a button in a `<div>` (alone on a line it becomes paragraph \
 text). `{% include %}` resolves inside the embedded asset source only; naming another \

@@ -1,5 +1,5 @@
 //! The overlay driven end to end in a render-less app, through the harness's own input
-//! methods (the same messages a window sends): F1, clicks on its buttons, typing a note, the
+//! methods (the same messages a window sends): F4, clicks on its buttons, typing a note, the
 //! agent's panel and what its markup can reach.
 
 use bevy::prelude::*;
@@ -101,7 +101,7 @@ fn ui_rows(app: &mut App) -> usize {
 fn f1_opens_the_overlay_paused_and_hidden_from_game_ui() {
     let mut app = app();
     let rows = ui_rows(&mut app);
-    press_key(&mut app, "F1");
+    press_key(&mut app, "F4");
     until(&mut app, "the overlay opens", |app| {
         app.world().resource::<Overlay>().open
     });
@@ -113,8 +113,8 @@ fn f1_opens_the_overlay_paused_and_hidden_from_game_ui() {
     assert!(
         !app.world()
             .resource::<ButtonInput<KeyCode>>()
-            .pressed(KeyCode::F1),
-        "the game never sees F1"
+            .pressed(KeyCode::F4),
+        "the game never sees F4"
     );
     let overlay_nodes = app
         .world_mut()
@@ -147,7 +147,7 @@ fn f1_opens_the_overlay_paused_and_hidden_from_game_ui() {
     let saw = &app.world().resource::<GameSaw>().0;
     assert!(saw.iter().any(|name| name == "harness:resume"), "{saw:?}");
 
-    press_key(&mut app, "F1");
+    press_key(&mut app, "F4");
     until(&mut app, "closed", |app| {
         !app.world().resource::<Overlay>().open
     });
@@ -168,7 +168,7 @@ fn f1_opens_the_overlay_paused_and_hidden_from_game_ui() {
 #[test]
 fn a_typed_note_reaches_the_agent() {
     let mut app = app();
-    press_key(&mut app, "F1");
+    press_key(&mut app, "F4");
     until(&mut app, "the note box", |app| {
         element_center(app, "note").is_some()
     });
@@ -218,7 +218,7 @@ fn the_agent_panel_shows_presses_go_to_the_agent_not_the_game() {
         &mut app,
         "game/panel",
         json!({"markup": "<p>Try the crate.</p>{% include \"partial.html\" %}\
-                <button id=\"ok\" data-on-click=\"start-game\" data-with='{\"level\": 2}'>OK</button>"}),
+                <button id=\"ok\" data-on-enter=\"look\" data-on-click=\"start-game\" data-with='{\"level\": 2}'>OK</button>"}),
     );
     assert_eq!(posted["seq"], json!(1), "{posted}");
     until(&mut app, "the panel loads", |app| {
@@ -229,7 +229,7 @@ fn the_agent_panel_shows_presses_go_to_the_agent_not_the_game() {
         json!(false)
     );
 
-    press_key(&mut app, "F1");
+    press_key(&mut app, "F4");
     until(&mut app, "the panel is shown", |app| {
         element_center(app, "ok").is_some()
     });
@@ -247,7 +247,13 @@ fn the_agent_panel_shows_presses_go_to_the_agent_not_the_game() {
             .unwrap()
             .is_empty()
     });
+    frames(&mut app, 3);
     let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
+    assert_eq!(
+        notes["notes"].as_array().map(Vec::len),
+        Some(1),
+        "the click is a note, the hover isn't: {notes}"
+    );
     assert_eq!(notes["notes"][0]["kind"], json!("press"), "{notes}");
     assert_eq!(notes["notes"][0]["text"], json!("start-game"), "{notes}");
     assert_eq!(notes["notes"][0]["data"], json!({"level": 2}), "{notes}");
@@ -256,9 +262,15 @@ fn the_agent_panel_shows_presses_go_to_the_agent_not_the_game() {
         saw.iter().any(|name| name == "harness:panel:start-game"),
         "{saw:?}"
     );
+    // The hover too: `enter` is written in bevy_markup's `HtmlSignalSystems`, before the filter.
     assert!(
-        !saw.iter().any(|name| name == "start-game"),
-        "the game never saw it: {saw:?}"
+        saw.iter().any(|name| name == "harness:panel:look"),
+        "{saw:?}"
+    );
+    assert!(
+        !saw.iter()
+            .any(|name| name == "start-game" || name == "look"),
+        "the game never saw them: {saw:?}"
     );
     assert!(
         app.world_mut()
@@ -317,7 +329,7 @@ fn a_markdown_panel_button_is_a_press() {
         "game/panel",
         json!({"format": "markdown", "markup": "# Check\n\nText.\n\n<div><button id=\"good\" data-on-click=\"slider-ok\">Feels right</button></div>"}),
     );
-    press_key(&mut app, "F1");
+    press_key(&mut app, "F4");
     until(&mut app, "the panel is shown", |app| {
         element_center(app, "good").is_some()
     });
