@@ -87,6 +87,7 @@ button.on {
 
 textarea {
   color: #ffffff;
+  caret-color: #7fdbff;
   background-color: #1c232b;
   border: 1px solid #3a4a5a;
   border-radius: 4px;

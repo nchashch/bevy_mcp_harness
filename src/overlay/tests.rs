@@ -397,6 +397,14 @@ fn the_note_box_is_multiline_and_ctrl_enter_sends() {
             .collect::<Vec<_>>()
     };
     assert_eq!(field(&mut app), [("the gate\nstays shut".to_owned(), true)]);
+    // The cursor is drawn (Bevy draws it only with a `TextCursorStyle`), in `caret-color`.
+    let carets: Vec<Color> = app
+        .world_mut()
+        .query_filtered::<&bevy::text::TextCursorStyle, With<bevy::text::EditableText>>()
+        .iter(app.world())
+        .map(|style| style.color)
+        .collect();
+    assert_eq!(carets, [Color::srgb_u8(0x7f, 0xdb, 0xff)]);
     call(
         &mut app,
         "game/keyboard",

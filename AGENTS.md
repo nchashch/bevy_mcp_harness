@@ -659,7 +659,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   messages, so the note box types). The note box is a bevy_markup `<textarea>`: Enter is
   a newline, Ctrl/Cmd+Enter sends (`send_on_ctrl_enter` reads the logical
   `ButtonInput<Key>`, which isn't reset, and the focused field), and sending empties it
-  with `EditableText::clear`, which keeps the field multi-line. Opening releases every held key and button with real
+  with `EditableText::clear`, which keeps the field multi-line. Its cursor is drawn in the
+  stylesheet's `caret-color` (bevy_markup gives every field the `TextCursorStyle` Bevy's
+  renderer needs to draw one). Opening releases every held key and button with real
   messages, and only releases are recorded while open (`OverlayHasInput`), so a replay
   agrees on what is held after it closes. The agent pointer's clicks go to picking directly
   (`PointerInput`), not through these rewrites.
