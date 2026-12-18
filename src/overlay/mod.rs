@@ -179,7 +179,7 @@ pub(crate) fn install(app: &mut App) {
                 filter_signals.after(HtmlSignalSystems),
             ),
         )
-        .add_systems(Update, read_signals)
+        .add_systems(Update, (read_signals, send_on_ctrl_enter))
         .add_systems(
             PostUpdate,
             (
@@ -382,6 +382,42 @@ fn read_signals(
             _ => continue,
         };
         overlay.actions.push(action);
+    }
+}
+
+/// Ctrl+Enter (Cmd+Enter on a Mac) in the note box sends the note, as the Send button does:
+/// the box is a `<textarea>`, where Enter is a newline. The widget lets a modified Enter
+/// through, and the overlay resets only `ButtonInput<KeyCode>`, so the logical keys still
+/// say whether Ctrl is held.
+fn send_on_ctrl_enter(
+    mut overlay: ResMut<Overlay>,
+    mut keys: MessageReader<KeyboardInput>,
+    logical: Res<ButtonInput<Key>>,
+    focus: Option<Res<bevy::input_focus::InputFocus>>,
+    note_box: Query<Entity, With<NoteBox>>,
+    elements: HtmlElements,
+    fields: Query<&bevy::text::EditableText>,
+) {
+    let send = keys.read().any(|key| {
+        key.state == ButtonState::Pressed
+            && key.logical_key == Key::Enter
+            && (logical.pressed(Key::Control) || logical.pressed(Key::Super))
+    });
+    if !send || !overlay.open {
+        return;
+    }
+    let Some(field) = note_box
+        .iter()
+        .find_map(|note_box| elements.by_id(note_box, "note"))
+    else {
+        return;
+    };
+    if focus.and_then(|focus| focus.get()) != Some(field) {
+        return;
+    }
+    if let Ok(text) = fields.get(field) {
+        let text = text.value().to_string().trim().to_owned();
+        overlay.actions.push(Action::Note(text));
     }
 }
 
@@ -1045,7 +1081,8 @@ fn send_note(world: &mut World, text: String) {
     clear_note_field(world);
 }
 
-/// Empties the note box (a new `EditableText`, as bevy_markup's forms example does).
+/// Empties the note box. `clear` keeps the field's settings: a new `EditableText` would be
+/// a one-line field, not the `<textarea>`.
 fn clear_note_field(world: &mut World) {
     let Some(note_box) = world
         .query_filtered::<Entity, With<NoteBox>>()
@@ -1059,10 +1096,10 @@ fn clear_note_field(world: &mut World) {
         .get(world)
         .ok()
         .and_then(|elements| elements.by_id(note_box, "note"));
-    if let Some(field) = field {
-        world
-            .entity_mut(field)
-            .insert(bevy::text::EditableText::default());
+    if let Some(field) = field
+        && let Some(mut text) = world.get_mut::<bevy::text::EditableText>(field)
+    {
+        text.clear();
     }
 }
 

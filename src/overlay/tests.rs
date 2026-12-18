@@ -372,3 +372,66 @@ fn a_note_links_every_view_of_the_last_capture() {
         "{notes}"
     );
 }
+
+/// The note box is a `<textarea>`: Enter is a newline, Ctrl+Enter sends the note, and the
+/// emptied box is still multi-line.
+#[test]
+fn the_note_box_is_multiline_and_ctrl_enter_sends() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the note box", |app| {
+        element_center(app, "note").is_some()
+    });
+    click(&mut app, "note");
+    call(
+        &mut app,
+        "game/type",
+        json!({"text": "the gate\nstays shut"}),
+    );
+    frames(&mut app, 3);
+    let field = |app: &mut App| {
+        app.world_mut()
+            .query::<&bevy::text::EditableText>()
+            .iter(app.world())
+            .map(|text| (text.value().to_string(), text.allow_newlines))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(field(&mut app), [("the gate\nstays shut".to_owned(), true)]);
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ControlLeft", "pressed": true}),
+    );
+    app.update();
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "Enter", "pressed": true}),
+    );
+    app.update();
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "Enter", "pressed": false}),
+    );
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ControlLeft", "pressed": false}),
+    );
+    until(&mut app, "the note is sent", |app| {
+        app.world().resource::<Overlay>().status.as_deref() == Some("note 1 sent")
+    });
+    let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
+    assert_eq!(
+        notes["notes"][0]["text"],
+        json!("the gate\nstays shut"),
+        "{notes}"
+    );
+    frames(&mut app, 2);
+    assert_eq!(
+        field(&mut app),
+        [(String::new(), true)],
+        "emptied, still a textarea"
+    );
+}

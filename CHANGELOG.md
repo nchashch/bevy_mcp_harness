@@ -39,7 +39,8 @@ The design history behind these changes lives in
   step, select, capture every debug view, a note for the agent — and the agent's panel
   (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
   `wait_for_human`. Every note is appended to `<screenshots_dir>/<ms>-notes.jsonl`,
-  recorded or not.
+  recorded or not. The note box is multi-line: Enter starts a new line, Ctrl+Enter
+  (Cmd+Enter) or the button sends.
 - Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
   (the physics view stays separate: it builds avian3d into the game).
 - Feature `physics_debug_f64`: the `physics` view for avian3d games on `f64`.

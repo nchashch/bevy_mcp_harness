@@ -85,7 +85,7 @@ button.on {
   background-color: #f0b429;
 }
 
-input {
+textarea {
   color: #ffffff;
   background-color: #1c232b;
   border: 1px solid #3a4a5a;
@@ -94,6 +94,6 @@ input {
   width: 340px;
 }
 
-input:focus-visible {
+textarea:focus-visible {
   border-color: #7fdbff;
 }

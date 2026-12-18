@@ -656,7 +656,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   select mode a left press selects the nearest non-UI entity under the pointer, climbing to
   a named ancestor), motion is zeroed, the wheel off the overlay zeroed, and
   `ButtonInput<KeyCode/MouseButton>` are `reset_all` after `InputSystems` (text input reads
-  messages, so the note box types). Opening releases every held key and button with real
+  messages, so the note box types). The note box is a bevy_markup `<textarea>`: Enter is
+  a newline, Ctrl/Cmd+Enter sends (`send_on_ctrl_enter` reads the logical
+  `ButtonInput<Key>`, which isn't reset, and the focused field), and sending empties it
+  with `EditableText::clear`, which keeps the field multi-line. Opening releases every held key and button with real
   messages, and only releases are recorded while open (`OverlayHasInput`), so a replay
   agrees on what is held after it closes. The agent pointer's clicks go to picking directly
   (`PointerInput`), not through these rewrites.
