@@ -33,7 +33,6 @@ use bevy::time::TimePlugin;
 use bevy::ui::Pressed;
 use bevy::window::ExitCondition;
 use serde_json::json;
-use std::sync::atomic::{AtomicU16, Ordering};
 
 // ---------------------------------------------------------------------------
 // Tier 1: name tables — exhaustive-variant matches fail to COMPILE when bevy
@@ -464,7 +463,7 @@ fn ui_filter_parses_params() {
     let err = filter(Some(json!({"clickable_only": "yes"})))
         .err()
         .expect("an error");
-    assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS);
+    assert_eq!(err.code, crate::MethodError::INVALID_PARAMS);
     assert!(
         err.message.starts_with("clickable_only: invalid type"),
         "{}",
@@ -537,18 +536,24 @@ fn hash_value_is_deterministic_and_sensitive() {
 // real, the dump asserted over constructed trees and component states.
 // ---------------------------------------------------------------------------
 
-/// Unique-ish ports so parallel tests don't fight over 15702/15710.
-fn next_test_ports() -> (u16, u16) {
-    static NEXT: AtomicU16 = AtomicU16::new(18000);
-    let base = NEXT.fetch_add(10, Ordering::SeqCst);
-    (base, base + 1)
-}
-
 /// The render-less composition from `examples/headless.rs` (UI layout and picking are
 /// render-free logic): booted here so tests exercise the REAL dump path — `UiStack`,
 /// `ComputedNode`, the bootstrap UI camera, the shim — not a mock world.
 pub(crate) fn no_render_app() -> App {
-    let (brp_port, mcp_port) = next_test_ports();
+    no_render_app_with(|_| {})
+}
+
+/// [`no_render_app`] with the harness config adjusted first.
+pub(crate) fn no_render_app_with(edit: impl FnOnce(&mut crate::McpHarnessConfig)) -> App {
+    let mut config = crate::McpHarnessConfig {
+        offscreen: crate::OffscreenMode::Owned(crate::DEFAULT_OFFSCREEN_SIZE),
+        no_render: true,
+        // In-process only: no port to fight over between parallel tests.
+        mcp_listener: false,
+        screenshots_dir: std::env::temp_dir().join("bevy_mcp_harness_tests"),
+        ..Default::default()
+    };
+    edit(&mut config);
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
@@ -569,21 +574,35 @@ pub(crate) fn no_render_app() -> App {
         bevy::picking::PickingPlugin,
         bevy::picking::input::PointerInputPlugin,
         bevy::picking::InteractionPlugin,
-        crate::BevyMcpHarnessPlugin {
-            config: crate::McpHarnessConfig {
-                offscreen: crate::OffscreenMode::Owned(crate::DEFAULT_OFFSCREEN_SIZE),
-                no_render: true,
-                brp_port,
-                mcp_port,
-                screenshots_dir: std::env::temp_dir().join("bevy_mcp_harness_tests"),
-                ..Default::default()
-            },
-        },
+        crate::BevyMcpHarnessPlugin { config },
     ));
     // `UiPlugin`'s Image-widget sizing systems read `Assets<TextureAtlasLayout>`; a render-side
     // plugin normally registers it (see examples/headless.rs for the same init).
     app.init_asset::<bevy::image::TextureAtlasLayout>();
     app
+}
+
+/// ADR 0020: the harness adds no BRP — neither of `bevy_remote`'s plugins, so no listener
+/// and no `RemoteMethods` with `game/*` in it — and its methods are in its own registry.
+#[test]
+fn the_harness_adds_no_brp() {
+    let mut app = no_render_app();
+    app.update();
+    assert!(!app.is_plugin_added::<bevy::remote::RemotePlugin>());
+    assert!(!app.is_plugin_added::<bevy::remote::http::RemoteHttpPlugin>());
+    assert!(
+        !app.world()
+            .contains_resource::<bevy::remote::RemoteMethods>()
+    );
+    let methods = app.world().resource::<crate::dispatch::HarnessMethods>();
+    assert!(methods.0.contains_key("game/ui"), "{:?}", methods.names());
+    assert_eq!(
+        crate::dispatch::run(app.world_mut(), "world.query", None)
+            .unwrap_err()
+            .code,
+        crate::MethodError::METHOD_NOT_FOUND,
+        "bevy_remote's built-ins are not the harness's"
+    );
 }
 
 /// One interactive widget button with a text label child, at a known position. Carries the
@@ -837,7 +856,6 @@ fn dump_filters_and_unchanged_suppression() {
 
 #[test]
 fn dump_serves_the_clickable_hook() {
-    let (brp_port, mcp_port) = next_test_ports();
     let mut app = App::new();
     app.add_plugins((
         TaskPoolPlugin::default(),
@@ -861,8 +879,8 @@ fn dump_serves_the_clickable_hook() {
             config: crate::McpHarnessConfig {
                 offscreen: crate::OffscreenMode::Owned(crate::DEFAULT_OFFSCREEN_SIZE),
                 no_render: true,
-                brp_port,
-                mcp_port,
+                // In-process only: no port to fight over between parallel tests.
+                mcp_listener: false,
                 screenshots_dir: std::env::temp_dir().join("bevy_mcp_harness_tests"),
                 // A host convention without `Interaction`: the widget button.
                 clickable: Some(std::sync::Arc::new(|world, entity| {
@@ -1110,7 +1128,7 @@ fn button_row_interactions_helper_reads_rows() {
 // ---------------------------------------------------------------------------
 // Tier 2: input mocks are injected as real messages, so the edge-triggered
 // reads (`just_pressed`/`just_released`) and the gamepad's digital state work
-// (review_0001 A01 — a direct `ButtonInput::press` from `RemoteLast` lost
+// (review_0001 A01 — a direct `ButtonInput::press` after `Last` lost
 // `just_pressed` to the next frame's `clear()`).
 // ---------------------------------------------------------------------------
 
@@ -1163,7 +1181,7 @@ fn keyboard_mock_rejects_unknown_keys_as_invalid_params() {
     let mut app = booted_app();
     let err =
         super::keyboard_method(In(Some(json!({"key": "KeyWW"}))), app.world_mut()).unwrap_err();
-    assert_eq!(err.code, bevy::remote::error_codes::INVALID_PARAMS);
+    assert_eq!(err.code, crate::MethodError::INVALID_PARAMS);
 }
 
 #[test]
@@ -1364,10 +1382,10 @@ fn screenshot_poll_by_path_waits_for_that_capture() {
     assert_eq!(response["ready"], json!(true));
     assert_eq!(response["path"], json!(pending.display().to_string()));
     let outside = poll_err(&mut world, json!({"path": "/etc/passwd"}));
-    assert_eq!(outside.code, bevy::remote::error_codes::INVALID_PARAMS);
+    assert_eq!(outside.code, crate::MethodError::INVALID_PARAMS);
 }
 
-fn poll_err(world: &mut World, params: serde_json::Value) -> bevy::remote::BrpError {
+fn poll_err(world: &mut World, params: serde_json::Value) -> crate::MethodError {
     super::screenshot_get_method(In(Some(params)), world).unwrap_err()
 }
 
@@ -1593,7 +1611,7 @@ fn time_method_validates_and_steps_exact_frames() {
         let err = call(&mut app, bad.clone()).expect_err(&bad.to_string());
         assert_eq!(
             err.code,
-            bevy::remote::error_codes::INVALID_PARAMS,
+            crate::MethodError::INVALID_PARAMS,
             "{bad}: {}",
             err.message
         );
@@ -1786,7 +1804,7 @@ fn inspect_reads_one_value_at_a_reflect_path() {
     .unwrap_err();
     assert_eq!(
         err.code,
-        bevy::remote::error_codes::INVALID_PARAMS,
+        crate::MethodError::INVALID_PARAMS,
         "{}",
         err.message
     );
@@ -2277,7 +2295,7 @@ fn a_window_pointer_takes_logical_pixels_and_reads_back_physical() {
 fn start_capture(
     world: &mut World,
     params: serde_json::Value,
-) -> Result<String, bevy::remote::BrpError> {
+) -> Result<String, crate::MethodError> {
     super::screenshot_start_method(In(Some(params)), world)
         .map(|started| started["path"].as_str().unwrap().to_owned())
 }

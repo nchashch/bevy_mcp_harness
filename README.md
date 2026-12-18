@@ -99,10 +99,14 @@ App::new().add_plugins((
 ```
 
 Run the game, then connect your agent to the MCP server it starts at
-`http://127.0.0.1:15710/mcp`. With Claude Code:
+`http://127.0.0.1:15710/mcp`. It requires a bearer token: set one yourself in
+`BEVY_MCP_HARNESS_TOKEN` when you start the game, or read the random one the game writes to
+`mcp_harness/mcp_token`. With Claude Code:
 
 ```sh
-claude mcp add --transport http bevy http://127.0.0.1:15710/mcp
+export BEVY_MCP_HARNESS_TOKEN=$(openssl rand -hex 32)   # the same value for the game
+claude mcp add --transport http bevy http://127.0.0.1:15710/mcp \
+  --header "Authorization: Bearer $BEVY_MCP_HARNESS_TOKEN"
 ```
 
 Then ask the agent to play. It can call `read_guide` to load the playtesting playbook from the
@@ -294,16 +298,17 @@ The harness works with any Bevy game. A few habits make agents noticeably better
 ## Adding your own tools
 
 Your game can add its own actions and queries, for example "start level 3" or "give the
-player 100 gold", without forking the crate. There are two halves: a BRP method that runs
+player 100 gold", without forking the crate. There are two halves: a method that runs
 inside the game with full `World` access, and optionally an MCP tool that calls it.
 
 ```rust
 use bevy::prelude::*;
-use bevy::remote::BrpResult;
-use bevy_mcp_harness::{register_game_method, BrpClient, HarnessTool, McpHarnessConfig};
+use bevy_mcp_harness::{
+    register_game_method, HarnessClient, HarnessTool, McpHarnessConfig, MethodResult,
+};
 
 // 1. A method that runs inside the game, with `&mut World`.
-fn give_gold(In(params): In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+fn give_gold(In(params): In<Option<serde_json::Value>>, world: &mut World) -> MethodResult {
     let amount = params.and_then(|p| p["amount"].as_u64()).unwrap_or(0);
     world.resource_mut::<Gold>().0 += amount;
     Ok(serde_json::json!({ "gold": world.resource::<Gold>().0 }))
@@ -321,7 +326,7 @@ let config = McpHarnessConfig {
     extra_tools: vec![HarnessTool::new(
         "give_gold",
         "Add gold to the player's purse. Returns the new total.",
-        |client: BrpClient, args: GiveGoldArgs| async move {
+        |client: HarnessClient, args: GiveGoldArgs| async move {
             client.call("game/give_gold", serde_json::json!({ "amount": args.amount })).await
         },
     )],
@@ -346,8 +351,9 @@ Other options on `McpHarnessConfig`:
 - `tool_profile`: which built-in tools a session lists at first (see
   [What an agent can do](#what-an-agent-can-do)).
 - `client_info_host`: extra mode flags shown by `client_info`.
-- `method_prefix`: replaces `game/` with something else, for example `server/` on a dedicated
-  server.
+- `auth`: the MCP token (`McpAuth::Token`, the default; `Fixed`; `None`).
+- `mcp_listener: false` (`--no-listener`): no port at all; the tools still run in-process
+  for the playtest overlay and the recorder.
 - `disabled_tools`: hides built-in tools that make no sense for your app.
 
 See [AGENTS.md](AGENTS.md) and the crate docs for the rest.
@@ -355,28 +361,23 @@ See [AGENTS.md](AGENTS.md) and the crate docs for the rest.
 ## How it works
 
 ```text
- AI agent ──MCP──▶ MCP server (127.0.0.1:15710/mcp) ──HTTP──▶ BRP (127.0.0.1:15702) ──▶ your Bevy World
-                   tools: ui_tree, click_node, …              game/ui, game/mouse, …
-                   runs on its own thread                     runs inside the game's frame
+ AI agent ──MCP──▶ MCP server (127.0.0.1:15710/mcp) ──channel──▶ the harness's methods ──▶ your Bevy World
+                   tools: ui_tree, click_node, …                game/ui, game/mouse, …
+                   runs on its own thread, token required       run inside the game's frame, after Last
 ```
 
-- **BRP**, the [Bevy Remote Protocol](https://docs.rs/bevy/latest/bevy/remote/index.html), is
-  Bevy's built-in JSON-RPC interface to a running app. The harness adds its own `game/*`
-  methods to it: the UI dump, input mocking, screenshots, time control. Every read and write
-  of the game world happens in these methods, inside the game's normal frame.
-- **The MCP server** is what agents connect to. Each tool is a thin wrapper that calls BRP
-  over the loopback interface. Each call times out after 30 seconds, so a frozen game gives
-  the agent an error instead of a hang.
+- **The harness's methods** (`game/ui`, `game/mouse`, `game/screenshot`, `game/time`, …) are
+  Bevy systems with `&mut World`, run once per frame right after `Last`. Every read and write
+  of the game world happens in them, inside the game's normal frame.
+- **The MCP server** is what agents connect to, and the harness's only listener. Each tool is
+  a thin wrapper that sends a request to a method over an in-process channel. Each call times
+  out after 30 seconds, so a frozen game gives the agent an error instead of a hang.
+- **No BRP.** The harness doesn't add the Bevy Remote Protocol or put anything on it
+  ([ADR 0020](docs/agents/adr/0020-mcp-only-own-dispatch-no-brp.md)). If your game adds
+  `bevy_remote`'s HTTP plugin itself, that is its own, unauthenticated, server.
 - **Input is real.** Keys, mouse buttons, mouse movement and gamepad state are sent as the
   same events the operating system or a controller would produce. Your game's input code,
   bindings, dead zones and `just_pressed` all behave exactly as they would for a person.
-
-You can also call BRP directly from a script or curl:
-
-```sh
-curl -s http://127.0.0.1:15702 -X POST -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"game/ui","params":{}}'
-```
 
 The full method reference, the playtesting playbook and the design records live in
 [docs/agents/skills/playtest.md](docs/agents/skills/playtest.md),
@@ -392,13 +393,16 @@ All features are off by default.
 |---|---|
 | `render_debug` | Debug views in screenshots: depth, normals, motion vectors, wireframe, and the deferred buffers (`debug_view` / `debug_views`). Pulls in `bevy_dev_tools` and `bevy_pbr`. |
 | `physics_debug` | The `physics` debug view: a screenshot with Avian3D's collider gizmos (the outline of every collider's shape) drawn over the scene. Your game needs avian3d 0.8 (f32, the default) and adds avian's `PhysicsDebugPlugin` itself; the harness turns its gizmos on for the one capture and back off. Without the plugin the view says what to add. |
+| `record` | Session recording and replay: `--record` writes every frame's input, frame time, pause, tool calls and notes to `mcp_harness/sessions/<ms>/`; `--replay <dir>` plays it back in the same build and stops at the first frame where your game's digest (`record_digest`) differs. Notes from a person or an agent (`game/note`, the `read_notes` tool). |
+| `overlay` | The playtest overlay, for a person playing alongside an agent (or alone): **F1** pauses the game and opens a panel to step, select things in the world, capture every debug view at once and write a note for the agent; the agent can post a panel of its own (HTML or Markdown, with buttons) with `post_instructions` and wait for the answer with `wait_for_human`. Built with [bevy_markup](https://github.com/nchashch/bevy_markup); implies `record`. Experimental. |
 | `fuzzing` | The crate's own test and fuzzing helpers. Games don't need this. |
 
 The crate depends on Bevy with `default-features = false` and only the features it uses, so
 it doesn't pull winit or Wayland into a headless server. Your app picks the rest of Bevy's
 features itself.
 
-On Linux, every Bevy 0.20 app that uses `bevy_remote` needs the ALSA headers
+On Linux, every Bevy 0.20 app that uses `bevy_remote` (the harness still uses its
+reflection helpers) needs the ALSA headers
 (`libasound2-dev` on Debian/Ubuntu) to compile, this crate included. That comes from inside
 Bevy; no audio is ever started.
 
@@ -412,28 +416,30 @@ Bevy; no audio is ever started.
 
 ### Ports
 
-- **BRP:** 15702, Bevy's default. Change it with `--brp-port N`.
-- **MCP:** 15710. Change it with `--mcp-port N`. It must never be 15703, which Bevy's render
-  sub-app uses for its own BRP.
-- **Several game instances on one machine:** give each one its own ports. A non-default BRP
-  port also gets its own screenshot folder (`screenshots/client-<port>/`).
+- **MCP:** 15710, the harness's only port. Change it with `--mcp-port N`. It must never be
+  15703, which Bevy's render sub-app uses for BRP in a game that adds `bevy_remote`.
+- **Several game instances on one machine:** give each one its own port. A non-default port
+  also gets its own screenshot folder (`screenshots/client-<port>/`) and token file
+  (`mcp_token-<port>`).
 
 ## Security
 
 Use the harness only in development and QA builds, and only while you need it.
 
-- **Both servers listen only on `127.0.0.1`.** Other machines can't reach them.
-- **BRP has no authentication.** Anything running on your machine can control the game.
-- **Localhost is not a complete boundary for BRP.** `bevy_remote`'s HTTP server checks none
-  of the `Content-Type`, `Origin` or `Host` headers. Any web page open in your browser while
-  the game runs can send it a blind `text/plain` POST (no CORS preflight is needed). That page
-  can drive input and spawn or despawn entities. A DNS-rebinding page can also read the
-  answers.
-- **The MCP server is protected; BRP can't be from outside `bevy_remote`.** The MCP server
-  rejects requests with a foreign `Host` header (403).
-
-While a harness build is running, prefer a non-default `--brp-port`, and don't browse
-untrusted sites.
+- **The MCP server listens only on `127.0.0.1`.** Other machines can't reach it.
+- **It requires a bearer token.** Any web page open in your browser can send requests to
+  localhost ports; without the token they get 401. The token comes from
+  `BEVY_MCP_HARNESS_TOKEN`, or is generated at start and written to `mcp_harness/mcp_token`,
+  readable only by you. It also rejects requests with a foreign `Host` header (403), which
+  stops DNS-rebinding pages.
+- **The harness adds no BRP.** Bevy's `bevy_remote` HTTP server has no authentication and
+  checks none of the `Content-Type`, `Origin` or `Host` headers, so any web page can drive a
+  game that adds it. If your game adds it, that is a decision about your game, separate from
+  the harness.
+- **The playtest overlay's agent panel** (feature `overlay`) is markup an agent sends,
+  rendered in your game: it loads only from the embedded asset source (no network, no other
+  sources, no paths out of it), and its buttons reach the agent as notes, never your game's
+  own handlers.
 
 Every request is treated as untrusted input. Malformed parameters get an error, never a crash.
 The test suites send hostile input to every method and tool. Fuzzers run nightly, and mutation

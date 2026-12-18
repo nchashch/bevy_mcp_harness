@@ -115,6 +115,14 @@ pub(crate) struct PendingPlainCapture {
     frames: u32,
 }
 
+/// Present while harness UI is on screen (the playtest overlay, feature `overlay`): a plain
+/// capture then waits a frame like a warming one ([`PendingPlainCapture`]), so the overlay,
+/// which hides while [`CaptureInFlight`] holds a capture, is gone from the frame captured.
+/// A capture spawned at once would show the frame the request came in.
+#[cfg_attr(not(feature = "overlay"), allow(dead_code))]
+#[derive(Resource)]
+pub(crate) struct DeferPlainCaptures;
+
 /// Spawns the plain capture entity with its encode and restore observers.
 fn spawn_plain_capture(world: &mut World, path: PathBuf) {
     spawn_capture(world, path);
@@ -164,7 +172,7 @@ fn record_capture(world: &mut World, path: &Path) {
 /// Spawns the `Screenshot` entity for `path` — every capture kind goes through here — with the
 /// encode, camera-restore and in-flight observers, and records the frame it shows
 /// ([`record_capture`]). Called after `PostUpdate` (the runners are in `Last`, requests in
-/// `RemoteLast`), so the record and the render both see this frame's propagated transforms
+/// `HarnessDispatch`), so the record and the render both see this frame's propagated transforms
 /// and UI layout: the render app extracts this frame right after. The caller adds its own
 /// restore observer.
 pub(crate) fn spawn_capture(world: &mut World, path: PathBuf) -> EntityWorldMut<'_> {
@@ -220,7 +228,7 @@ fn finish_in_flight(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>, Command
 
 /// The error for a request made while [`CaptureInFlight`] holds a capture (`None`: free, or
 /// the held one is older than [`MAX_IN_FLIGHT_FRAMES`] and is given up on).
-fn capture_in_flight_error(world: &World) -> Option<BrpError> {
+fn capture_in_flight_error(world: &World) -> Option<MethodError> {
     let in_flight = world.get_resource::<CaptureInFlight>()?;
     let age = frame_now(world).wrapping_sub(in_flight.since_frame);
     if age >= MAX_IN_FLIGHT_FRAMES {
@@ -230,7 +238,7 @@ fn capture_in_flight_error(world: &World) -> Option<BrpError> {
         );
         return None;
     }
-    Some(BrpError::internal(format!(
+    Some(MethodError::internal(format!(
         "{CAPTURE_IN_PROGRESS} ({}): poll it with game/screenshot/get, then ask again",
         in_flight.path.display()
     )))
@@ -368,9 +376,9 @@ pub(crate) fn newest_screenshot(dir: &Path) -> Option<PathBuf> {
 pub(crate) fn screenshot_start_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     if world.get_resource::<NoRenderMode>().is_some() {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "no rendering enabled (McpHarnessConfig::no_render): screenshots are unavailable; use \
              game/ui for on-screen content and game/state for ground truth",
         ));
@@ -398,7 +406,7 @@ pub(crate) fn screenshot_start_method(
         _ => {}
     }
     let Some(dir) = screenshots_dir(world) else {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };
@@ -436,8 +444,15 @@ pub(crate) fn screenshot_start_method(
     let deferred: Option<(String, &str)> = match debug_view {
         // Taken now unless the renderer is still starting or compiling pipelines (a fresh 3D
         // scene's first second): then it waits — see [`PendingPipelines`].
-        DebugView::Plain if render_warm(world) => {
+        DebugView::Plain
+            if render_warm(world) && !world.contains_resource::<DeferPlainCaptures>() =>
+        {
             spawn_plain_capture(world, path);
+            None
+        }
+        DebugView::Plain if render_warm(world) => {
+            // Harness UI is on screen: one frame for it to hide.
+            world.insert_resource(PendingPlainCapture { path, frames: 0 });
             None
         }
         DebugView::Plain => {
@@ -546,7 +561,7 @@ enum DebugView {
 }
 
 impl DebugView {
-    fn parse(name: Option<&str>) -> Result<Self, BrpError> {
+    fn parse(name: Option<&str>) -> Result<Self, MethodError> {
         match name {
             None => Ok(Self::Plain),
             #[cfg(feature = "physics_debug")]
@@ -563,7 +578,7 @@ impl DebugView {
     }
 
     #[cfg(feature = "render_debug")]
-    fn parse_render_debug(name: &str) -> Result<Self, BrpError> {
+    fn parse_render_debug(name: &str) -> Result<Self, MethodError> {
         Ok(match name {
             "wireframe" => Self::Wireframe,
             other => Self::Overlay {
@@ -574,7 +589,7 @@ impl DebugView {
     }
 
     #[cfg(not(feature = "render_debug"))]
-    fn parse_render_debug(_name: &str) -> Result<Self, BrpError> {
+    fn parse_render_debug(_name: &str) -> Result<Self, MethodError> {
         Err(invalid_params(
             "debug_view requires the render_debug cargo feature (bevy_dev_tools render-debug views)",
         ))
@@ -582,7 +597,7 @@ impl DebugView {
 }
 
 /// `entity` (a `camera` param), checked: it exists and is a camera.
-fn require_camera(world: &World, entity: Entity) -> Result<Entity, BrpError> {
+fn require_camera(world: &World, entity: Entity) -> Result<Entity, MethodError> {
     let Ok(found) = world.get_entity(entity) else {
         return Err(invalid_params(format!(
             "camera entity {} does not exist (use game/cameras to list cameras)",
@@ -791,7 +806,7 @@ pub(crate) fn undo_camera_capture(world: &mut World) {
 #[cfg(feature = "fuzzing")]
 pub(crate) fn parse_view_params(
     params: Option<&serde_json::Value>,
-) -> Result<(Option<[u32; 4]>, Option<u32>), BrpError> {
+) -> Result<(Option<[u32; 4]>, Option<u32>), MethodError> {
     parse_params::<ScreenshotParams>(params.cloned()).map(|params| params.view())
 }
 
@@ -979,7 +994,7 @@ pub(crate) fn screenshot_get_entities(world: &mut World) -> serde_json::Value {
 pub(crate) fn screenshot_get_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     #[derive(serde::Deserialize)]
     struct ScreenshotGetParams {
         path: Option<PathBuf>,
@@ -989,7 +1004,7 @@ pub(crate) fn screenshot_get_method(
     let params: ScreenshotGetParams = parse_params(params.0)?;
     let client = client_key(params.client.clone())?;
     let Some(dir) = screenshots_dir(world) else {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };
@@ -1097,7 +1112,7 @@ fn capture_to_serve(
     world: &World,
     dir: &Path,
     requested: Option<PathBuf>,
-) -> Result<Option<PathBuf>, BrpError> {
+) -> Result<Option<PathBuf>, MethodError> {
     let requested = requested.or_else(|| {
         world
             .get_resource::<LastCaptureParams>()

@@ -65,7 +65,7 @@ Required fields:
 | `Date discovered` | When first observed, in UTC from a clock (`utc_now` or `date -u`, never by hand): `2026-12-16 14:05 UTC` |
 | `Commit (state actually running)` | Exact local `git log -1 --format="%h %s"` **plus a per-file list of uncommitted changes that were in the running binary** — pushed or not. The report must reflect the code that actually ran. Once fixed, append `**Fixed in** <hash> "<title>"` |
 | `Discovered by` | Session/agent/human |
-| `Component` | Module(s) involved (crate paths: for this harness `bevy_mcp_harness::brp`/`::mcp`/`::headless`; for the host game its own modules) |
+| `Component` | Module(s) involved (crate paths: for this harness `bevy_mcp_harness::brp` (the methods)/`::dispatch`/`::mcp`/`::headless`/`::overlay`/`::record`; for the host game its own modules) |
 | `Severity` | S1–S4 (see §6) |
 | `Status` | `Open` → `Investigating` → `Fix in progress` → **`Fixed in <commit>`** / `Won't fix` / `By design` — updated **in place** as the bug moves |
 | `Related` | Playtest reports (by number + finding, e.g. "playtest 0015 F3"), other bug numbers, AGENTS.md gap entries |
@@ -78,12 +78,12 @@ Required fields:
    lines, every harness call with its *actual* JSON payload, waits/sleeps, and
    the observation command that shows the failure. A repro someone cannot paste
    into a shell is not a repro. Prefer the QA harness (`game/state`, `game/ui`,
-   BRP `world.query`) over pixel/screenshot inspection (see `docs/agents/skills/playtest.md`
+   `find_entities`/`inspect`) over pixel/screenshot inspection (see `docs/agents/skills/playtest.md`
    §6 — data over pixels), and note which host mode it applies to (render-less
    vs rendered-headless vs windowed — several bugs are mode-specific).
 3. **Expected vs actual** — one line each, concrete (values, positions, log
    lines).
-4. **Evidence** — verbatim log lines with timestamps, BRP dumps,
+4. **Evidence** — verbatim log lines with timestamps, tool results,
    entity/component listings. Attach what you saw, not a paraphrase. When a
    screenshot is genuinely the evidence (a rendering defect), attach an
    **annotated copy** — marks drawn from the capture's machine-readable geometry
@@ -131,7 +131,7 @@ Required fields:
 - **A fix updates four places**: the bug's `Status`/`Fix` section, its row in
   the bug-reports ledger, `AGENTS.md` (the sections that described the buggy
   behavior), and — if the repro revealed a harness/API gap — `docs/agents/skills/playtest.md`
-  or the harness itself (a custom BRP method / `HarnessTool` on the host, or an
+  or the harness itself (a custom method / `HarnessTool` on the host, or an
   upgrade here). A bug fix that leaves stale documentation behind is an
   unfinished fix.
 - **Severity honestly, not aspirationally.** Severity reflects player/user

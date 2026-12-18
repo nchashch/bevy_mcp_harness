@@ -6,7 +6,8 @@
 //!   `--render` spells out with comments): agent-only, screenshots work.
 //! - `--no-render` — no GPU, no window, no screenshots (`tests/demos.rs`, CI).
 //!
-//! `--brp-port` / `--mcp-port` move the listeners (`McpHarnessConfig::from_env`).
+//! `--mcp-port` moves the listener and `--no-listener` opens none
+//! (`McpHarnessConfig::from_env`).
 use std::time::Duration;
 
 use bevy::app::{ScheduleRunnerPlugin, TaskPoolPlugin};

@@ -87,16 +87,14 @@ fn example_binary(name: &str) -> std::path::PathBuf {
         .clone()
 }
 
+/// The bearer token the demos are started with (their MCP listener requires it, ADR 0020).
+const TOKEN: &str = "demos-test-token";
+
 async fn launch(name: &str) -> Demo {
-    let (brp, mcp) = (free_port(), free_port());
+    let mcp = free_port();
     let child = Command::new(example_binary(name))
-        .args([
-            "--no-render",
-            "--brp-port",
-            &brp.to_string(),
-            "--mcp-port",
-            &mcp.to_string(),
-        ])
+        .args(["--no-render", "--mcp-port", &mcp.to_string()])
+        .env("BEVY_MCP_HARNESS_TOKEN", TOKEN)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
@@ -585,6 +583,7 @@ impl Mcp {
             .expect("http client");
         let response = client
             .post(url)
+            .bearer_auth(TOKEN)
             .header("Accept", "application/json, text/event-stream")
             .json(
                 &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
@@ -616,6 +615,7 @@ impl Mcp {
     async fn post(&self, body: Value) -> reqwest::Response {
         self.client
             .post(&self.url)
+            .bearer_auth(TOKEN)
             .header("Accept", "application/json, text/event-stream")
             .header("Mcp-Session-Id", &self.session)
             .json(&body)

@@ -1,0 +1,329 @@
+//! The overlay driven end to end in a render-less app, through the harness's own input
+//! methods (the same messages a window sends): F1, clicks on its buttons, typing a note, the
+//! agent's panel and what its markup can reach.
+
+use bevy::prelude::*;
+use bevy_markup::prelude::{ElementSignal, HtmlElement};
+use serde_json::{Value, json};
+
+use super::{AgentPanelUi, Overlay, check_panel_sources};
+use crate::brp::HarnessUi;
+use crate::dispatch::run;
+
+fn call(app: &mut App, method: &str, params: Value) -> Value {
+    run(app.world_mut(), method, Some(params))
+        .unwrap_or_else(|err| panic!("{method}: {}", err.message))
+}
+
+fn frames(app: &mut App, count: usize) {
+    for _ in 0..count {
+        app.update();
+    }
+}
+
+fn press_key(app: &mut App, key: &str) {
+    call(app, "game/keyboard", json!({"key": key, "pressed": true}));
+    app.update();
+    call(app, "game/keyboard", json!({"key": key, "pressed": false}));
+    app.update();
+}
+
+/// Waits (a frame at a time) until `ready` holds.
+fn until(app: &mut App, what: &str, mut ready: impl FnMut(&mut App) -> bool) {
+    for _ in 0..300 {
+        if ready(app) {
+            return;
+        }
+        app.update();
+    }
+    panic!("never: {what}");
+}
+
+/// The centre of the overlay element with this `id` (physical pixels: the offscreen target's
+/// scale is 1). `game/ui` doesn't list the overlay, so the test reads the layout itself.
+fn element_center(app: &mut App, id: &str) -> Option<Vec2> {
+    let world = app.world_mut();
+    let mut query = world.query::<(&HtmlElement, &bevy::ui::UiGlobalTransform, &ComputedNode)>();
+    query
+        .iter(world)
+        .find(|(element, _, node)| element.id.as_deref() == Some(id) && node.size() != Vec2::ZERO)
+        .map(|(_, transform, _)| transform.translation)
+}
+
+fn click(app: &mut App, id: &str) {
+    let at = element_center(app, id).unwrap_or_else(|| panic!("no #{id} on screen"));
+    call(
+        app,
+        "game/mouse",
+        json!({"input": "move_to", "x": at.x, "y": at.y}),
+    );
+    frames(app, 2);
+    call(
+        app,
+        "game/mouse",
+        json!({"input": "button", "button": "Left", "pressed": true}),
+    );
+    app.update();
+    call(
+        app,
+        "game/mouse",
+        json!({"input": "button", "button": "Left", "pressed": false}),
+    );
+    frames(app, 2);
+}
+
+/// Every `ElementSignal` name the game's `Update` systems read.
+#[derive(Resource, Default)]
+struct GameSaw(Vec<String>);
+
+fn game_reads_signals(mut signals: MessageReader<ElementSignal>, mut saw: ResMut<GameSaw>) {
+    saw.0
+        .extend(signals.read().map(|signal| signal.name.to_string()));
+}
+
+fn app() -> App {
+    let mut app = crate::brp::tests::no_render_app();
+    app.init_resource::<GameSaw>()
+        .add_systems(Update, game_reads_signals);
+    app.world_mut()
+        .spawn((Name::new("crate"), Transform::default()));
+    frames(&mut app, 3);
+    app
+}
+
+fn ui_rows(app: &mut App) -> usize {
+    call(app, "game/ui", json!({"client": "test"}))["nodes"]
+        .as_array()
+        .map_or(0, Vec::len)
+}
+
+#[test]
+fn f1_opens_the_overlay_paused_and_hidden_from_game_ui() {
+    let mut app = app();
+    let rows = ui_rows(&mut app);
+    press_key(&mut app, "F1");
+    until(&mut app, "the overlay opens", |app| {
+        app.world().resource::<Overlay>().open
+    });
+    frames(&mut app, 3);
+    assert!(
+        app.world().resource::<Time<Virtual>>().is_paused(),
+        "opening pauses the game"
+    );
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::F1),
+        "the game never sees F1"
+    );
+    let overlay_nodes = app
+        .world_mut()
+        .query_filtered::<(), With<HarnessUi>>()
+        .iter(app.world())
+        .count();
+    assert!(
+        overlay_nodes > 10,
+        "the overlay is built ({overlay_nodes} nodes)"
+    );
+    assert!(
+        element_center(&mut app, "pause").is_none(),
+        "paused: Resume, not Pause"
+    );
+    assert!(
+        element_center(&mut app, "resume").is_some(),
+        "the controls are laid out"
+    );
+    assert_eq!(ui_rows(&mut app), rows, "game/ui lists none of the overlay");
+
+    // Its buttons work by the pointer, as a person's.
+    click(&mut app, "resume");
+    until(&mut app, "resumed", |app| {
+        !app.world().resource::<Time<Virtual>>().is_paused()
+    });
+    click(&mut app, "pause");
+    until(&mut app, "paused", |app| {
+        app.world().resource::<Time<Virtual>>().is_paused()
+    });
+    let saw = &app.world().resource::<GameSaw>().0;
+    assert!(saw.iter().any(|name| name == "harness:resume"), "{saw:?}");
+
+    press_key(&mut app, "F1");
+    until(&mut app, "closed", |app| {
+        !app.world().resource::<Overlay>().open
+    });
+    assert!(
+        app.world().resource::<Time<Virtual>>().is_paused(),
+        "the person paused it: closing leaves it paused"
+    );
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<(), With<HarnessUi>>()
+            .iter(app.world())
+            .count(),
+        0,
+        "closing removes the overlay"
+    );
+}
+
+#[test]
+fn a_typed_note_reaches_the_agent() {
+    let mut app = app();
+    press_key(&mut app, "F1");
+    until(&mut app, "the note box", |app| {
+        element_center(app, "note").is_some()
+    });
+    click(&mut app, "note");
+    call(&mut app, "game/type", json!({"text": "the crate floats"}));
+    frames(&mut app, 3);
+    let typed: Vec<String> = app
+        .world_mut()
+        .query::<&bevy::text::EditableText>()
+        .iter(app.world())
+        .map(|text| text.value().to_string())
+        .collect();
+    assert_eq!(typed, ["the crate floats"], "typed into the note box");
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyT),
+        "the game saw none of the typing"
+    );
+    click(&mut app, "send");
+    until(&mut app, "the note is recorded", |app| {
+        app.world().resource::<Overlay>().status.as_deref() == Some("note 1 sent")
+    });
+    let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
+    assert_eq!(
+        notes["notes"][0]["text"],
+        json!("the crate floats"),
+        "{notes}"
+    );
+    assert_eq!(notes["notes"][0]["author"], json!("human"), "{notes}");
+    let again = call(&mut app, "game/notes", json!({"client": "agent"}));
+    assert_eq!(again["notes"], json!([]), "read once: {again}");
+}
+
+#[test]
+fn the_agent_panel_shows_presses_go_to_the_agent_not_the_game() {
+    let mut app = app();
+    // A partial the panel can include: in the embedded source, as the panel itself is.
+    app.world()
+        .resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>()
+        .insert_asset(
+            "bevy_mcp_harness/panel/partial.html".into(),
+            std::path::Path::new("bevy_mcp_harness/panel/partial.html"),
+            b"<p id=\"included\">included text</p>".to_vec(),
+        );
+    let posted = call(
+        &mut app,
+        "game/panel",
+        json!({"markup": "<p>Try the crate.</p>{% include \"partial.html\" %}\
+                <button id=\"ok\" data-on-click=\"start-game\" data-with='{\"level\": 2}'>OK</button>"}),
+    );
+    assert_eq!(posted["seq"], json!(1), "{posted}");
+    until(&mut app, "the panel loads", |app| {
+        call(app, "game/panel", json!({}))["state"] == json!("loaded")
+    });
+    assert_eq!(
+        call(&mut app, "game/panel", json!({}))["seen"],
+        json!(false)
+    );
+
+    press_key(&mut app, "F1");
+    until(&mut app, "the panel is shown", |app| {
+        element_center(app, "ok").is_some()
+    });
+    assert!(
+        element_center(&mut app, "included").is_some(),
+        "the include resolved"
+    );
+    assert_eq!(call(&mut app, "game/panel", json!({}))["seen"], json!(true));
+    // The header and the panel are two templates: let both finish building before aiming.
+    frames(&mut app, 5);
+    click(&mut app, "ok");
+    until(&mut app, "the press is a note", |app| {
+        !call(app, "game/notes", json!({"client": "peek", "from": "all"}))["notes"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    });
+    let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
+    assert_eq!(notes["notes"][0]["kind"], json!("press"), "{notes}");
+    assert_eq!(notes["notes"][0]["text"], json!("start-game"), "{notes}");
+    assert_eq!(notes["notes"][0]["data"], json!({"level": 2}), "{notes}");
+    let saw = &app.world().resource::<GameSaw>().0;
+    assert!(
+        saw.iter().any(|name| name == "harness:panel:start-game"),
+        "{saw:?}"
+    );
+    assert!(
+        !saw.iter().any(|name| name == "start-game"),
+        "the game never saw it: {saw:?}"
+    );
+    assert!(
+        app.world_mut()
+            .query_filtered::<(), With<AgentPanelUi>>()
+            .iter(app.world())
+            .count()
+            > 2
+    );
+}
+
+/// The question ADR 0019 left open: markup the agent sends from memory resolves its includes
+/// — through the loader, so in the embedded source and under its rules. The game's own asset
+/// files (the default source) are out of its reach: a path names the same source, and
+/// another source is refused before loading.
+#[test]
+fn panel_includes_stay_in_the_embedded_source() {
+    let mut app = app();
+    for include in ["/fonts/README.md", "../../../fonts/README.md"] {
+        let markup = format!("{{% include \"{include}\" %}}");
+        call(&mut app, "game/panel", json!({"markup": markup}));
+        until(&mut app, "the load settles", |app| {
+            call(app, "game/panel", json!({}))["state"] != json!("loading")
+        });
+        let state = call(&mut app, "game/panel", json!({}));
+        assert_eq!(state["state"], json!("failed"), "{include}: {state}");
+    }
+    let refused = run(
+        app.world_mut(),
+        "game/panel",
+        Some(json!({"markup": "{% include \"saves://slot.html\" %}"})),
+    )
+    .unwrap_err();
+    assert_eq!(refused.code, crate::MethodError::INVALID_PARAMS);
+}
+
+#[test]
+fn panel_markup_names_no_other_source() {
+    assert!(check_panel_sources("<p>see https://example.com</p>").is_ok());
+    assert!(check_panel_sources(r#"{% include "embedded://bevy_mcp_harness/x.html" %}"#).is_ok());
+    assert!(check_panel_sources(r#"{% include "part.html" %}"#).is_ok());
+    assert!(check_panel_sources(r#"{% include "saves://slot1.html" %}"#).is_err());
+    assert!(check_panel_sources(r#"<img src="mods://x.png">"#).is_err());
+    assert!(check_panel_sources(r#"<img SRC='https://x/y.png'>"#).is_err());
+    assert!(check_panel_sources(r#"<div style="background: url(saves://a.png)">"#).is_err());
+    assert!(check_panel_sources(r#"<img src="ui/icon.png">"#).is_ok());
+}
+
+/// In Markdown a button goes in a `<div>` (block HTML): alone on a line it is inline HTML, so
+/// CommonMark puts it in a paragraph, and bevy_markup builds a paragraph's content as text —
+/// the button was lost without a word.
+#[test]
+fn a_markdown_panel_button_is_a_press() {
+    let mut app = app();
+    call(
+        &mut app,
+        "game/panel",
+        json!({"format": "markdown", "markup": "# Check\n\nText.\n\n<div><button id=\"good\" data-on-click=\"slider-ok\">Feels right</button></div>"}),
+    );
+    press_key(&mut app, "F1");
+    until(&mut app, "the panel is shown", |app| {
+        element_center(app, "good").is_some()
+    });
+    frames(&mut app, 5);
+    click(&mut app, "good");
+    frames(&mut app, 3);
+    let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
+    assert_eq!(notes["notes"][0]["text"], json!("slider-ok"), "{notes}");
+}

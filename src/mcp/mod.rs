@@ -3,7 +3,7 @@
 //! the protocol surface (tool listing + schemas), never the `World` (the handlers are async and
 //! run outside Bevy's world; all `World` access stays in BRP's systems).
 
-use bevy::log::{error, info};
+use bevy::log::{error, info, warn};
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ErrorData, ServerConfig, Tool};
@@ -767,82 +767,178 @@ fn node_texts(payload: &serde_json::Value) -> impl Iterator<Item = &str> {
         .flatten()
 }
 
-/// A loopback HTTP client to the app's BRP surface — the handle handed to every
-/// [`HarnessTool`] callback. Custom tools drive the app the same way the built-in ones do:
-/// JSON-RPC methods over `127.0.0.1:<brp_port>` (built-ins like `world.query` work, and so do
-/// custom methods the host registered — see the crate docs' "Extending" section).
+/// The handle handed to every [`HarnessTool`] callback: it calls the app's methods — the
+/// harness's `game/*` and those the host registered with [`crate::register_game_method`] —
+/// over the harness's in-process channel (ADR 0020), the way the built-in tools do.
 ///
-/// One HTTP client (connection pool) is shared by every clone. Each call times out after
-/// `BRP_CALL_TIMEOUT` (30 s): BRP requests are answered once per frame, so a stalled app (a
-/// debugger breakpoint, a long blocking load) would otherwise hang every tool call forever.
+/// Clones share the channel. Each call times out after `CALL_TIMEOUT` (30 s): requests are
+/// answered once per frame, so a stalled app (a debugger breakpoint, a long blocking load)
+/// would otherwise hang every tool call forever.
 #[derive(Clone)]
-pub struct BrpClient {
-    url: String,
-    http: reqwest::Client,
+pub struct HarnessClient {
+    sender: crate::dispatch::RequestSender,
 }
 
-/// How long one BRP round-trip may take before [`BrpClient::call`] gives up.
-pub const BRP_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long one method call may take before [`HarnessClient::call`] gives up.
+pub const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-impl BrpClient {
-    fn new(brp_port: u16) -> Self {
-        let http = reqwest::Client::builder()
-            .timeout(BRP_CALL_TIMEOUT)
-            .build()
-            .unwrap_or_else(|err| {
-                error!("brp client: {err}; falling back to a client without a timeout");
-                reqwest::Client::new()
-            });
-        Self {
-            url: format!("http://127.0.0.1:{brp_port}"),
-            http,
-        }
+impl HarnessClient {
+    pub(crate) fn new(sender: crate::dispatch::RequestSender) -> Self {
+        Self { sender }
     }
 
-    /// One BRP JSON-RPC round-trip; unwraps the envelope into the `result` payload.
+    /// One method call: its result, or the error as text naming the method, the JSON-RPC
+    /// code and the message.
     pub async fn call(
         &self,
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        let response = self
-            .http
-            .post(&self.url)
-            .json(&body)
-            .send()
-            .await
-            .map_err(|err| {
-                if err.is_timeout() {
-                    format!(
-                        "the app did not answer {method} within {} s (frozen, paused in a \
-                         debugger, or blocked in a long load?)",
-                        BRP_CALL_TIMEOUT.as_secs()
-                    )
-                } else {
-                    format!("brp unreachable: {err}")
-                }
-            })?;
-        let envelope: serde_json::Value = response
-            .json()
-            .await
-            .map_err(|err| format!("brp bad response: {err}"))?;
-        if let Some(error) = envelope.get("error") {
-            return Err(format!("brp error from {method}: {error}"));
+        let answer = self.sender.send(method, Some(params));
+        match tokio::time::timeout(CALL_TIMEOUT, answer.recv()).await {
+            Err(_) => Err(format!(
+                "the app did not answer {method} within {} s (frozen, paused in a debugger, \
+                 or blocked in a long load?)",
+                CALL_TIMEOUT.as_secs()
+            )),
+            Ok(Err(_)) => Err(format!("{method}: the app stopped before answering")),
+            Ok(Ok(Ok(result))) => Ok(result),
+            Ok(Ok(Err(error))) => Err(format!("error from {method}: {error}")),
         }
-        Ok(envelope
-            .get("result")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null))
     }
 }
 
+/// Who may call the MCP surface. Every request must carry `Authorization: Bearer <token>`
+/// unless this is [`McpAuth::None`]; anything else is HTTP 401 before rmcp reads the body
+/// (ADR 0020). The token keeps out web pages in the developer's browser and other users on
+/// the machine — not processes running as the developer, which can read it.
+#[derive(Clone, Debug, Default)]
+pub enum McpAuth {
+    /// A bearer token: `BEVY_MCP_HARNESS_TOKEN` from the environment when set (put the same
+    /// value in the agent's MCP config, e.g. `.mcp.json`'s `headers` with `${VAR}`), otherwise
+    /// a random one written to `mcp_harness/mcp_token` (owner-only; `mcp_token-<port>` for a
+    /// non-default port), whose path is logged.
+    #[default]
+    Token,
+    /// This token (tests, hosts that manage their own secret).
+    Fixed(String),
+    /// No authentication — any local web page can call the tools. Logs a warning at start.
+    None,
+}
+
+/// The environment variable [`McpAuth::Token`] reads.
+pub(crate) const TOKEN_ENV: &str = "BEVY_MCP_HARNESS_TOKEN";
+
+/// The token the listener will require, per [`McpAuth`]. A generated token is written to a
+/// file only the user can read; if that fails, the listener still requires it (and nobody
+/// can connect until the file can be written) — never falls back to no authentication.
+pub(crate) fn resolve_token(auth: &McpAuth, mcp_port: u16) -> Option<String> {
+    match auth {
+        McpAuth::None => {
+            warn!(
+                "mcp listener has no authentication (McpAuth::None): any local web page can \
+                 call the tools"
+            );
+            None
+        }
+        McpAuth::Fixed(token) => Some(token.clone()),
+        McpAuth::Token => {
+            if let Some(token) = std::env::var(TOKEN_ENV).ok().filter(|t| !t.is_empty()) {
+                info!("mcp listener requires the bearer token from {TOKEN_ENV}");
+                return Some(token);
+            }
+            let token = random_token();
+            let path = token_path(mcp_port);
+            match write_private(&path, &token) {
+                Ok(()) => info!(
+                    "mcp listener requires a bearer token; it is in {} (or set {TOKEN_ENV})",
+                    path.display()
+                ),
+                Err(err) => error!(
+                    "mcp listener: could not write its token to {}: {err}; set {TOKEN_ENV} \
+                     to connect",
+                    path.display()
+                ),
+            }
+            Some(token)
+        }
+    }
+}
+
+/// Where a generated token is written: `mcp_harness/mcp_token`, or `mcp_token-<port>` for a
+/// non-default port (several clients on one machine).
+pub(crate) fn token_path(mcp_port: u16) -> std::path::PathBuf {
+    let name = if mcp_port == crate::DEFAULT_MCP_PORT {
+        "mcp_token".to_owned()
+    } else {
+        format!("mcp_token-{mcp_port}")
+    };
+    std::env::current_dir()
+        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+        .join("mcp_harness")
+        .join(name)
+}
+
+/// 32 random bytes from the OS, as hex.
+fn random_token() -> String {
+    let mut bytes = [0u8; 32];
+    if let Err(err) = getrandom::fill(&mut bytes) {
+        // No OS randomness is not something to paper over with a weak token.
+        panic!("mcp listener: no OS randomness for its token: {err}");
+    }
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Writes `contents` to `path`, readable and writable by the owner only (Unix mode 0600; the
+/// directory is created as needed). Replaces an existing file.
+fn write_private(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let _ = std::fs::remove_file(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(contents.as_bytes())
+}
+
+/// Compares in time independent of where the inputs differ (lengths may leak).
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The listener's gate: the bearer token, before rmcp sees anything.
+async fn require_token(
+    axum::extract::State(token): axum::extract::State<Arc<str>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let given = request
+        .headers()
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "));
+    if given.is_some_and(|given| constant_time_eq(given.as_bytes(), token.as_bytes())) {
+        return next.run(request).await;
+    }
+    (
+        axum::http::StatusCode::UNAUTHORIZED,
+        [(axum::http::header::WWW_AUTHENTICATE, "Bearer")],
+        "missing or wrong bearer token (Authorization: Bearer <token>; see the game's log for \
+         where the token is)",
+    )
+        .into_response()
+}
+
 type ToolFuture = std::pin::Pin<Box<dyn Future<Output = Result<serde_json::Value, String>> + Send>>;
-type ToolCallback = Arc<dyn Fn(BrpClient, serde_json::Value) -> ToolFuture + Send + Sync>;
+type ToolCallback = Arc<dyn Fn(HarnessClient, serde_json::Value) -> ToolFuture + Send + Sync>;
 
 /// A host-supplied MCP tool, registered via [`crate::McpHarnessConfig::extra_tools`] and served
 /// by the harness's MCP server alongside the built-ins. The callback receives parsed arguments
-/// (schema generated from `P` via schemars) and a [`BrpClient`]; return the tool's result as
+/// (schema generated from `P` via schemars) and a [`HarnessClient`]; return the tool's result as
 /// JSON (served as pretty-printed text content) or an `Err` message (surfaced as a tool error).
 ///
 /// The host never touches rmcp types: everything (schema, dispatch, error mapping) is handled
@@ -858,11 +954,11 @@ pub struct HarnessTool {
 impl HarnessTool {
     /// Defines a tool whose arguments deserialize into `P` (its JSON schema is generated
     /// automatically). `call` runs on the MCP server thread — never touch the Bevy `World`
-    /// from it; drive the app through the [`BrpClient`] instead.
+    /// from it; drive the app through the [`HarnessClient`] instead.
     pub fn new<P, F, Fut>(name: impl Into<String>, description: impl Into<String>, call: F) -> Self
     where
         P: serde::de::DeserializeOwned + schemars::JsonSchema,
-        F: Fn(BrpClient, P) -> Fut + Send + Sync + 'static,
+        F: Fn(HarnessClient, P) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<serde_json::Value, String>> + Send + 'static,
     {
         let input_schema = serde_json::to_value(schemars::schema_for!(P))
@@ -885,7 +981,7 @@ impl HarnessTool {
     /// Wraps the tool as an rmcp route on the harness's server struct. The callback gets a
     /// clone of the loopback client and the raw JSON arguments (already schema-validated by
     /// `HarnessTool::new`'s deserialization).
-    fn into_route(self, client: BrpClient) -> ToolRoute<GameTools> {
+    fn into_route(self, client: HarnessClient) -> ToolRoute<GameTools> {
         let input_schema = match self.input_schema {
             serde_json::Value::Object(map) => map,
             _ => serde_json::Map::new(),
@@ -921,9 +1017,9 @@ impl HarnessTool {
 /// `bevy_render` runs): binding our MCP listener there made the render app's BRP bind fail and
 /// the main BRP pipeline hang in release builds.
 pub fn start_mcp_server(
-    brp_port: u16,
+    sender: crate::dispatch::RequestSender,
     mcp_port: u16,
-    method_prefix: String,
+    token: Option<String>,
     disabled_tools: Vec<String>,
     extra_tools: Vec<HarnessTool>,
     profile: crate::ToolProfile,
@@ -937,8 +1033,8 @@ pub fn start_mcp_server(
                 .build()
                 .expect("mcp server: tokio runtime should build");
             if let Err(err) = runtime.block_on(serve_mcp(
-                brp_port,
-                method_prefix,
+                sender,
+                token,
                 disabled_tools,
                 extra_tools,
                 profile,
@@ -951,8 +1047,8 @@ pub fn start_mcp_server(
 }
 
 async fn serve_mcp(
-    brp_port: u16,
-    method_prefix: String,
+    sender: crate::dispatch::RequestSender,
+    token: Option<String>,
     disabled_tools: Vec<String>,
     extra_tools: Vec<HarnessTool>,
     profile: crate::ToolProfile,
@@ -965,8 +1061,7 @@ async fn serve_mcp(
     let service = StreamableHttpService::new(
         move || {
             Ok(GameTools::new(
-                brp_port,
-                &method_prefix,
+                sender.clone(),
                 disabled_tools.clone(),
                 extra_tools.clone(),
                 &profile,
@@ -975,7 +1070,13 @@ async fn serve_mcp(
         session_manager,
         Default::default(),
     );
-    let router = axum::Router::new().nest_service("/mcp", service);
+    let mut router = axum::Router::new().nest_service("/mcp", service);
+    if let Some(token) = token {
+        router = router.layer(axum::middleware::from_fn_with_state(
+            Arc::<str>::from(token),
+            require_token,
+        ));
+    }
     let listener = tokio::net::TcpListener::bind(("127.0.0.1", mcp_port)).await?;
     info!("mcp tool server listening on http://127.0.0.1:{mcp_port}/mcp");
     axum::serve(listener, router).await?;
@@ -1048,7 +1149,7 @@ pub struct MouseInputParams {
 /// no compile-time coupling on the host side).
 #[derive(Clone)]
 struct GameTools {
-    client: BrpClient,
+    client: HarnessClient,
     /// Every tool: built-ins, then the host's `extra_tools`. Calls route through this one, so
     /// a tool works whether or not it is listed.
     router: ToolRouter<GameTools>,
@@ -1059,15 +1160,11 @@ struct GameTools {
     /// The built-in tools `tools/list` shows this session (see `play::CORE_TOOLS`); grows
     /// with `enable_tools`.
     listed: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
-    /// The BRP method name prefix (from [`crate::McpHarnessConfig::method_prefix`]) — the
-    /// built-in tools proxy to `{prefix}/…`.
-    method_prefix: String,
 }
 
 impl GameTools {
     fn new(
-        brp_port: u16,
-        method_prefix: &str,
+        sender: crate::dispatch::RequestSender,
         disabled_tools: Vec<String>,
         extra_tools: Vec<HarnessTool>,
         profile: &crate::ToolProfile,
@@ -1077,7 +1174,7 @@ impl GameTools {
             "mcp-{}",
             SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let client = BrpClient::new(brp_port);
+        let client = HarnessClient::new(sender);
         let mut router = ToolRouter::new();
         let all = (Self::tool_router() + Self::play_router())
             .into_iter()
@@ -1100,7 +1197,6 @@ impl GameTools {
             router,
             session,
             listed: Arc::new(std::sync::RwLock::new(play::profile_tools(profile))),
-            method_prefix: method_prefix.to_owned(),
         }
     }
 
@@ -1120,9 +1216,9 @@ impl GameTools {
         router
     }
 
-    /// The BRP method name for a built-in tool, honoring the configured prefix.
+    /// The method a built-in tool calls.
     fn method(&self, name: &str) -> String {
-        format!("{}/{}", self.method_prefix, name)
+        format!("game/{name}")
     }
 }
 
@@ -1207,31 +1303,44 @@ pub(crate) fn edit_distance(a: &str, b: &str) -> usize {
 pub(crate) fn compact_schema(
     schema: &serde_json::Map<String, Value>,
 ) -> serde_json::Map<String, Value> {
-    fn compact(value: &Value) -> Value {
+    // `names`: the map is a `properties`/`$defs` table, whose keys are names, not keywords —
+    // a property called `format` once vanished from `post_instructions`, and calls naming it
+    // were refused as unknown arguments.
+    fn compact(value: &Value, names: bool) -> Value {
         match value {
             Value::Object(map) => Value::Object(
                 map.iter()
                     .filter(|(key, value)| {
-                        !(key.as_str() == "$schema"
-                            || key.as_str() == "format"
-                            || (key.as_str() == "minimum" && **value == json!(0)))
+                        names
+                            || !(key.as_str() == "$schema"
+                                || key.as_str() == "format"
+                                || (key.as_str() == "minimum" && **value == json!(0)))
                     })
                     .map(|(key, value)| {
                         let value = match (key.as_str(), value) {
-                            ("description", Value::String(text)) => {
+                            ("description", Value::String(text)) if !names => {
                                 Value::String(text.split_whitespace().collect::<Vec<_>>().join(" "))
                             }
-                            _ => compact(value),
+                            _ => compact(
+                                value,
+                                !names
+                                    && matches!(
+                                        key.as_str(),
+                                        "properties" | "$defs" | "definitions"
+                                    ),
+                            ),
                         };
                         (key.clone(), value)
                     })
                     .collect(),
             ),
-            Value::Array(items) => Value::Array(items.iter().map(compact).collect()),
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| compact(item, false)).collect())
+            }
             other => other.clone(),
         }
     }
-    match compact(&Value::Object(schema.clone())) {
+    match compact(&Value::Object(schema.clone()), false) {
         Value::Object(map) => map,
         _ => unreachable!("an object compacts to an object"),
     }
@@ -1255,6 +1364,9 @@ pub struct ScreenshotParams {
     pub refresh: Option<bool>,
     /// Number on-screen entities and clickable UI on the image; adds a `marks` table.
     pub marks: Option<bool>,
+    /// Capture through this camera (an entity id from `cameras`) for one frame; every camera
+    /// is put back afterwards.
+    pub camera: Option<u64>,
 }
 
 /// How many times [`GameTools::capture`] polls, and how long it waits between polls.
@@ -1289,11 +1401,11 @@ fn screenshot_blocks(debug_view: Option<&str>, mut result: Value) -> Vec<Content
     blocks
 }
 
-/// The tool definitions live in this block; the handlers proxy to BRP.
+/// The tool definitions live in this block; the handlers call the harness's methods.
 #[rmcp::tool_router]
 impl GameTools {
-    /// One BRP JSON-RPC round-trip; unwraps the BRP envelope into the `result` (or maps the
-    /// error into an MCP tool error).
+    /// One method call (named `brp` from before ADR 0020); maps its error into an MCP tool
+    /// error.
     async fn brp(
         &self,
         method: &str,
@@ -1379,9 +1491,13 @@ impl GameTools {
             debug_views,
             refresh,
             marks,
+            camera,
         }): Parameters<ScreenshotParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let mut base_params = json!({});
+        if let Some(camera) = camera {
+            base_params["camera"] = json!(camera);
+        }
         if marks == Some(true) {
             base_params["marks"] = json!(true);
         }

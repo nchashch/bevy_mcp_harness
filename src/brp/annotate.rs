@@ -68,7 +68,7 @@ fn capture_path(
     world: &World,
     dir: &Path,
     requested: Option<PathBuf>,
-) -> Result<PathBuf, BrpError> {
+) -> Result<PathBuf, MethodError> {
     let path = match requested {
         Some(path) => path,
         None => world
@@ -102,7 +102,7 @@ fn capture_path(
 pub(crate) fn annotate_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     let params: AnnotateParams = parse_params(params.0)?;
     if params.svg.len() > crate::annotate::MAX_SVG_BYTES {
         return Err(invalid_params(format!(
@@ -115,7 +115,7 @@ pub(crate) fn annotate_method(
         return Err(invalid_params("nothing to draw: give svg, stamp, or both"));
     }
     let Some(dir) = screenshots_dir(world) else {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };
@@ -158,7 +158,7 @@ pub(crate) fn annotate_method(
     let mut annotations = world.resource_mut::<Annotations>();
     annotations.collect();
     if annotations.pending.len() >= MAX_PENDING_ANNOTATIONS {
-        return Err(BrpError::internal(format!(
+        return Err(MethodError::internal(format!(
             "{MAX_PENDING_ANNOTATIONS} annotations are already rendering; poll them first"
         )));
     }
@@ -219,13 +219,13 @@ struct AnnotateGetParams {
 pub(crate) fn annotate_get_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     let params: AnnotateGetParams = parse_params(params.0)?;
     if params.crop.is_some_and(|[_, _, w, h]| w == 0 || h == 0) {
         return Err(invalid_params("crop width and height must be at least 1"));
     }
     let Some(dir) = screenshots_dir(world) else {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };

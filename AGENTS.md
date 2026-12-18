@@ -18,10 +18,12 @@ file in the same change; do not append changelog entries. Release-facing changes
 ## Rules
 
 - **This crate is a debug/QA tool surface. Never enable it in player-facing builds** and never
-  relax the localhost-only bind. BRP is unauthenticated by design — and `bevy_remote`'s HTTP
-  server checks no `Content-Type`/`Origin`/`Host`, so a web page in the developer's browser
-  can drive it with a blind `text/plain` POST (or read it via DNS rebinding); the MCP listener
-  rejects foreign hosts (rmcp `allowed_hosts`). The README states this; keep it stated.
+  relax the localhost-only bind. The harness's one listener is MCP, and it requires a bearer
+  token (ADR 0020) and rejects foreign hosts (rmcp `allowed_hosts`): a web page in the
+  developer's browser can reach any localhost port. The harness adds no BRP: `bevy_remote`'s
+  HTTP server is unauthenticated and checks no `Content-Type`/`Origin`/`Host`, so a host that
+  adds it opens that to every page — the host's decision, never the harness's. The README
+  states this; keep it stated.
 - **`src/*.rs` doc comments are load-bearing**: they record why (e.g. why `init_asset` calls are
   `contains_resource`-guarded, why real `MouseMotion` events are injected instead of resource
   writes). Keep them true when you change behavior; that is where the next agent looks first.
@@ -30,7 +32,7 @@ file in the same change; do not append changelog entries. Release-facing changes
 - **Never stub, mock, or "scaffold" a fallback**: this crate's value is that every path actually
   works. If a feature can't be finished, say so instead of shipping a no-op.
 - **Verify by running.** A compiling change is not a done change: run
-  `examples/headless.rs` and exercise the changed surface over BRP/MCP (recipes under
+  `examples/headless.rs` and exercise the changed surface over MCP (recipes under
   "Commands"). `cargo test --all-targets --features fuzzing` covers the pure functions,
   `no_render` scenes (`src/brp/tests.rs`, `src/brp/proptests.rs`) and the robustness suites
   under `tests/` (hostile input to every handler, the input-mock state machine, the MCP
@@ -38,10 +40,10 @@ file in the same change; do not append changelog entries. Release-facing changes
   and the harness side of a capture (a test fires `ScreenshotCaptured` itself: encode,
   camera and debug-view restores, marks). What the GPU draws is `tests/render.rs`, on a
   Vulkan device — lavapipe will do (below); run it when touching captures.
-- **Every network input is untrusted** (ADR 0012): BRP params and MCP arguments answer with a
-  result or a JSON-RPC error, never a panic — a panic in a BRP handler kills the host app,
-  and any web page can reach BRP. Caller mistakes are `invalid params` (-32602, the
-  `brp::invalid_params` helper), not `internal error`. A BRP method reads its params through
+- **Every network input is untrusted** (ADR 0012): method params and MCP arguments answer with
+  a result or a JSON-RPC error, never a panic — a panic in a method kills the host app.
+  Caller mistakes are `invalid params` (-32602, the
+  `brp::invalid_params` helper), not `internal error`. A method reads its params through
   a typed struct and `brp::parse_params` (a wrongly typed field is an error naming the field,
   never silently ignored). **Never call `Entity::from_bits` on caller input** (it panics on
   invalid bits — one request crashed the app): an entity id field is a `brp::EntityParam`.
@@ -49,11 +51,13 @@ file in the same change; do not append changelog entries. Release-facing changes
   the registry and `tools/list`); a new parser or validator gets a property in `tests/` and
   a branch in `fuzz::pure_target`.
 - **MCP handlers never touch the Bevy `World`.** They run on a separate thread; all `World`
-  access lives in BRP handler systems. A new tool that "just reads one component" still goes
-  through BRP.
+  access lives in the harness's methods (one-shot systems run by its dispatch, `src/dispatch.rs`).
+  A new tool that "just reads one component" still goes through a method.
 - **The public API is the crate root, and stays minimal.** `brp`, `mcp` and `headless` are
   private modules; what a host uses is re-exported at the root (the plugin and its config,
-  `register_game_method*`, `BrpClient`/`HarnessTool`, `log_capture_layer`, the headless
+  `register_game_method*`, `HarnessClient`/`HarnessTool`, `MethodResult`/`MethodError`,
+  `McpAuth`, `log_capture_layer`, the `record` feature's `RecordMode`/`RecordSeed`/
+  `RecordAppExt`, the headless
   marker types, the hook type aliases, a few constants; `schemars`/`serde_json`, which the
   hook and tool signatures use). Every public item is a semver promise: a tool's argument
   struct once was one, so each new argument was formally a breaking change. Make a new item
@@ -76,29 +80,35 @@ prototype-specific gameplay methods (`game/input` action mocks, `game/select`, `
 `game/levels`, `game/select_level`) were dropped — they were bound to that project's crates.
 Everything here compiles against plain bevy + rmcp.
 
-Three layers, in one data flow:
+Two layers, in one process, and no BRP (ADR 0020):
 
-1. **BRP** (`bevy_remote`): JSON-RPC 2.0 over HTTP, `127.0.0.1:15702` by default. Built-in
-   methods are `world.*` (`world.query`, `world.get_components`, `world.spawn_entity`, …);
-   custom methods are `game.*`. `RemoteMethods` is looked up per request, so methods can be
-   attached any time.
-2. **Custom BRP methods** (`src/brp/`): the game tools — `game/state`, `game/client_info`,
+1. **The harness's methods** (`src/brp/`, run by `src/dispatch.rs`): the game tools —
+   `game/state`, `game/client_info`,
    `game/cameras`, `game/entities_on_screen`, `game/screenshot` + `game/screenshot/get`,
    `game/ui`, `game/gamepad`, `game/keyboard`, `game/type`, `game/mouse`, `game/find` +
    `game/inspect` + `game/set` (reflected world data), `game/time` (pause, speed, exact frame
    steps with scripted inputs, recorded values and a stop condition), `game/logs` (the
    captured log), `game/annotate` + `game/annotate/get` (an SVG overlay drawn onto a copy of
    a capture), `game/plan_check` (pre-flight for an intended call sequence against
-   declared preconditions). One module per surface (`info`, `screenshot` + `marks` +
+   declared preconditions); with feature `record`, `game/note` + `game/notes`; with
+   `overlay`, `game/panel`. One module per surface (`info`, `screenshot` + `marks` +
    `render_debug`, `annotate`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all
-   re-exported at
-   `crate::brp`; `brp/mod.rs` keeps the shared helpers. Handlers are plain systems
-   registered into `RemoteMethods` in `BevyMcpHarnessPlugin::build`.
-3. **MCP server** (`src/mcp/`): rmcp Streamable HTTP (session-based: rmcp's default
-   `LocalSessionManager`), on `127.0.0.1:15710/mcp`. 27 built-in tools plus host
-   `extra_tools`, proxying to BRP over loopback HTTP via [`BrpClient`] (one shared connection
-   pool, 30 s per-call timeout). Results are compact JSON text; a failed BRP call (the game
-   said no) is a tool result with `isError: true`, a malformed call a JSON-RPC error.
+   re-exported at `crate::brp` (the directory keeps its old name); `brp/mod.rs` keeps the
+   shared helpers. A method is a one-shot system `In<Option<Value>> -> MethodResult`
+   registered by name in `HarnessMethods`; callers send `Request`s over an `async_channel`
+   (`RequestSender`), and `process_requests` runs them in arrival order in the
+   `HarnessDispatch` schedule, right after `Last` (where `bevy_remote`'s `RemoteLast` ran —
+   every ordering note below that says "after `Last`" means this). `dispatch::run_as` names the
+   caller (`mcp`, `human`) for the session record. Registration works before or after the
+   plugin is added.
+2. **MCP server** (`src/mcp/`): rmcp Streamable HTTP (session-based: rmcp's default
+   `LocalSessionManager`), on `127.0.0.1:15710/mcp`, behind a bearer token (`McpAuth`: by
+   default `BEVY_MCP_HARNESS_TOKEN`, else 32 random bytes written 0600 to
+   `mcp_harness/mcp_token` (`mcp_token-<port>` off the default port); `require_token`
+   compares in constant time and answers 401 with `WWW-Authenticate: Bearer`). 30 built-in
+   tools plus host `extra_tools`, calling the methods through [`HarnessClient`] (the request
+   channel; 30 s per-call timeout). Results are compact JSON text; a failed method call (the
+   game said no) is a tool result with `isError: true`, a malformed call a JSON-RPC error.
    **An argument the tool's schema doesn't declare is `invalid params`** (`call_tool` →
    `unknown_arguments`, for built-ins and `extra_tools` alike, naming the nearest declared
    name): serde drops unknown fields, so `screenshot {"debug_view": …}` once took a plain
@@ -110,31 +120,35 @@ Three layers, in one data flow:
    `extra_tools`; `enable_tools` adds `TOOL_GROUPS` to that session's list (`scene`:
    `cameras`, `entities_on_screen`, `click_entity`, `aim_at`; `world`: `find_entities`,
    `inspect`, `set_value`; `time`: `time_control`, `step_frames`; `input`: `gamepad_input`,
-   `input_sequence`; `checks`: `game_assert`, `plan_check`; `report`: `annotate`, `utc_now`) and sends
+   `input_sequence`; `checks`: `game_assert`, `plan_check`; `report`: `annotate`, `utc_now`;
+   `human`: `post_instructions`, `read_notes`, `wait_for_human` — answering that the game was
+   built without `overlay`/`record` when it was) and sends
    `notifications/tools/list_changed`. Every tool stays *callable* whether listed or not
    (`call_tool` routes through the full router; only `list_tools` uses the session's
    filtered one) — a client that never refreshes its list loses nothing but the schema.
    `McpHarnessConfig::tool_profile` (`ToolProfile::Core` default, `With(groups/tools)`,
    `All`) sets the starting list. Schemas are compacted (`compact_schema`: no `$schema`,
-   `format`, `minimum: 0`; whitespace-collapsed descriptions) — the default `tools/list` is
-   ≈ 3k tokens, all 27 ≈ 6.5k. Each `GameTools` (one per MCP session) carries a `session` key
+   `format`, `minimum: 0`; whitespace-collapsed descriptions; keys of a `properties` table are
+   names and stay — a `format` argument once vanished) — the default `tools/list` is
+   ≈ 3k tokens, all 30 ≈ 7k. Each `GameTools` (one per MCP session) carries a `session` key
    (`mcp-<n>`) that it passes as `client` to `game/ui`, `game/screenshot/get` and
    `game/logs`, so their read-state is per session.
    Each tool's description (what the agent reads in `tools/list`) is a const in
    `mcp/descriptions.rs`; change it with the tool. The play tools (`enable_tools`, `logs`,
    `click_entity`, `aim_at`, world `wait_until`, `annotate`, `utc_now`) live in `mcp/play.rs`.
-   `utc_now` reads the process clock in the MCP handler (no `World`, so no BRP round trip).
+   `utc_now` reads the process clock in the MCP handler (no `World`, so no method call).
    `read_guide` serves the agent guides bundled into the binary at compile time
    (`include_str!` of `docs/agents/skills/playtest.md`, `docs/agents/skills/bugreport.md`,
    `AGENTS.md`, `README.md`) — whole document, one `## ` section by number/title prefix, or an
    index. A pure-MCP agent can read the playbook from the server itself, zero setup.
 
 `src/annotate.rs` owns the annotation pipeline as pure functions (anchors → allowlist →
-usvg parse → render); `src/lib.rs` owns `BevyMcpHarnessPlugin` + `McpHarnessConfig` (`build` = the two listeners +
-`install`, which adds everything else — split so the fuzz glue can install the methods
+usvg parse → render); `src/lib.rs` owns `BevyMcpHarnessPlugin` + `McpHarnessConfig` (`build` = the MCP listener (unless
+`mcp_listener: false`) + `install`, which adds everything else — split so the fuzz glue can install the methods
 without binding ports); `src/headless.rs` owns the render-less/offscreen support machinery;
 `src/fuzz.rs` (feature `fuzzing`, `#[doc(hidden)]`, not semver) is the test/fuzz glue:
-`BrpHarness` (the real methods in-process), `spawn_server`, the fuzz entry points, wrappers
+`BrpHarness` (the real methods in-process, through `dispatch::run`), `spawn_server` (a
+served app plus a `ServedApp` handle that calls its methods over the channel), the fuzz entry points, wrappers
 over internal validators. `examples/headless.rs` is the canonical host
 composition and the smoke-test fixture. Four demo games show the tools on real game shapes
 and are played over MCP by `tests/demos.rs`: `menu_ui` (menus, widgets, a scroll list,
@@ -149,10 +163,10 @@ the `physics` debug view: Avian3D bodies on a ramp, the barrel's collider a box.
 
 Both work after the plugin was added as a normal cargo dependency — no forking:
 
-- **Custom BRP methods**: `register_game_method(app, "game/x", system)` — one line per method
-  (warns when `RemoteMethods` is missing). `register_game_method_with_precondition` adds a
+- **Custom methods**: `register_game_method(app, "game/x", system)` — one line per method,
+  before or after the plugin. `register_game_method_with_precondition` adds a
   declared [`PreconditionFn`] (`fn(&World, params) -> Result<(), String>`) surfaced by the
-  `{prefix}/plan_check` pre-flight method + MCP `plan_check` tool, so an agent can verify an
+  `game/plan_check` pre-flight method + MCP `plan_check` tool, so an agent can verify an
   intended call sequence would pass before sending it (advisory — the method's own checks
   remain the source of truth). Handlers run in the main world with `&mut World` access. Must
   be called where `&mut App` lives (`main` after the plugin, or a later plugin). Gotcha:
@@ -161,8 +175,8 @@ Both work after the plugin was added as a normal cargo dependency — no forking
   `.single()`.
 - **Custom MCP tools**: `McpHarnessConfig::extra_tools: Vec<HarnessTool>`. `HarnessTool::new`
   generates the input schema from the args struct (schemars), deserializes/validates arguments
-  before invoking, and hands the callback a `BrpClient`. Conventional shape: the callback
-  proxies to the host's own custom BRP method. Returning `Ok(json)` serves compact JSON text
+  before invoking, and hands the callback a `HarnessClient`. Conventional shape: the callback
+  calls the host's own custom method. Returning `Ok(json)` serves compact JSON text
   content; `Err(msg)` becomes a tool error. The host needs `serde`, `schemars`, `serde_json`
   (and `rmcp` only to name rmcp types) as direct dependencies.
 
@@ -176,6 +190,9 @@ cargo run -q --example menu_ui                # also arena_2d, fps_3d, quest_3d:
 cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); --no-render: no GPU
 cargo run -q --example physics_3d --features physics_debug -- --offscreen   # the physics view's fixture
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
+cargo test --lib --features overlay,render_debug   # the overlay and record/replay tests (src/overlay/tests.rs, src/record/tests.rs)
+cargo run -q --example menu_ui --features overlay -- --record   # F1: the playtest overlay; the session under mcp_harness/sessions/
+cargo run -q --example menu_ui --features overlay -- --replay mcp_harness/sessions/<ms>   # same build only
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   cargo test --features render_debug,physics_debug --test render -- --ignored   # captures, lavapipe
 scripts/fuzz-<libfuzzer|honggfuzz|fuzzcheck|test-fuzz>.sh <brp|pure|mcp> [seconds]   # nightly + the driver
@@ -192,8 +209,7 @@ renders against pixel sets), `arbtest` (arbitrary bytes through the three fuzz t
 (replays `testing/fuzz/libfuzzer/seeds/` — add every fuzz finding there), `network` (the real
 listeners over loopback: malformed bodies, hostile tool arguments, broken sessions, foreign
 `Host`; `mcp_tools_do_what_they_say` checks every tool's effect against the app — extend it
-when a tool changes; it also pins the upstream BRP hole, so it fails when `bevy_remote`
-closes it), `demos` (builds the four demo games with `$CARGO build --example` and plays each
+when a tool changes; `mcp_refuses_requests_without_the_token`), `demos` (builds the four demo games with `$CARGO build --example` and plays each
 over MCP, render-less, checking every action against the game — the examples' doc comments
 are its script; `cargo test --all-targets` alone would leave a stale example binary; a demo
 is stopped with SIGINT, so an instrumented run writes its coverage), `render` (`#[ignore]`d:
@@ -204,7 +220,7 @@ Fuzz targets (`src/fuzz.rs`, run by four drivers under `testing/fuzz/` — libFu
 honggfuzz, fuzzcheck, test-fuzz/AFL++; ADR 0017; excluded from the package): `brp` (method
 calls + frames + a reset that must release everything), `pure` (validators, parsers, PNG
 crop/downscale) and `mcp` (the served app over loopback HTTP: tool calls, raw JSON-RPC,
-hostile headers, raw BRP bodies; every request answered within 20 s, a panic on any thread
+hostile headers and `Authorization` values (a request without the token must get 401); every request answered within 20 s, a panic on any thread
 aborts, the tools' own waits capped by `cap_waits`). honggfuzz is not vendored: its
 scripts pass `CFLAGS=-DTRUE=true` for current binutils, and the crate is pinned to the
 installed `cargo-hfuzz` (`=0.5.62`). CI: `ci.yml` (the tests above; its `render` job installs lavapipe —
@@ -217,31 +233,32 @@ reasons in `deny.toml`), `cache.yml` (builds the `mutants`, `fuzz`
 and `fuzz-<driver>` caches the scheduled jobs restore; keep their `env` equal).
 
 The example runs ~10 minutes (60 fps, exits at frame 36000), logs observation lines every 120
-frames, and brings up both surfaces. Drive it from another terminal:
+frames, and brings up the MCP listener. Drive it from another terminal, with the token (set
+`BEVY_MCP_HARNESS_TOKEN` when starting the example, or read `mcp_harness/mcp_token`):
 
 ```sh
-# BRP (plain JSON-RPC, POST any method):
-curl -s http://127.0.0.1:15702 -X POST -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"game/ui","params":{}}'
-
+TOKEN=$(cat mcp_harness/mcp_token)
 # MCP (Streamable HTTP with sessions — capture the session id from the initialize
-# response and send it as Mcp-Session-Id afterwards):
+# response and send it as Mcp-Session-Id afterwards; every request carries the token):
 SID=$(curl -si http://127.0.0.1:15710/mcp -X POST -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $TOKEN" \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26",
        "capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}' \
   | grep -i mcp-session-id | tr -d '\r' | awk '{print $2}')
 # then notifications/initialized + tools/list / tools/call with -H "Mcp-Session-Id: $SID"
+# A method directly: tools/call — there is no other door (ADR 0020).
 ```
 
-Verification checklist when touching a surface: `game/client_info` (mode flags), `game/ui`
+Verification checklist when touching a surface (the methods through their tools):
+`game/client_info` (mode flags), `game/ui`
 (dump lists the example button), `game/keyboard` (`{"key":"KeyW","pressed":true}` then watch the
 example's own log lines flip `KeyW pressed=true`), `game/screenshot` (clean error in no_render;
 PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unchanged frame
 still serves an image), `game/entities_on_screen` (the example's five meshes, `red_cube` left of
 center and `metal_sphere` right — render-less too), `debug_view` `depth` then `normals` with
 `--features render_debug -- --render` (both show the scene, neither is black). MCP:
-`tools/list` shows 13 tools (12 core + the example's `demo_button`; 28 after `enable_tools
+`tools/list` shows 13 tools (12 core + the example's `demo_button`; 31 after `enable_tools
 {"groups":["all"]}`), `tools/call
 demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"6"}` returns
 the Screenshots section, `tools/call annotate` with an anchored `<rect>` on a capture
@@ -252,20 +269,29 @@ not only the HUD) and in its window (the default), where a person and the agent 
 pointer.
 
 Operational notes for agent-driven sessions: run the example as a supervised background process
-and gate on port 15702 listening; **a stale process from a previous run holds the ports** — its
-BRP will answer and its MCP bind makes the new run log `AddrInUse` while the BRP ready-check
-passes against the *old* process. Kill it before concluding anything.
+and gate on the MCP port listening; **a stale process from a previous run holds the port** —
+the new run logs `AddrInUse` while the ready-check passes against the *old* process, which
+answers every call. Kill it before concluding anything. A background job of a
+non-interactive shell starts with SIGINT ignored, so bevy's Ctrl-C handler doesn't install
+("Skipping installing `Ctrl+C` handler") and SIGINT doesn't stop the game: restore SIGINT
+in the launcher, or the recorder's last lines are only flushed on a clean exit.
 
 ## Configuration (`McpHarnessConfig`)
 
-- Ports: BRP `bevy::remote::http::DEFAULT_PORT` (15702), MCP `DEFAULT_MCP_PORT` (15710).
-  **MCP must never bind 15703** — that is `bevy_remote`'s render-subapp BRP port (binding the
-  MCP listener there breaks the render app's BRP bind).
-- `--brp-port` / `--mcp-port` / `--no-render` are read by `McpHarnessConfig::from_env`
-  (client-flavored defaults) / `from_env_with_defaults(brp, mcp)` (servers with their own
-  conventions). Fleet isolation: a non-default `brp_port` captures into `screenshots/
-  client-<port>/` — hosts with their own screenshots convention call the public
-  `isolated_screenshots_dir(base, brp_port)` to get the same rule.
+- Port: MCP `DEFAULT_MCP_PORT` (15710). **MCP must never bind 15703** — that is
+  `bevy_remote`'s render-subapp BRP port, which a host adding `bevy_remote` binds.
+  `mcp_listener: false` (`--no-listener`) opens no port: the methods still run in-process
+  (the overlay, the recorder, tests).
+- `auth: McpAuth`: `Token` (default: `BEVY_MCP_HARNESS_TOKEN`, else a random token in
+  `mcp_harness/mcp_token`, 0600), `Fixed(String)`, `None` (no token — loopback only, any
+  local page can call it).
+- `--mcp-port` / `--no-render` / `--no-listener` (and, with `record`, `--record` /
+  `--replay <dir>`) are read by `McpHarnessConfig::from_env` /
+  `from_env_with_default_port(mcp)` (servers with their own conventions). Fleet isolation: a
+  non-default `mcp_port` captures into `screenshots/client-<port>/` — hosts with their own
+  screenshots convention call the public `isolated_screenshots_dir(base, mcp_port)` to get
+  the same rule.
+- `record: RecordMode` (feature `record`): `Off`, `Record { dir }`, `Replay { dir }`.
 - `offscreen: OffscreenMode`: `Owned(size)` = the harness owns the full headless stack
   (target + bootstrap UI camera + retarget chain + cursor overlay); `HostManaged(handle)` =
   the host keeps its own target/resource and machinery (for hosts whose headless code also
@@ -288,10 +314,9 @@ passes against the *old* process. Kill it before concluding anything.
   `hyper`, `h2`, `reqwest`, `axum`, `tower`, `bevy_mcp_harness::mcp`) are not captured,
   or reading the log would fill it. Without the layer `game/logs` errors with the line
   to add.
-- `method_prefix` (default `"game"`) renames the BRP methods (`server/state` on a dedicated
-  server); `disabled_tools` hides meaningless built-ins from `tools/list` and rejects calls.
+- `disabled_tools` hides meaningless built-ins from `tools/list` and rejects calls.
 - `extra_tools` + `register_game_method(app, "game/x", system)` for game-specific MCP tools
-  and BRP methods.
+  and methods.
 
 ## Headless support: what the plugin adds, and why
 
@@ -351,7 +376,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - **`game/keyboard` needs bevy's `serialize` feature** (this crate enables it): `KeyCode`
   variants deserialize by name through KeyCode's own serde impl.
 - **Keys and mouse buttons are injected as `KeyboardInput`/`MouseButtonInput` messages,
-  never written to `ButtonInput` directly.** BRP handlers run in `RemoteLast`; the next
+  never written to `ButtonInput` directly.** Methods run after `Last`; the next
   frame's `keyboard_input_system`/`mouse_button_input_system` call `clear()` in `PreUpdate`,
   so a direct `press()` is seen by `pressed()` only and `just_pressed` never fires (review_0001
   A01, confirmed by probe; covered by `keyboard_mock_produces_press_and_release_edges`).
@@ -390,7 +415,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   unchanged suppression of `game/ui` (keyed by client *and* filter — a filtered read and
   an unfiltered one are different views; one slot per client once let a `click_node`
   post-dump turn the agent's next `ui_tree` into a full dump), of `game/screenshot/get`,
-  and the `game/logs` cursor. BRP callers without `client` share the `""` slot.
+  and the `game/logs` cursor. Callers without `client` share the `""` slot.
 - **`game/ui` diffs** (`ui::ui_diff`) are keyed by entity id: `None` (→ full dump) on a
   row without an id, a duplicate id, or rows common to both dumps in a different order —
   render order is information, and a diff that can't express it must not be sent. An
@@ -530,7 +555,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   payload, the `entities` table and the `ui` rects in the same call. The poll serves that
   record and writes it to the sidecar. Reading them at the poll described a frame several
   later: on `arena_2d`, running, a box 34 px off the player. The deferred runners (plain
-  warm-up, debug views, physics) are in `Last` and requests in `RemoteLast`, both after
+  warm-up, debug views, physics) are in `Last` and requests in `HarnessDispatch`, both after
   `PostUpdate`, so the record and the render see the same propagated transforms and layout.
   A poll of a capture this process didn't take reads its sidecar, else the live world with
   `frame: null`.
@@ -576,8 +601,82 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   even for image targets — so without it no ray is cast and mesh/sprite picking never hits
   offscreen. UI picking doesn't need it).
 
+## Recording and the playtest overlay (features `record`, `overlay`; ADR 0019)
+
+- **A session** (`src/record/`) is `session.json` + `frames.jsonl`, a line per frame: the
+  real-time delta, `paused`/`speed` of `Time<Virtual>` as bevy's time update used them
+  (sampled in `First` after `TimeSystems`), the input the game saw (a person's and the
+  agent's mocks alike — after the overlay rewrote its own), entries (tool calls with `by`
+  `mcp`/`human`, minus pure reads — `game/notes`, `game/logs`, the polls; notes; the overlay
+  opening and closing; `record_message` messages) and every 60 frames the game's digest. The
+  line is flushed after the frame's tool calls (`HarnessDispatch`, after `DispatchRun`), on a
+  writer thread. `serde_json/float_roundtrip` is on with `record`: a digest read back one
+  ulp off was a divergence that wasn't there.
+- **Replay** (`--replay <dir>`) refuses another build (a hash of the executable), then per
+  frame, before `TimeSystems`: `ManualDuration(recorded dt)`, the recorded pause and speed,
+  live input dropped, the recorded input injected. Tool calls are not run again — their input
+  and time effects are already in the frame; `game/set` writes are not reproduced. It stops at
+  the first digest that differs (logging the differing keys) or at the end, and detaches:
+  live time and input from there. `src/record/tests.rs` records a game through the methods
+  (keys, a pause, a note) and replays it to the same `f32`; a changed game diverges at frame
+  60.
+- **Notes** (`game/note`, `game/notes`) are kept in a ring of 256 with a per-client read
+  cursor, recorded or not; a note snapshots its entities (reflected components, the game's
+  `describe_entity`). The overlay's are author `human`, presses on the agent's panel
+  `kind: press` with the button's `data-with`. A note's `frame` is the `FrameCount` (captures
+  use it too); the session's line index is one less for a note sent from the overlay.
+- **The overlay calls methods, never reaches around them**: pause/resume/step are
+  `game/time`, Capture is `game/screenshot` once per view this build has (plain, then
+  `depth`/`normals`/`wireframe` with `render_debug`, `physics` when available), one at a
+  time, each then polled with `game/screenshot/get` so its sidecar is written; the note is
+  `game/note` with the selection and the capture. All through `dispatch::run_as(…,
+  Some("human"))` in `HarnessDispatch`, so they are recorded like an agent's.
+- **The overlay's input is not the game's.** F1 is rewritten in `First` (`MessageMutator`,
+  the typed message and its `WindowEvent` copy) into `KeyCode::Unidentified`. While open:
+  mouse buttons off the overlay become `MouseButton::Other(u16::MAX)` (picking skips it; in
+  select mode a left press selects the nearest non-UI entity under the pointer, climbing to
+  a named ancestor), motion is zeroed, the wheel off the overlay zeroed, and
+  `ButtonInput<KeyCode/MouseButton>` are `reset_all` after `InputSystems` (text input reads
+  messages, so the note box types). Opening releases every held key and button with real
+  messages, and only releases are recorded while open (`OverlayHasInput`), so a replay
+  agrees on what is held after it closes. The agent pointer's clicks go to picking directly
+  (`PointerInput`), not through these rewrites.
+- **The overlay is not in captures or `game/ui`.** Every node under an overlay root carries
+  `HarnessUi` (`mark_overlay_nodes`), which `collect_rows` filters. While the overlay feature
+  is installed, `DeferPlainCaptures` makes a plain capture wait one frame, and the overlay
+  hides while `CaptureInFlight` exists (before visibility propagation), so the frame captured
+  is one where it is hidden — checked live: a capture with the overlay open is byte-identical
+  to one without.
+- **The agent's panel is loaded, not parsed in place.** `game/panel` writes the markup into
+  the `EmbeddedAssetRegistry` as `embedded://bevy_mcp_harness/panel/<seq>.html` (`.md` for
+  Markdown) and loads it through bevy_markup's loader — bevy_markup has no way to build a
+  template from a string. So includes resolve, under the loader's rules, **inside the
+  embedded source**: a partial at `embedded://bevy_mcp_harness/panel/x.html` includes; the
+  game's own files (the default source) can't be reached by path (`/fonts/README.md`,
+  `../../../fonts/README.md` both fail to load); `check_panel_sources` refuses any other
+  `scheme://` in a template tag, `src`/`href` or `url(…)`. Signals from the panel are
+  renamed `harness:panel:<name>` in `PreUpdate` after picking (`filter_signals`), and other
+  non-`harness:` signals from overlay nodes `harness:blocked:<name>`; the overlay acts only
+  on `harness:` signals from its own nodes. In Markdown a button must sit in a `<div>`: alone
+  on a line it is inline HTML in a paragraph, and bevy_markup builds a paragraph as text —
+  the button is gone without an error.
+- **The overlay's look**: its own stylesheet (`src/overlay/overlay.css`, embedded) and the
+  bundled Iosevka registered in `FontFamilies` as `bevy-mcp-harness-mono` — the game's
+  `DefaultStylesheet` and fonts are untouched. The agent's panel gets the same stylesheet.
+
 ## Known limitations
 
+- The playtest overlay (feature `overlay`) is a first version: the panel's hover signals and
+  keyboard activations are sent in `Update`, where the signal filter can't be ordered before a
+  game's readers (bevy_markup has no public set for them), so only pointer clicks and form
+  submits are certainly renamed before the game reads them. It takes F1, so with
+  `render_debug` bevy_dev_tools' F1 view cycling no longer reaches the game. Select mode
+  needs a picking backend for the game's entities (mesh/sprite picking); UI nodes are never
+  selected. In a window the overlay vanishes for the frames a capture takes. Whether an
+  `<img src>` in the panel can show a game asset (the default source) is untested.
+- Replay reproduces input, frame times, pauses and speed, not `game/set` writes or anything
+  outside the frame loop; a game with gameplay outside `FixedUpdate`-style determinism (an
+  unseeded RNG — use `RecordSeed` — or wall-clock reads) diverges, and the digest says where.
 - In a window, the agent and a person share one pointer (bevy_picking's `PointerId::Mouse`)
   and one left button: moving the real mouse over the window moves the agent's pointer.
   `click_node`/`click_entity` re-check the hover before pressing and refuse rather than
@@ -622,14 +721,20 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `transport-streamable-http-server` features) runs its own tokio runtime on a dedicated
   `mcp-server` thread — spawned in `start_mcp_server`, two worker threads, never `async` into
   Bevy.
-- `reqwest` (rustls, no default features) is the loopback HTTP client for MCP→BRP; keep it
-  dependency-light. One `reqwest::Client` per `BrpClient` (clones share its pool), with a
-  `BRP_CALL_TIMEOUT` (30 s) so a frozen app surfaces as an error instead of a hung tool call.
+- `async-channel` carries requests from the MCP thread to the dispatch, and each reply back;
+  `HarnessClient::call` waits at most `CALL_TIMEOUT` (30 s), so a frozen app surfaces as an
+  error instead of a hung tool call. `getrandom` makes the MCP token. `reqwest` is only the
+  `fuzzing` feature's loopback client (tests and fuzz targets).
+- `bevy_markup` (features `overlay` → `text-input`), a **path dependency** on `../bevy_markup`
+  while the overlay is an experiment: a checkout without that sibling doesn't resolve, with
+  or without the feature (cargo resolves optional path dependencies too), so CI and
+  `cargo package` need it published first. bevy_markup has this crate only as a
+  dev-dependency (no cycle).
 - `resvg` 0.50 (`text`, `system-fonts`; no `raster-images`) — the same line as bevy_markup's
   `svg` feature, so one copy when both are in a tree. Only `src/annotate.rs` uses it.
 - `image` 0.25 (`png` only) is the same line bevy_render pulls for screenshots — capture crops
   (`imageops::crop_imm`) and PNG encoding happen on the host side of the `ScreenshotCaptured`
   observer.
-- Host-facing extension API: `BrpClient`, `HarnessTool` (crate root). The host also
+- Host-facing extension API: `HarnessClient`, `HarnessTool` (crate root). The host also
   needs `serde` + `schemars` derives for its args structs — that is the only reason they are
   public-facing.

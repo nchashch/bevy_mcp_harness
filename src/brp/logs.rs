@@ -31,7 +31,10 @@ pub(crate) struct LogsParams {
 /// `{entries: [{seq, frame, level, target, message}], next, omitted, missed}`: `next` is the
 /// cursor (the newest `seq` seen), `omitted` the matches past `limit`, `missed` how many
 /// entries scrolled out of the buffer unread. The client's cursor moves to `next`.
-pub(crate) fn logs_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn logs_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> MethodResult {
     let params: LogsParams = parse_params(params.0)?;
     let client = client_key(params.client)?;
     let min_level = match params
@@ -54,7 +57,7 @@ pub(crate) fn logs_method(params: In<Option<serde_json::Value>>, world: &mut Wor
     };
     let limit = params.limit.unwrap_or(50).clamp(1, MAX_LOG_ENTRIES);
     let Some(buffer) = world.get_resource::<LogBuffer>().cloned() else {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "log capture is off: the host passes the harness's layer to LogPlugin — \
              `LogPlugin { custom_layer: bevy_mcp_harness::log_capture_layer, .. }`",
         ));

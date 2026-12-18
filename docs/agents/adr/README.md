@@ -42,7 +42,7 @@ everything learned from the first real host adoption (prototype_19 itself).
 | [0016](./0016-provenance-monospace-annotations-physics-view-strict-arguments.md) | Annotation provenance and a monospace font; the physics view's return; strict tool arguments | Accepted |
 | [0017](./0017-four-fuzz-drivers-mcp-target-sealed-findings.md) | Four fuzz drivers, an MCP target, sealed findings and build caches | Accepted |
 | [0018](./0018-shared-svg-sanitizer-crate.md) | A shared SVG sanitizer crate for bevy_markup and bevy_mcp_harness | Proposed |
-| [0019](./0019-human-playtest-overlay-and-session-recording.md) | A human playtest overlay and session recording ("centaur" mode) | Proposed |
-| [0020](./0020-mcp-only-own-dispatch-no-brp.md) | MCP only, on the harness's own dispatch; no harness methods on BRP | Proposed |
+| [0019](./0019-human-playtest-overlay-and-session-recording.md) | A human playtest overlay and session recording ("centaur" mode) | Accepted (first version) |
+| [0020](./0020-mcp-only-own-dispatch-no-brp.md) | MCP only, on the harness's own dispatch; no harness methods on BRP | Accepted |
 
 New records should be added to this index in the same commit that adds the file.

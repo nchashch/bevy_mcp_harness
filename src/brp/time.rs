@@ -117,10 +117,13 @@ pub(crate) struct TimeParams {
 ///   "cancelled", recorded: [{entity|resource, component, path, values}], errors}`.
 ///
 /// Every answer carries the status.
-pub(crate) fn time_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn time_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> MethodResult {
     let params: TimeParams = parse_params(params.0)?;
     if !world.contains_resource::<Time<Virtual>>() {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "this host has no TimePlugin: there is no game clock",
         ));
     }
@@ -162,7 +165,7 @@ pub(crate) fn time_method(params: In<Option<serde_json::Value>>, world: &mut Wor
     Ok(time_status(world))
 }
 
-fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
+fn start_step(world: &mut World, params: TimeParams) -> Result<(), MethodError> {
     use bevy::input::keyboard::KeyboardInput;
     if world
         .get_resource::<FrameStep>()
@@ -211,7 +214,7 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
             let first = resolved.read(world).map_err(invalid_params)?;
             Ok((resolved, vec![first]))
         })
-        .collect::<Result<Vec<_>, BrpError>>()?;
+        .collect::<Result<Vec<_>, MethodError>>()?;
     let until = params
         .until
         .map(|until| {
@@ -220,7 +223,7 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
             // Checks the op and the operand types now, on the current value.
             let current = value.read(world).map_err(invalid_params)?;
             crate::compare::compare_op(&op, &current, &until.value).map_err(invalid_params)?;
-            Ok::<_, BrpError>(StepCondition {
+            Ok::<_, MethodError>(StepCondition {
                 value,
                 op,
                 expected: until.value,
@@ -268,7 +271,7 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), BrpError> {
 fn parse_script(
     entries: Vec<serde_json::Value>,
     frames: u32,
-) -> Result<std::collections::VecDeque<ScriptedCall>, BrpError> {
+) -> Result<std::collections::VecDeque<ScriptedCall>, MethodError> {
     if entries.len() > MAX_SCRIPT_ENTRIES {
         return Err(invalid_params(format!(
             "inputs: at most {MAX_SCRIPT_ENTRIES} entries"

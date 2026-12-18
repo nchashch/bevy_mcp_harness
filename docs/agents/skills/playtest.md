@@ -17,7 +17,7 @@ game flow, its server, and its documentation-system conventions. Everything else
 applies to any Bevy app that hosts the plugin.
 
 **Default observation method: data, not pixels** (§6) — understand the world
-via `game/state`/`game/ui`/BRP queries; screenshot only when asked or when the
+via `game/state`/`game/ui`/`find_entities`/`inspect`; screenshot only when asked or when the
 thing under test is inherently visual. If the data surface is missing what you
 need, report the API gap rather than falling back to screenshots.
 
@@ -30,9 +30,9 @@ keyboard/mouse when the task explicitly targets them.
 
 | Process | Binary | Ports |
 |---|---|---|
-| App under test (headless agent host) | the host binary with `BevyMcpHarnessPlugin` configured | BRP HTTP :15702 · MCP :15710 (both configurable) |
+| App under test (headless agent host) | the host binary with `BevyMcpHarnessPlugin` configured | MCP :15710 (configurable; bearer token) — the harness's only port, no BRP |
 | Game server (if the game is client/server) | the host's server binary — it can host the harness too, on different ports | app-specific |
-| You (the agent) | shell + `curl`/python | talks to the app's BRP port |
+| You (the agent) | an MCP client (or a script speaking MCP with the token) | talks to the app's MCP port |
 
 In this repository the app under test is `cargo run -q --example headless`
 (render-less) or `cargo run -q --example headless -- --render` (rendered,
@@ -58,13 +58,14 @@ here, without trusting whatever launch line someone else used.
 | Composition | Configuration | Renders? | Screenshots? | Notes |
 |---|---|---|---|---|
 | Rendered headless | `offscreen: OffscreenMode::Owned(size)` | yes, into a shared offscreen texture | ✓ (crop, unchanged-suppression) | All cameras are retargeted into one texture; agent-cursor crosshair overlay is drawn into captures |
-| **Render-less headless** | `no_render: true` (typically with `OffscreenMode::Owned` too) | **no** (no Vulkan needed at all) | ✗ clean error — use `game/ui` + BRP queries | UI layout, `game/ui`, hover/clicks, input mocking all work; worlds/meshes never render |
+| **Render-less headless** | `no_render: true` (typically with `OffscreenMode::Owned` too) | **no** (no Vulkan needed at all) | ✗ clean error — use `game/ui` + `find_entities`/`inspect` | UI layout, `game/ui`, hover/clicks, input mocking all work; worlds/meshes never render |
 | Windowed | neither (default `McpHarnessConfig`) | real window | ✓ primary window | OS cursor is visible (no crosshair overlay); `game/mouse` targets the window's pixel space |
-| Fleet member | `--brp-port N --mcp-port N` (via `from_env`) | per above | ✓ (isolated `screenshots/client-N/` dir) | Many instances, one machine (§8) |
+| Fleet member | `--mcp-port N` (via `from_env`) | per above | ✓ (isolated `screenshots/client-N/` dir) | Many instances, one machine (§8) |
 
 Particularities worth remembering:
 
-- CLI flags `--brp-port N` / `--mcp-port N` / `--no-render` are read by
+- CLI flags `--mcp-port N` / `--no-render` / `--no-listener` (and `--record` /
+  `--replay <dir>` with the `record` feature) are read by
   `McpHarnessConfig::from_env` if the host opts into it. Reported flags in
   `game/client_info` are the **effective** ones — trust them over the launch
   line.
@@ -85,8 +86,8 @@ Particularities worth remembering:
   tests stale code. This bit us more than once.
 - The harness is a normal dependency of the host app — there is no feature gate
   in the harness itself. **The host decides** whether player-facing builds
-  include it (they never should: it is a cheat/debug surface, BRP is
-  unauthenticated, localhost bind only).
+  include it (they never should: it is a cheat/debug surface, localhost bind only,
+  behind a token).
 - The host's asset setup is its own concern (Bevy's usual `AssetPlugin` rules);
   nothing here needs special env vars.
 
@@ -95,10 +96,12 @@ Particularities worth remembering:
 ```sh
 LOG=/tmp/bevy-playtest; mkdir -p "$LOG"   # the redirects below fail if it's missing
 pkill -x <app-binary> 2>/dev/null; sleep 1
-ss -tlnp | grep -E ":15702|:15710"          # harness ports free?
+ss -tlnp | grep -E ":15710"                 # harness port free?
 
 # app under test — put a hard lifetime on it (timeout N) and keep N big enough
-# for the whole test; a dead app answers BRP with connection-refused (silent with -s)
+# for the whole test; a dead app answers with connection-refused (silent with -s).
+# Give it a token you know (otherwise read mcp_harness/mcp_token):
+export BEVY_MCP_HARNESS_TOKEN=$(head -c 24 /dev/urandom | base64)
 (timeout 300 cargo run -q --example headless > "$LOG/app.log" 2>&1 &)
 sleep 5
 
@@ -111,11 +114,15 @@ Hard rules learned the hard way:
 - **Never `pkill -f <partial-path>`** — the pattern can match your *own shell's*
   command line and kills the test command itself (no output, no log file). Use
   `pkill -x <exact-binary-name>`.
-- **Stale processes hold :15702/:15710.** Worse, a stale *old* process makes the
+- **Stale processes hold :15710.** Worse, a stale *old* process makes the
   port-based ready check pass while your freshly launched instance fails its own
-  MCP bind (`AddrInUse` in its log) — so your curls hit the **old binary** and
+  MCP bind (`AddrInUse` in its log) — so your calls hit the **old binary** and
   "your change did nothing". Always teardown first, verify with `ss`, and grep
   the fresh log for the MCP listening line.
+- A background job of a non-interactive shell starts with SIGINT *ignored*: bevy logs
+  "Skipping installing `Ctrl+C` handler" and SIGINT won't stop it. Stop it with SIGTERM,
+  or restore SIGINT in the launcher when a clean exit matters (a recorded session's last
+  lines).
 - `timeout N` kills the app at N seconds wall-clock *including your thinking
   time between tool calls*. Budget generously; restart if it expires mid-test.
 - Restart the app between test rounds unless you specifically want to test
@@ -130,18 +137,17 @@ Hard rules learned the hard way:
 tool list changed) — `scene` (`cameras`, `entities_on_screen`, `click_entity`, `aim_at`),
 `world` (`find_entities`, `inspect`, `set_value`), `time` (`time_control`,
 `step_frames`), `input` (`gamepad_input`, `input_sequence`), `checks` (`game_assert`,
-`plan_check`), `report` (`annotate`, `utc_now`), or `all`. `enable_tools {}` describes the groups without adding any. An
+`plan_check`), `report` (`annotate`, `utc_now`), `human` (`post_instructions`,
+`read_notes`, `wait_for_human` — §9a), or `all`. `enable_tools {}` describes the groups without adding any. An
 unlisted tool can still be called by name — a client that never refreshes its list loses
 nothing but the schema.
 
-JSON-RPC 2.0 over HTTP POST to the app's BRP port (default `http://127.0.0.1:15702`):
+Every tool calls one of the harness's methods (`game/*`), which run inside the game's
+frame; **MCP is the only way in** — the harness has no BRP (ADR 0020). From a script, speak
+MCP: `initialize`, then `tools/call`, each request with `Authorization: Bearer <token>` and
+the `Mcp-Session-Id` from `initialize` (AGENTS.md "Commands" has the curl recipe).
 
-```sh
-curl -s -m 6 http://127.0.0.1:15702 -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"game/state","params":{}}'
-```
-
-Custom `game/*` methods provided by the harness (the host may register more — §11):
+The methods (the host may register more — §11), with the tool that calls each:
 
 | Method | Params | Effect |
 |---|---|---|
@@ -151,7 +157,7 @@ Custom `game/*` methods provided by the harness (the host may register more — 
 | `game/cameras` | — | Lists camera entities with their **world** poses, order, and `parent` (a camera attached to a player body: move the parent) — the ids `game/screenshot {"camera": <id>}` accepts |
 | `game/screenshot` | `{"label":"..."}`, `{"crop":[x,y,w,h]}`, `{"camera":<id>}`, `{"max_dimension":640}`, `{"debug_view":"depth"\|"normals"\|"motion_vectors"\|"wireframe"\|...}`, `{"marks":true}` optional | Async capture; the file written into the configured screenshots dir is **always the full-resolution, uncropped frame** (persistent, never consumed — the human-browsable record, and the thing to annotate/embed in reports: coordinate tables map onto it 1:1). `crop` and `max_dimension` shape only the **served view** (`png_base64` — what you look at): `crop` saves only that sub-rect — same pixel space as `game/ui` rects — and `max_dimension` downscales the view's long edge (aspect preserved) — ~640 for overview checks costs ~4× fewer vision tokens; `crop` is applied before the resize so a cropped region keeps full effective resolution. `debug_view` renders debug overlays into the capture: `depth` / `normals` / `motion_vectors` / `wireframe` / `deferred*` / `depth_pyramid` (the `render_debug` feature), `physics` (Avian3D collider wireframes; the `physics_debug` feature) — the overlay + its prepass pipelines are applied deferred (a few warm-up frames) so the debug view appears on the FIRST capture; the camera restores after. `marks: true` numbers the on-screen entities (nearest first) and the clickable UI nodes on the served view — a coloured box per element with its number tagged above it — and the poll answers a `marks` table `[{mark, kind: "entity"\|"ui", entity, name/text, center, rect}]` (60 at most): point at "mark 4" instead of estimating coordinates, then `click_entity`/`click_node` it by `entity`. The file on disk stays unmarked |
 | `game/screenshot/get` | `{"path":"<from game/screenshot>"}`, `{"refresh":true}` optional | `{"ready":true,"png_base64":...,"path":...,"state":{...game/state...},"entities":[...],"alignment":{...}}` for the capture named by `path` (default: the most recent request's capture — pass `path` so a poll can never be answered with the previous capture while the new one encodes; `ready:false` until that file exists). The `state` is sampled at poll time, so every capture arrives with its ground truth attached — never OCR the HUD. `entities` is the per-frame entity-projection table (same as `game/entities_on_screen`, but for the captured frame). `alignment` says how the coordinate tables map onto the file (`png_size` — always the full-res capture, 1:1) and onto the served view (`view.coordinate_scale`, `view.crop`, `view.size`). The same payload is written to a `<capture>.json` sidecar next to the PNG, so the record is self-contained for post-hoc annotation. If the served view (after crop/downscale) is byte-identical to the last image served in full, responds `{"ready":true,"unchanged":true,"path","state","entities","alignment"}` WITHOUT `png_base64` — don't re-request; read the state (`refresh:true` forces the image). A crop or downscale of an unchanged frame is a new view and is served. The MCP `screenshot` tool returns all of this as a JSON text block followed by the image (text only when `unchanged`) |
-| `game/ui` | `{"clickable_only":true}`, `{"text_contains":"Play"}`, `{"refresh":true}` optional | Accessibility-tree-style UI dump: every visible UI node's `rect` `[x,y,w,h]` **in the same pixel space `game/mouse move_to` consumes** — the *visible* part: a row inside a scroll area is cut to it (`clipped: true`), and rows scrolled out of view are absent (scroll with `game/mouse` `wheel` to reveal them). Per row: its text (button labels), `clickable: true` on interactive nodes (classic `Interaction` holders and every `bevy_ui_widgets` widget), widget state — `name` (the entity's `Name`), `role` (`Button`, `CheckBox`, `Slider`, `TextInput`, …), `value` (a text field's contents, a slider's number), `checked`, `focused`, `disabled` —, `interaction` (`Pressed`\|`Hovered`\|`Idle`; driven by the harness on the offscreen target too), `pointer_hovered`, the hovered-entity set, and the mocked pointer's position. Back-to-front render order. Read this to decide *what to click and where* — and crop screenshots to these rects — instead of estimating from pixels. **Unchanged suppression and diffs**: a re-read whose filtered node list is identical to the previous one answers `{unchanged: true, node_count, pointer, hovered_entities}` WITHOUT `nodes`; one that changed answers `{diff: {added, removed, changed}, node_count, …}` when that is smaller than the list — `changed` and `added` are whole rows, `removed` entity ids, each added row has `after` (the row it follows; `null` = first). Re-reads after inputs are cheap; pass `refresh: true` to force a full dump (e.g. after losing the earlier one to context compaction). The previous dump is remembered per MCP session (BRP callers: pass `client`) and per filter. Filters: `clickable_only` is the find-the-button read; `text_contains` matches text or value, case-insensitively |
+| `game/ui` | `{"clickable_only":true}`, `{"text_contains":"Play"}`, `{"refresh":true}` optional | Accessibility-tree-style UI dump: every visible UI node's `rect` `[x,y,w,h]` **in the same pixel space `game/mouse move_to` consumes** — the *visible* part: a row inside a scroll area is cut to it (`clipped: true`), and rows scrolled out of view are absent (scroll with `game/mouse` `wheel` to reveal them). Per row: its text (button labels), `clickable: true` on interactive nodes (classic `Interaction` holders and every `bevy_ui_widgets` widget), widget state — `name` (the entity's `Name`), `role` (`Button`, `CheckBox`, `Slider`, `TextInput`, …), `value` (a text field's contents, a slider's number), `checked`, `focused`, `disabled` —, `interaction` (`Pressed`\|`Hovered`\|`Idle`; driven by the harness on the offscreen target too), `pointer_hovered`, the hovered-entity set, and the mocked pointer's position. Back-to-front render order. Read this to decide *what to click and where* — and crop screenshots to these rects — instead of estimating from pixels. **Unchanged suppression and diffs**: a re-read whose filtered node list is identical to the previous one answers `{unchanged: true, node_count, pointer, hovered_entities}` WITHOUT `nodes`; one that changed answers `{diff: {added, removed, changed}, node_count, …}` when that is smaller than the list — `changed` and `added` are whole rows, `removed` entity ids, each added row has `after` (the row it follows; `null` = first). Re-reads after inputs are cheap; pass `refresh: true` to force a full dump (e.g. after losing the earlier one to context compaction). The previous dump is remembered per MCP session and per filter. Filters: `clickable_only` is the find-the-button read; `text_contains` matches text or value, case-insensitively |
 | `game/gamepad` | see §4a | Device-level gamepad mock (buttons/axes); drives UI navigation |
 | `game/keyboard` | see §4b | Device-level keyboard mock: injected `KeyboardInput` messages → `ButtonInput<KeyCode>`/`ButtonInput<Key>`, `just_pressed` included; a held Shift applies (US layout) |
 | `game/type` (MCP `type_text`) | `{"text":"Bob 7!\n"}` | Types a whole string (≤ 2000 characters) as the key presses that produce it — Shift for capitals and `!@#…`, `\n` Enter, `\t` Tab, `\b` Backspace — all in one frame, each key's `just_pressed` once. Focus the field first (`click_node`); clear it with `\b`s |
@@ -167,21 +173,12 @@ Custom `game/*` methods provided by the harness (the host may register more — 
 | `game/annotate` + `game/annotate/get` (MCP `annotate`, group `report`) | `{"svg":"<rect x='{{e:enemy_0.x}}' …/>", "path":<capture>, "label":"annotated"}`; poll `{"path":<result>, "max_dimension", "crop"}` | Draws a checked SVG subset, positioned by anchors into the capture's sidecar tables, onto a copy of a capture: `<capture>-<label>.png` (+ the drawn `.svg`). The poll answers `ready:false` while it renders off-thread, then the image (view-shaped), `size` and `warnings` (text past an edge, or past the panel behind it). See §6a |
 | `utc_now` (MCP only, group `report`) | — | The current date and time in UTC from the game process's clock: `{utc: "2026-12-16 14:05:09 UTC", iso8601, unix_secs}`. For report dates and stamps when you have no shell — and instead of ever writing a time by hand. See §6a, §9 |
 | `plan_check` | `{"calls":["game/trigger",{"method":"game/input","params":{...}}]}` | Pre-flight check an intended call sequence: per-call `ok`/`reason` against **declared preconditions** (unknown methods reported with the registered list). Methods without a declared precondition report `ok: true, precondition: "none"` — the harness vouches only for what the host declared. See §10 step 6 |
+| `game/note` / `game/notes` (feature `record`; MCP `read_notes`) | `{"text":"…","entities":[ids],"capture":"<path>"}` / `{"from":"human"\|"agent"\|"all"}` | Notes at a frame, with snapshots of the entities they're about; `notes` answers what this session hasn't read yet. See §9a |
+| `game/panel` (feature `overlay`; MCP `post_instructions`) | `{"markup":"…","format":"markdown"}`, `{}`, `{"clear":true}` | Your panel in the person's playtest overlay. See §9a |
 | `game_assert` (MCP only) | `{"expectations":[{"source":"game_state","path":"hit_points","op":"eq","value":100},{"source":"game_ui","text_contains":"Paused"}]}` | **Declarative verification — write expectations instead of reading full dumps and reasoning over them.** ops: `eq`/`ne`/`gt`/`gte`/`lt`/`lte` (numeric-lenient) over a `path` into the payload, `exists`, and `text_contains` (game_ui, case-insensitive). Returns `{passed, passed_count, failed_count, failures: [{expectation, actual}], payloads}` — only the mismatches come back with actuals, so verification is one compact call. Pairs with `plan_check` (plan says "this should work"; assert says "it did") and `wait_until` (wait for it, then assert it) |
 
-Bevy builtins are **`world.*`-named** since 0.19.1 (`world.query`, `world.get_components`,
-`world.list_resources`, `world.get_resources`, `world.list_components`,
-`world.mutate_components`, `world.spawn_entity`, `world.insert_components`,
-`world.remove_components`, `world.reparent_entities`, `world.trigger_event`, …).
-`world.query` schema:
-
-```json
-{"data":{"components":["<exact::TypePath>", ...],"option":["<exact::TypePath>", ...]}}
-```
-
-→ array of `{"components":{"<path>":{...}},"entity":<id>}`. The `components`
-list = all must be present (and they are what gets fetched); `option` adds those
-*only when present*; `filter.with` filters presence without fetching.
+Bevy's own `world.*` methods (BRP) are not part of the harness. A host that adds
+`bevy_remote` itself has them on its own BRP port — the host's surface, not this one.
 
 ## 4. Input injection semantics
 
@@ -256,14 +253,13 @@ typing goes nowhere (a game bug worth reporting).
 Typical headless navigation loop: press a direction (e.g. `DPadUp`), release it,
 re-read `game/ui` to see which row the focus moved to, then press the confirm
 button (`South` is the near-universal confirm). Focused elements commonly draw a
-focus ring (`bevy_ui::Outline`) — BRP
-`world.query` with `"filter":{"with":["bevy_ui::ui_node::Outline"]}` finds the
-focused element if the app draws one.
+focus ring (`bevy_ui::Outline`) — `find_entities {"with":["Outline"]}` finds the
+focused element if the app draws one (and `game/ui` marks it `focused` for widgets).
 
 Whether a gamepad press moves focus depends on the app's bindings (bevy
 has `bevy_ui::FocusPolicy`, directional-navigation helpers, and input-crate
 `UiNavigate`-style actions; bevy's `bevy_ui::widget::Button` + `Interaction`
-pair is the minimum). If nothing moves: check with BRP what actions/bindings the
+pair is the minimum). If nothing moves: check with `inspect` what actions/bindings the
 app registered — this is an app-side gap, not a harness one. **[p19]**: the
 prototype binds `Cardinal::dpad()` to `UiNavigate` octants and South/Enter to
 `UiConfirm`, so DPad + South drive every menu — details in §12.
@@ -290,7 +286,7 @@ budget a release call, or use `{"reset":true}`.
 toggle on backtick, jump, pause on Escape). The mock injects the `KeyboardInput`
 message winit would send; bevy's `keyboard_input_system` applies it on the next
 frame's `PreUpdate`, so `Update` systems see the edge for exactly one frame.
-(Before review_0001 A01 the mock wrote `ButtonInput` directly from `RemoteLast`,
+(Before review_0001 A01 the mock wrote `ButtonInput` directly after `Last`,
 and the next frame's `clear()` wiped `just_pressed` before any reader ran —
 prototype_19 playtest 0021 F2.) A press and a release sent in the same frame (an
 `input_sequence` tap with no `ticks` between) read as `just_pressed` *and*
@@ -393,9 +389,9 @@ genuine synthetic OS input (a real uinput/Wayland device, indistinguishable from
 actual hardware to the app) — e.g. to close the loop on something ECS-level
 mocking can't test: OS-level behaviour (window focus, IME composition, key
 repeat, layouts and modifiers producing text). The
-harness's BRP/MCP surfaces work identically in a windowed host —
+harness's tools work identically in a windowed host —
 `game/state`, `game/screenshot` (falls back to the primary window when no
-offscreen target exists), `game/keyboard`/`game/gamepad`, all BRP queries;
+offscreen target exists), `game/keyboard`/`game/gamepad`, the world tools;
 `game/mouse` targets the window's pixel space (physical pixels, like the
 screenshot, on any display scale).
 
@@ -537,9 +533,9 @@ at, the enemy has moved. Stop the clock instead:
 Systems that read real (wall-clock) time aren't paused; `FixedUpdate` follows
 game time and is.
 
-## 5. Probing the world (BRP)
+## 5. Probing the world
 
-**Start with the MCP tools** — short type names, no BRP schema:
+**The world tools** (group `world`) — short type names, no schema to learn:
 `find_entities {"name_contains":"enemy"}` (or `{"with":["Player"]}`, `components:
 true` to list each entity's components) → `inspect {"entity":<id>}` (all reflected
 components, or `"components":["Transform"]`) → `inspect {"resource":"Score"}`, or
@@ -550,54 +546,24 @@ up a test situation directly instead of playing to it (teleport, refill health,
 skip to level 7). Only reflected types are visible (`#[derive(Reflect)]` +
 `#[reflect(Component)]`, registered); components the game didn't reflect are
 listed under `unreflected`. When a short name is ambiguous the error lists the
-full paths — pass one.
+full paths — pass one. Spawning and despawning are the game's own methods (§11).
 
-The raw BRP methods below remain for everything else (queries with filters,
-spawning, removing).
+**Serialization failure ≠ absence.** Components holding asset handles (`Mesh3d`,
+`RenderTarget`, …) can't be serialized (`Arc<StrongHandle>` lacks
+`ReflectSerialize`): they are listed but their value is an error, not missing.
+`Assets<Image>` / `Assets<Mesh>` are not reflected at all — count *entities*
+carrying handles instead.
 
-Type paths must be **exact and fully qualified**. When in doubt, grep the source:
-
-```sh
-grep -rn "pub struct Mesh3d" ~/.cargo/registry/src/*/bevy_mesh-0.20*/src/
-```
-
-Known-correct paths (bevy 0.19–0.20): `bevy_camera::camera::Camera`,
-`bevy_camera::camera::RenderTarget`, `bevy_camera::components::Camera3d`/`Camera2d`,
-`bevy_camera::projection::Projection`, `bevy_mesh::components::Mesh3d`,
-`bevy_pbr::mesh_material::MeshMaterial3d<bevy_pbr::pbr_material::StandardMaterial>`,
-`bevy_transform::components::transform::Transform`,
-`bevy_transform::components::global_transform::GlobalTransform`,
-`bevy_ecs::hierarchy::Children` (not `relationship::`),
-`bevy_ui::ui_node::ComputedNode`, `bevy_ui::focus::Interaction`,
-`bevy_ui::ui_transform::UiGlobalTransform`.
-
-**The single biggest trap: serialization failure ≠ absence.** Components holding
-asset handles (`Mesh3d`, `RenderTarget`, …) cannot BRP-serialize
-(`Arc<StrongHandle>` lacks `ReflectSerialize`) — they come back `null` in
-`world.query` and as errors in `world.get_components`. To decide "is component X
-present", call `world.get_components` with X listed explicitly and read the
-`errors` map:
-
-- `code:-23402 … did not register ReflectSerialize` → **present, unserializable**
-- `code:-23403 … not present in Entity` → genuinely absent
-
-`Assets<Image>` / `Assets<Mesh>` are not BRP-reflected at all — you cannot count
-asset stores; count *entities* carrying handles instead.
-
-Entity ids appear in **two formats**: BRP returns a large u64 bit-pattern, while
+Entity ids appear in **two formats**: the tools return a large u64 bit-pattern, while
 the app *log* prints `index+generation` form (`1224v1`). They are the same
-entity — e.g. BRP `8589933367` ≡ log `1224v1` (roughly `2^33 − 1225`). Don't
-conclude "different entity" when comparing a log line to a query result; convert
-via the ±index relationship instead.
-
-Rapid-fire BRP calls can transiently fail (empty body / `KeyError: 'result'`).
-Retry once after ~2s before concluding anything.
+entity — e.g. `8589933367` ≡ log `1224v1` (roughly `2^33 − 1225`). Don't
+conclude "different entity" when comparing a log line to a query result.
 
 ## 6. Screenshots
 
 **Screenshots are a last resort, not your eyes.** Understand the world through
 the structured data surfaces first: `game/state`, `game/ui` (labeled rects +
-text for everything on screen), and BRP's `world.query`/`world.get_components`.
+text for everything on screen), and `find_entities`/`inspect`.
 They are cheaper, exact, and stable in a way pixels never are (a vision model
 reading a rendered frame is the least reliable instrument in this toolbox).
 Take a screenshot **only** when:
@@ -606,9 +572,9 @@ Take a screenshot **only** when:
   particles, camera framing, UI compositing/layout. (Even then, `game/ui` is
   the right tool for UI *content*; pixels only answer "did it render right".)
 
-For gameplay, UI, and logic testing, plain MCP/BRP data should be sufficient —
+For gameplay, UI, and logic testing, the structured data should be sufficient —
 and if it isn't, **that's an API gap to report and fix** (a field missing from
-`game/state`, a query the dump doesn't expose — hosts add these via custom BRP
+`game/state`, a query the dump doesn't expose — hosts add these via custom
 methods, §11), not a reason to fall back to reading pixels. File the gap in
 your report (§9) instead of squelching it with screenshots.
 
@@ -781,10 +747,11 @@ not on a cropped/downscaled view (`alignment.view` documents a view's scale and 
 
 | Symptom | Cause | Recovery |
 |---|---|---|
-| Empty curl bodies | App dead (timeout expired) or malformed shell quoting | `ps aux \| grep -c "[<binary-name>]"`; rebuild the curl |
+| Empty bodies from a script | App dead (timeout expired) or malformed shell quoting | `ps aux \| grep -c "[<binary-name>]"`; rebuild the request |
+| HTTP 401 | No or wrong `Authorization: Bearer` token | The game's `BEVY_MCP_HARNESS_TOKEN`, or `mcp_harness/mcp_token` (`mcp_token-<port>` off the default port) |
 | Curls return nothing *and* app alive | **zsh doesn't word-split unquoted vars** — `H='-H …'; curl $H …` passes one giant arg | Always write literal URLs/headers in curls |
-| Fresh instance logs `mcp server stopped: AddrInUse` — **but BRP still answers** | A stale process from a previous run holds both ports; your port-based ready check passed against the *old* process and your curls are hitting *its* surfaces (your change will look like it "did nothing") | Kill the stale process (`pkill -x`), verify `ss` shows nothing, relaunch, confirm the fresh log's `mcp tool server listening` line |
-| `game/screenshot` errors "no rendering enabled" | Host configured `no_render` — correct behavior | Use `game/ui` + BRP queries, or relaunch rendered |
+| Fresh instance logs `mcp server stopped: AddrInUse` — **but the port still answers** | A stale process from a previous run holds the port; your port-based ready check passed against the *old* process and your calls are hitting *it* (your change will look like it "did nothing") | Kill the stale process (`pkill -x`), verify `ss` shows nothing, relaunch, confirm the fresh log's `mcp tool server listening` line |
+| `game/screenshot` errors "no rendering enabled" | Host configured `no_render` — correct behavior | Use `game/ui` + the world tools, or relaunch rendered |
 | `game/state` returns `{}` | The host registered no `state_snapshot` hook, and reflects no states or resources | Ask for the hook, or use `find_entities`/`inspect` on the game's own components |
 | `logs` errors "log capture is off" | The host's `LogPlugin` has no `custom_layer: bevy_mcp_harness::log_capture_layer` | Ask for it; meanwhile read the process's stderr |
 | A tool you expected isn't listed | It is in a group not yet enabled | `enable_tools {"groups":[…]}` (or call it by name anyway) |
@@ -796,21 +763,19 @@ not on a cropped/downscaled view (`alignment.view` documents a view's scale and 
 
 ## 8. Multi-instance / fleet testing
 
-Every extra headless instance past the first needs its own ports (the defaults
-are per-host singletons — a second instance on the defaults fails with
-`AddrInUse`):
+Every extra headless instance past the first needs its own port (the default
+is a per-host singleton — a second instance on it fails with `AddrInUse`):
 
 ```sh
-# instance N: BRP on 1600N, MCP on 1700N (via McpHarnessConfig::from_env flags)
-<app-binary> --brp-port 1600$N --mcp-port 1700$N
-# address instance N's BRP at http://127.0.0.1:1600$N (JSON-RPC POST, same methods)
+# instance N: MCP on 1700N (via McpHarnessConfig::from_env flags)
+BEVY_MCP_HARNESS_TOKEN=$TOKEN <app-binary> --mcp-port 1700$N
+# connect an MCP client to http://127.0.0.1:1700$N/mcp with the token
 ```
 
-A non-default BRP port also isolates captures into a per-instance
+A non-default port also isolates captures into a per-instance
 `screenshots/client-<port>/` dir (a shared dir would make one instance's
-`game/screenshot/get` return another's capture). Routing needs no proxy — BRP
-is stateless JSON-RPC POST, so "talk to instance N" is just addressing its
-port.
+`game/screenshot/get` return another's capture) and the generated token into
+`mcp_token-<port>`.
 
 A common fleet shape: one rendered host (the fleet's *eye* — screenshots on
 demand, including `{"camera": id}` captures) serving vision for many render-less
@@ -825,7 +790,7 @@ exactly this — see §12.
 ## 9. Reporting
 
 **Every run gets a report, no exceptions.** Any session where an app gets
-started, driven through the MCP/BRP tool API in any way, and then torn down — a
+started, driven through the tools in any way, and then torn down — a
 full formal state tour, a five-minute poke to sanity-check one thing, a
 targeted bug-reproduction pass, a one-off check while debugging something else —
 gets a filed report. "This was too small/informal to write up" is exactly the
@@ -869,9 +834,9 @@ the host repo):
 suspicions, things that looked odd but weren't chased down, open questions,
 anything that would help a *future* session pick up the thread faster — not
 only what got definitively proven. **Tool-API gaps belong here too**: if
-`game/state`/`game/ui`/BRP didn't expose something you needed to understand the
+`game/state`/`game/ui`/the world tools didn't expose something you needed to understand the
 world and you were tempted to read it off a screenshot instead (§6), write down
-exactly what was missing — those gaps get fixed (a custom BRP method on the host,
+exactly what was missing — those gaps get fixed (a custom method on the host,
 or an upgrade to the harness), and every one reported makes the data-first
 workflow cover more. Say what's uncertain as uncertain; don't inflate a hunch
 into a confirmed finding, but don't omit it either. Cross-reference earlier
@@ -894,6 +859,29 @@ If the host repo has a human-only documentation area, **never write into it** �
 reports go in the agent-facing area only. **[p19]** enforces this as
 `docs/humans/` (see §12).
 
+## 9a. Playing with a person (group `human`)
+
+A game built with the `overlay` feature has a playtest overlay a person opens with **F1**:
+it pauses the game, and the person can step frames, select things in the world, capture
+every debug view at once and write you a note. `enable_tools {"groups":["human"]}`:
+
+- `post_instructions {"markup":"…","format":"markdown"}` puts your panel in that overlay —
+  what to try, what to look at, buttons for their answer. A button with
+  `data-signal="name"` (and optional `data-with='{"k":1}'`) comes back to you as a note of
+  `kind: "press"`; it never reaches the game. In Markdown, put a button inside a `<div>`
+  (alone on a line it is dropped). `{}` reads the panel's state (`seen`: the person
+  opened the overlay since), `{"clear":true}` removes it.
+- `wait_for_human {"timeout_ms":120000}` blocks until the person sends a note or presses a
+  button; `read_notes` answers what this session hasn't read (`from`: `human`, `agent`,
+  `all`). A note carries its frame, the selected entities' components and the capture's
+  path (a PNG on disk with its `.json` sidecar of state, entities and UI for that frame —
+  `annotate` it for a report).
+- While the overlay is open your input tools still run, but the game sees none of the
+  person's input; it resumes when they close it (F1 or Close).
+- With `--record`, the whole session — their input, yours, every tool call and note — is
+  written under `mcp_harness/sessions/`; `--replay <dir>` plays it back in the same build.
+  Cite the session directory and frame in a report.
+
 ## 10. Practical flow summary
 
 1. Teardown (`pkill -x`), verify harness ports free (§2).
@@ -909,8 +897,8 @@ reports go in the agent-facing area only. **[p19]** enforces this as
    machine by failed calls.
 7. Drive with `game/gamepad`/`game/keyboard`/`game/mouse` (or one
    `input_sequence` call for choreography); verify with `game_assert`
-   expectations instead of re-reading full dumps; sample `game/state` and BRP
-   queries when you need the raw view. Screenshots only on explicit request or
+   expectations instead of re-reading full dumps; sample `game/state` and
+   `inspect` when you need the raw view. Screenshots only on explicit request or
    for inherently visual checks (§6) — `max_dimension: 640` for overview
    reads; report any data-surface gap you hit (§9).
 8. Something looks wrong — a click did nothing, a state never came? Read
@@ -941,11 +929,10 @@ For a game/app that wants to be drivable by this playbook:
 - Save states are the game's to implement: expose your own save/load as
   `game/save` + `game/load` methods and `extra_tools`, and an agent can retry from a
   set-up situation.
-- Add custom BRP methods for game-specific actions/queries (menu flows, spawns,
-  combat) — `game/state` + `game/ui` + `world.*` cover inspection; actions need
+- Add custom methods for game-specific actions/queries (menu flows, spawns,
+  combat) — `game/state` + `game/ui` + the world tools cover inspection; actions need
   your own methods. See `AGENTS.md` "Extension points".
-- Wrap the action-shaped ones as `extra_tools` MCP tools so a pure-MCP agent can
-  use them without knowing your BRP port layout.
+- Wrap them as `extra_tools` MCP tools: MCP is the only way an agent reaches them.
 - Use `bevy_ui_widgets` widgets (or classic `Interaction` buttons) so `game/ui`
   reports them `clickable` with their state, and give each a `Name` — agents
   click `"name_field"` far more reliably than a guessed label.

@@ -58,12 +58,12 @@ pub(crate) struct PhysicsRestore {
 }
 
 /// Why this host can't draw the physics view, or `Ok`.
-pub(crate) fn check_available(world: &World) -> Result<(), BrpError> {
+pub(crate) fn check_available(world: &World) -> Result<(), MethodError> {
     let has_group = world
         .get_resource::<GizmoConfigStore>()
         .is_some_and(|store| store.get_config::<PhysicsGizmos>().is_some());
     if !has_group {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "debug_view \"physics\" draws the game's own avian3d debug renderer, and this game \
              doesn't add it: add `avian3d::prelude::PhysicsDebugPlugin` to the app (avian3d \
              0.8, the version bevy_mcp_harness is built with), and to keep the collider gizmos \
@@ -90,7 +90,7 @@ pub(crate) fn check_available(world: &World) -> Result<(), BrpError> {
     .filter_map(|(name, present)| (!present).then_some(name))
     .collect();
     if !missing.is_empty() {
-        return Err(BrpError::internal(format!(
+        return Err(MethodError::internal(format!(
             "debug_view \"physics\": the game has avian3d's PhysicsDebugPlugin but no physics \
              running (missing {}; add `PhysicsPlugins`) — drawing would fail avian's own systems",
             missing.join(", ")
@@ -126,7 +126,7 @@ fn write_gizmos(world: &mut World, settings: HostGizmos) {
 
 /// Starts a physics capture into `path`: checks the host can draw it, turns the gizmos on
 /// (a collider colour only if the host set none) and leaves the capture to [`runner`].
-pub(crate) fn begin_capture(world: &mut World, path: PathBuf) -> Result<(), BrpError> {
+pub(crate) fn begin_capture(world: &mut World, path: PathBuf) -> Result<(), MethodError> {
     check_available(world)?;
     // A capture still pending or not yet restored has already changed the settings: what to
     // put back is what it saved, not what is in the store now.
@@ -135,7 +135,7 @@ pub(crate) fn begin_capture(world: &mut World, path: PathBuf) -> Result<(), BrpE
         .map(|pending| pending.host)
         .or_else(|| world.get_resource::<PhysicsRestore>().map(|r| r.host))
         .or_else(|| host_gizmos(world))
-        .ok_or_else(|| BrpError::internal("the PhysicsGizmos group disappeared"))?;
+        .ok_or_else(|| MethodError::internal("the PhysicsGizmos group disappeared"))?;
     write_gizmos(
         world,
         HostGizmos {

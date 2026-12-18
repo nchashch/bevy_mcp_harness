@@ -1,0 +1,99 @@
+html {
+  color: #e6e6e6;
+  font-family: bevy-mcp-harness-mono;
+  font-size: 14px;
+  background-color: #101418;
+  border: 2px solid #3a4a5a;
+  border-radius: 6px;
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+h1, h2, h3 {
+  color: #7fdbff;
+  font-weight: bold;
+}
+
+strong {
+  font-weight: bold;
+}
+
+.bar {
+  flex-direction: row;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.title {
+  color: #f0b429;
+  font-weight: bold;
+}
+
+.agent .title {
+  color: #7fdbff;
+}
+
+.state {
+  color: #9aa6b2;
+}
+
+.row {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+form {
+  gap: 6px;
+}
+
+.label {
+  color: #7fdbff;
+}
+
+.chip {
+  color: #101418;
+  background-color: #7fdbff;
+  border-radius: 4px;
+  padding: 1px 6px;
+}
+
+.hint {
+  color: #9aa6b2;
+  font-style: italic;
+}
+
+.error {
+  color: #ff7b72;
+}
+
+button {
+  color: #f0b429;
+  background-color: #1c232b;
+  border: 1px solid #3a4a5a;
+  border-radius: 4px;
+  padding: 3px 10px;
+}
+
+button:hover {
+  border-color: #f0b429;
+}
+
+button.on {
+  color: #101418;
+  background-color: #f0b429;
+}
+
+input {
+  color: #ffffff;
+  background-color: #1c232b;
+  border: 1px solid #3a4a5a;
+  border-radius: 4px;
+  padding: 4px 8px;
+  width: 340px;
+}
+
+input:focus-visible {
+  border-color: #7fdbff;
+}

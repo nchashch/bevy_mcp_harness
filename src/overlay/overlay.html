@@ -1,0 +1,27 @@
+<div class="bar">
+  <p class="title">Playtest</p>
+  <p class="state">frame {{ frame }} · {% if paused %}paused{% else %}running{% endif %}{% if recording %} · recording{% endif %}</p>
+</div>
+<div class="row">
+  {% if paused %}
+  <button id="resume" data-on-click="harness:resume">Resume</button>
+  {% else %}
+  <button id="pause" data-on-click="harness:pause">Pause</button>
+  {% endif %}
+  <button id="step" data-on-click="harness:step">Step</button>
+  <button id="select" class="{% if select %}on{% endif %}" data-on-click="harness:select">Select</button>
+  <button id="capture" data-on-click="harness:capture">Capture</button>
+  <button id="close" data-on-click="harness:close">Close</button>
+</div>
+{% if select %}
+<p class="hint">Click things in the game to select them; click again to drop one.</p>
+{% endif %}
+{% if selected %}
+<div class="row">
+  <p class="label">About:</p>
+  {% for name in selected %}<p class="chip">{{ name }}</p>{% endfor %}
+  <button id="clear-selection" data-on-click="harness:clear-selection">Clear</button>
+</div>
+{% endif %}
+{% if capture %}<p class="hint">{{ capture }}</p>{% endif %}
+{% if status %}<p class="hint">{{ status }}</p>{% endif %}

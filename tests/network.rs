@@ -1,9 +1,10 @@
-//! The two network surfaces, attacked over real loopback HTTP: a served app
-//! (`bevy_mcp_harness::fuzz::spawn_server` — the full plugin, both listeners, a frame loop) gets
-//! malformed BRP bodies, hostile params, hostile MCP tool arguments and broken MCP sessions, and
+//! The network surface, attacked over real loopback HTTP: a served app
+//! (`bevy_mcp_harness::fuzz::spawn_server` — the full plugin, its MCP listener, a frame loop)
+//! gets requests without the token, hostile MCP tool arguments and broken MCP sessions, and
 //! must answer every request and keep running. The in-process suites (`brp_robustness`,
-//! `mcp_properties`) cover the handlers; this covers what sits in front of them — the HTTP
-//! servers, JSON-RPC framing, rmcp's argument deserialization and the MCP→BRP proxy.
+//! `mcp_properties`) cover the handlers; this covers what sits in front of them — the bearer
+//! token, the HTTP server, JSON-RPC framing, rmcp's argument deserialization and the
+//! MCP→method dispatch (ADR 0020).
 //!
 //! One server per test binary (ports picked free at start); every test talks to it.
 
@@ -16,11 +17,12 @@ use serde_json::{Value, json};
 
 /// Built-in tools a session lists at first (`ToolProfile::Core`), and in all.
 const CORE_TOOLS: usize = 12;
-const BUILTIN_TOOLS: usize = 27;
+const BUILTIN_TOOLS: usize = 30;
 
 struct Server {
-    brp: String,
     mcp: String,
+    /// The served app's methods, called in-process (the app's own view of a tool's effect).
+    app: fuzz::ServedApp,
 }
 
 fn free_port() -> u16 {
@@ -37,37 +39,25 @@ fn server() -> &'static Server {
 
 /// A served app of its own, up and answering.
 fn start_server() -> Server {
-    {
-        let (brp_port, mcp_port) = (free_port(), free_port());
-        fuzz::spawn_server(brp_port, mcp_port);
-        let server = Server {
-            brp: format!("http://127.0.0.1:{brp_port}"),
-            mcp: format!("http://127.0.0.1:{mcp_port}/mcp"),
-        };
-        // On its own thread: the first caller may already be inside a runtime (`Mcp::connect`),
-        // and a runtime can't block inside another.
-        let (brp, mcp) = (server.brp.clone(), server.mcp.clone());
-        std::thread::spawn(move || {
-            runtime().block_on(async {
-                let server = Server { brp, mcp };
-                let client = reqwest::Client::new();
-                for _ in 0..600 {
-                    let brp_up = brp_call(&client, &server.brp, "game/client_info", json!({}))
-                        .await
-                        .is_ok_and(|v| v.get("result").is_some());
-                    let mcp_up = client.get(&server.mcp).send().await.is_ok();
-                    if brp_up && mcp_up {
-                        return;
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                panic!("the served app did not come up within 60 s");
-            })
-        })
-        .join()
-        .expect("the served app came up");
-        server
+    let mcp_port = free_port();
+    let app = fuzz::spawn_server(mcp_port);
+    let server = Server {
+        mcp: format!("http://127.0.0.1:{mcp_port}/mcp"),
+        app,
+    };
+    assert!(
+        server.app.call("game/client_info", json!({})).is_ok(),
+        "the served app answers its methods"
+    );
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::net::TcpStream::connect(("127.0.0.1", mcp_port)).is_err() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the MCP listener did not come up within 60 s"
+        );
+        std::thread::sleep(Duration::from_millis(50));
     }
+    server
 }
 
 fn runtime() -> tokio::runtime::Runtime {
@@ -84,21 +74,6 @@ fn client() -> reqwest::Client {
         .expect("http client")
 }
 
-async fn brp_call(
-    client: &reqwest::Client,
-    url: &str,
-    method: &str,
-    params: Value,
-) -> reqwest::Result<Value> {
-    client
-        .post(url)
-        .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
-        .send()
-        .await?
-        .json()
-        .await
-}
-
 /// Deterministic pseudo-random bytes (xorshift), so a failure reproduces.
 fn bytes(seed: u64, len: usize) -> Vec<u8> {
     let mut state = seed | 1;
@@ -112,120 +87,64 @@ fn bytes(seed: u64, len: usize) -> Vec<u8> {
         .collect()
 }
 
-async fn assert_app_alive(client: &reqwest::Client) {
-    let info = brp_call(client, &server().brp, "game/client_info", json!({}))
-        .await
-        .expect("BRP still answers");
-    assert!(info["result"].is_object(), "{info}");
+fn assert_app_alive() {
+    let info = server()
+        .app
+        .call("game/client_info", json!({}))
+        .expect("the app still answers");
+    assert!(info.is_object(), "{info}");
 }
 
 // ---------------------------------------------------------------------------
-// BRP over HTTP
+// The bearer token (ADR 0020)
 // ---------------------------------------------------------------------------
 
+/// Without the token, or with a wrong one, every request is 401 before rmcp reads it: the
+/// blind cross-origin `text/plain` POST a web page can send included. (Until ADR 0020 that
+/// POST drove BRP: `bevy_remote` checks no `Content-Type`, `Origin` or `Host`.)
 #[test]
-fn brp_answers_malformed_bodies_and_keeps_running() {
+fn mcp_refuses_requests_without_the_token() {
     let server = server();
     runtime().block_on(async {
         let client = client();
-        let deep = "[".repeat(100_000);
-        let bodies: Vec<Vec<u8>> = vec![
-            b"".to_vec(),
-            b"{".to_vec(),
-            b"null".to_vec(),
-            b"[]".to_vec(),
-            b"[1, 2, 3]".to_vec(),
-            br#"{"jsonrpc":"2.0"}"#.to_vec(),
-            br#"{"jsonrpc":"2.0","id":1,"method":5}"#.to_vec(),
-            br#"{"jsonrpc":"2.0","id":1,"method":"game/keyboard","params":"KeyW"}"#.to_vec(),
-            br#"{"jsonrpc":"2.0","id":{"x":[1]},"method":"game/state"}"#.to_vec(),
-            deep.into_bytes(),
-            bytes(7, 4096),
-            vec![0xff; 1024],
-        ];
-        for body in bodies {
-            let preview = String::from_utf8_lossy(&body[..body.len().min(40)]).into_owned();
-            let response = client
-                .post(&server.brp)
-                .header("Content-Type", "application/json")
-                .body(body)
-                .send()
-                .await
-                .unwrap_or_else(|err| panic!("no answer to {preview:?}: {err}"));
-            let _ = response.bytes().await;
-            assert_app_alive(&client).await;
-        }
-    });
-}
-
-#[test]
-fn brp_methods_survive_hostile_params_over_http() {
-    let server = server();
-    runtime().block_on(async {
-        let client = client();
-        let methods = [
-            "game/state",
-            "game/client_info",
-            "game/cameras",
-            "game/entities_on_screen",
-            "game/screenshot",
-            "game/screenshot/get",
-            "game/ui",
-            "game/gamepad",
-            "game/keyboard",
-            "game/mouse",
-            "game/plan_check",
-            "game/nope",
-        ];
-        for seed in 0..240u64 {
-            let data = bytes(seed + 1, 512);
-            let mut u = Unstructured::new(&data);
-            let method = methods[seed as usize % methods.len()];
-            let params = fuzz::arbitrary_params(&mut u)
-                .unwrap_or(None)
-                .unwrap_or(Value::Null);
-            let answer = brp_call(&client, &server.brp, method, params.clone())
-                .await
-                .unwrap_or_else(|err| panic!("{method} {params}: no answer ({err})"));
-            assert!(
-                answer.get("result").is_some() ^ answer.get("error").is_some(),
-                "{method} {params}: {answer}"
-            );
-        }
-        for device in [
-            ("game/keyboard", json!({"reset": true})),
-            ("game/mouse", json!({"input": "reset"})),
-            ("game/gamepad", json!({"input": "reset"})),
+        let initialize = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-03-26", "capabilities": {},
+            "clientInfo": {"name": "network-test", "version": "0"},
+        }});
+        let accept = "application/json, text/event-stream";
+        for authorization in [
+            None,
+            Some("Bearer wrong-token".to_owned()),
+            Some(format!("Bearer {}x", fuzz::SERVED_TOKEN)),
+            Some(fuzz::SERVED_TOKEN.to_owned()),
+            Some(format!("Basic {}", fuzz::SERVED_TOKEN)),
+            Some("Bearer ".to_owned()),
         ] {
-            brp_call(&client, &server.brp, device.0, device.1)
-                .await
-                .unwrap();
+            let mut request = client
+                .post(&server.mcp)
+                .header("Accept", accept)
+                .json(&initialize);
+            if let Some(value) = &authorization {
+                request = request.header("Authorization", value);
+            }
+            let response = request.send().await.unwrap();
+            assert_eq!(response.status().as_u16(), 401, "{authorization:?}");
+            assert!(response.headers().get("mcp-session-id").is_none());
         }
-        assert_app_alive(&client).await;
-    });
-}
-
-/// The known upstream hole (README, "Security"): `bevy_remote` checks no `Content-Type` and no
-/// `Host`, so a page in the developer's browser can POST to it blind. If this starts failing,
-/// bevy_remote closed the hole — update the README and AGENTS.md.
-#[test]
-fn brp_still_accepts_cross_origin_text_plain() {
-    let server = server();
-    runtime().block_on(async {
-        let answer: Value = client()
-            .post(&server.brp)
+        let blind = client
+            .post(&server.mcp)
             .header("Content-Type", "text/plain")
-            .header("Host", "evil.example")
             .header("Origin", "http://evil.example")
-            .body(r#"{"jsonrpc":"2.0","id":1,"method":"game/client_info"}"#)
+            .body(initialize.to_string())
             .send()
             .await
-            .unwrap()
-            .json()
-            .await
             .unwrap();
-        assert!(answer["result"].is_object(), "{answer}");
+        assert_eq!(blind.status().as_u16(), 401);
+        // With the token, the same request opens a session.
+        let mut mcp = Mcp::connect().await;
+        assert_eq!(mcp.tools().await.len(), CORE_TOOLS);
     });
+    assert_app_alive();
 }
 
 // ---------------------------------------------------------------------------
@@ -264,6 +183,7 @@ impl Mcp {
         let url = url.to_owned();
         let response = client
             .post(&url)
+            .bearer_auth(fuzz::SERVED_TOKEN)
             .header("Accept", "application/json, text/event-stream")
             .json(
                 &json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
@@ -306,6 +226,7 @@ impl Mcp {
     async fn post(&self, body: Value) -> reqwest::Response {
         self.client
             .post(&self.url)
+            .bearer_auth(fuzz::SERVED_TOKEN)
             .header("Accept", "application/json, text/event-stream")
             .header("Mcp-Session-Id", &self.session)
             .json(&body)
@@ -408,7 +329,7 @@ fn mcp_tools_answer_wrong_typed_arguments() {
             }
         }
         assert_eq!(mcp.tools().await.len(), BUILTIN_TOOLS, "still serving");
-        assert_app_alive(&mcp.client).await;
+        assert_app_alive();
     });
 }
 
@@ -438,7 +359,7 @@ fn mcp_tools_answer_arbitrary_arguments() {
             .request("tools/call", json!({"name": "nope", "arguments": {}}))
             .await;
         assert!(unknown.get("error").is_some(), "{unknown}");
-        assert_app_alive(&mcp.client).await;
+        assert_app_alive();
     });
 }
 
@@ -453,6 +374,7 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
         // DNS rebinding: a request naming another host is refused (rmcp `allowed_hosts`).
         let foreign = client
             .post(&server.mcp)
+            .bearer_auth(fuzz::SERVED_TOKEN)
             .header("Host", "evil.example")
             .header("Accept", "application/json, text/event-stream")
             .json(&call)
@@ -465,6 +387,7 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
         let accept = "application/json, text/event-stream";
         let no_session = client
             .post(&server.mcp)
+            .bearer_auth(fuzz::SERVED_TOKEN)
             .header("Accept", accept)
             .json(&call)
             .send()
@@ -473,6 +396,7 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
         assert!((400..500).contains(&status(no_session)));
         let bogus = client
             .post(&server.mcp)
+            .bearer_auth(fuzz::SERVED_TOKEN)
             .header("Accept", accept)
             .header("Mcp-Session-Id", "not-a-session")
             .json(&call)
@@ -488,6 +412,7 @@ fn mcp_rejects_broken_sessions_and_foreign_hosts() {
         ] {
             let response = client
                 .post(&server.mcp)
+                .bearer_auth(fuzz::SERVED_TOKEN)
                 .header("Accept", accept)
                 .header("Content-Type", "application/json")
                 .body(body)
@@ -519,7 +444,7 @@ async fn tool(mcp: &mut Mcp, name: &str, arguments: Value) -> Value {
 }
 
 /// Each tool does what its description says, checked against the served app's own state
-/// (BRP). The other network tests only check that tools answer well-formed; this one checks
+/// (its methods, called in-process). The other network tests only check that tools answer well-formed; this one checks
 /// they answer *correctly*. The first mutation run of `mcp.rs` found every tool handler could
 /// be replaced by `Ok(Default::default())` without a test failing. A private server: the
 /// other tests send random input to the shared one concurrently.
@@ -528,10 +453,9 @@ fn mcp_tools_do_what_they_say() {
     let server = start_server();
     runtime().block_on(async {
         let mut mcp = Mcp::connect_to(&server.mcp).await;
-        let http = client();
-        let brp = |method: &'static str, params: Value| {
-            let (http, url) = (http.clone(), server.brp.clone());
-            async move { brp_call(&http, &url, method, params).await.unwrap()["result"].clone() }
+        let call = |method: &'static str, params: Value| {
+            let answer = server.app.call(method, params).unwrap();
+            async move { answer }
         };
 
         // Tool groups: unlisted tools answer by name; enable_tools lists them and says so once.
@@ -716,8 +640,8 @@ fn mcp_tools_do_what_they_say() {
         )
         .await;
         assert_eq!(sequence["steps_executed"], json!(2), "{sequence}");
-        assert_eq!(brp("game/keyboard", json!({"reset": true})).await["released"], json!(2));
-        assert_eq!(brp("game/gamepad", json!({"input": "reset"})).await["released"], json!(1));
+        assert_eq!(call("game/keyboard", json!({"reset": true})).await["released"], json!(2));
+        assert_eq!(call("game/gamepad", json!({"input": "reset"})).await["released"], json!(1));
 
         let moved = tool(&mut mcp, "mouse_input", json!({"input": "move_to", "x": 10, "y": 20})).await;
         assert_eq!((moved["x"].as_f64(), moved["y"].as_f64()), (Some(10.0), Some(20.0)));
@@ -763,7 +687,7 @@ fn mcp_tools_do_what_they_say() {
         // Typing: every key it pressed is released again.
         let typed = tool(&mut mcp, "type_text", json!({"text": "Hi, 7!"})).await;
         assert_eq!(typed["typed"], json!(6), "{typed}");
-        assert_eq!(brp("game/keyboard", json!({"reset": true})).await["released"], json!(0));
+        assert_eq!(call("game/keyboard", json!({"reset": true})).await["released"], json!(0));
 
         // The clock: paused, held keys move nothing; a step advances exactly N frames of
         // frame_ms each, with the held key down for exactly those frames.

@@ -605,6 +605,9 @@ fn compacted_schemas_keep_what_an_agent_needs() {
         "properties": {
             "frames": {"type": ["integer", "null"], "format": "uint32", "minimum": 0, "description": "Frames\n    to advance."},
             "speed": {"type": "number", "minimum": 0.5},
+            // Properties named like keywords are names: kept.
+            "format": {"type": ["string", "null"], "description": "html or markdown"},
+            "minimum": {"type": "integer"},
         },
         "required": ["frames"],
     });
@@ -616,6 +619,8 @@ fn compacted_schemas_keep_what_an_agent_needs() {
             "properties": {
                 "frames": {"type": ["integer", "null"], "description": "Frames to advance."},
                 "speed": {"type": "number", "minimum": 0.5},
+                "format": {"type": ["string", "null"], "description": "html or markdown"},
+                "minimum": {"type": "integer"},
             },
             "required": ["frames"],
         })

@@ -51,6 +51,11 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
         &["game_assert", "plan_check"],
     ),
     (
+        "human",
+        "work with a human playtester: post a panel in their in-game overlay (F1), read their notes, wait for them",
+        &["post_instructions", "read_notes", "wait_for_human"],
+    ),
+    (
         "report",
         "draw boxes, arrows and text on a screenshot, anchored to entities and UI, for a human; the current time in UTC",
         &["annotate", "utc_now"],
@@ -86,7 +91,7 @@ pub(crate) fn builtin_tools() -> impl Iterator<Item = &'static str> {
 /// The `enable_tools` tool's parameters.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct EnableToolsParams {
-    /// Groups to list: `scene`, `world`, `time`, `input`, `checks`, or `all`. Omit to just
+    /// Groups to list: `scene`, `world`, `time`, `input`, `checks`, `report`, `human`, or `all`. Omit to just
     /// see the groups.
     pub groups: Option<Vec<String>>,
 }
@@ -104,6 +109,48 @@ pub struct LogsParams {
     pub since: Option<u64>,
     /// Most entries to return (default 50, at most 500); the newest are kept.
     pub limit: Option<u32>,
+}
+
+/// The `post_instructions` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct PostInstructionsParams {
+    /// The panel's markup: HTML (default) or Markdown.
+    pub markup: Option<String>,
+    /// `html` (default) or `markdown`.
+    pub format: Option<String>,
+    /// Take the panel down instead.
+    pub clear: Option<bool>,
+}
+
+/// The `read_notes` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct ReadNotesParams {
+    /// Whose notes: `human` (default), `agent`, or `all`.
+    pub from: Option<String>,
+}
+
+/// The `wait_for_human` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct WaitForHumanParams {
+    /// How long to wait (default 120000 ms, at most 600000).
+    pub timeout_ms: Option<u64>,
+}
+
+/// A `game/panel` or `game/notes` call that failed because the game has no such method: built
+/// without the feature.
+fn feature_missing(err: ErrorData, feature: &str) -> ErrorData {
+    if err.message.contains("not found") {
+        ErrorData::internal_error(
+            format!(
+                "this game was built without bevy_mcp_harness's `{feature}` cargo feature \
+                 ({})",
+                err.message
+            ),
+            None,
+        )
+    } else {
+        err
+    }
 }
 
 /// The `annotate` tool's parameters.
@@ -420,6 +467,101 @@ impl GameTools {
             format!("annotation {} not ready after 30 s", started["path"]),
             None,
         ))
+    }
+
+    /// Posts the agent's panel into the playtest overlay and waits for it to load.
+    #[rmcp::tool(description = descriptions::POST_INSTRUCTIONS)]
+    async fn post_instructions(
+        &self,
+        Parameters(PostInstructionsParams {
+            markup,
+            format,
+            clear,
+        }): Parameters<PostInstructionsParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        if markup.is_none() && clear != Some(true) {
+            return Err(ErrorData::invalid_params(
+                "give markup, or clear: true".to_owned(),
+                None,
+            ));
+        }
+        let method = self.method("panel");
+        let posted = self
+            .brp(
+                &method,
+                json!({"markup": markup, "format": format, "clear": clear, "client": self.session}),
+            )
+            .await
+            .map_err(|err| feature_missing(err, "overlay"))?;
+        if clear == Some(true) {
+            return Self::text_result(posted);
+        }
+        // The loader runs on the asset thread pool: a few frames.
+        for _ in 0..100 {
+            let state = self.brp(&method, json!({"client": self.session})).await?;
+            match state["state"].as_str() {
+                Some("loaded") => return Self::text_result(state),
+                Some("failed") => {
+                    return Ok(CallToolResult::error(vec![ContentBlock::text(
+                        state.to_string(),
+                    )]));
+                }
+                _ => tokio::time::sleep(std::time::Duration::from_millis(50)).await,
+            }
+        }
+        Err(ErrorData::internal_error(
+            format!("panel {} not loaded after 5 s", posted["seq"]),
+            None,
+        ))
+    }
+
+    /// The human playtester's notes and panel presses since this session last read them.
+    #[rmcp::tool(description = descriptions::READ_NOTES)]
+    async fn read_notes(
+        &self,
+        Parameters(ReadNotesParams { from }): Parameters<ReadNotesParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let result = self
+            .brp(
+                &self.method("notes"),
+                json!({"from": from, "client": self.session}),
+            )
+            .await
+            .map_err(|err| feature_missing(err, "record"))?;
+        Self::text_result(result)
+    }
+
+    /// Waits for the human playtester's next note or panel press.
+    #[rmcp::tool(description = descriptions::WAIT_FOR_HUMAN)]
+    async fn wait_for_human(
+        &self,
+        Parameters(WaitForHumanParams { timeout_ms }): Parameters<WaitForHumanParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(120_000).min(600_000));
+        let started = std::time::Instant::now();
+        loop {
+            let result = self
+                .brp(
+                    &self.method("notes"),
+                    json!({"from": "human", "client": self.session}),
+                )
+                .await
+                .map_err(|err| feature_missing(err, "record"))?;
+            let any = result["notes"]
+                .as_array()
+                .is_some_and(|notes| !notes.is_empty());
+            if any {
+                return Self::text_result(result);
+            }
+            if started.elapsed() >= timeout {
+                return Self::text_result(json!({
+                    "notes": [],
+                    "frame": result["frame"],
+                    "timed_out": true,
+                }));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
     }
 
     /// The current time in UTC, from the game process's clock — for stamping reports and

@@ -48,16 +48,23 @@ render_debug = [
     "bevy/bevy_pbr",
 ]
 # Exposes `bevy_mcp_harness::fuzz` (`#[doc(hidden)]`, not covered by semver): the in-process
-# BRP harness, fuzz entry points and wrappers over the internal parsers, for `testing/fuzz/`
+# method harness, fuzz entry points and wrappers over the internal parsers, for `testing/fuzz/`
 # and the robustness tests under `tests/`.
-fuzzing = ["dep:arbitrary"]
+fuzzing = ["dep:arbitrary", "dep:reqwest"]
 # The `physics` screenshot `debug_view`: Avian3D's collider gizmos, drawn by the host's own
 # `PhysicsDebugPlugin` (see `src/brp/physics_debug.rs`). The host's avian3d must be the same
 # minor as this crate's (0.8), so the plugin is one type.
 physics_debug = ["dep:avian3d", "bevy/bevy_gizmos"]
+# Session recording and replay, and notes (`game/note`, `game/notes`): `src/record/`, ADR 0019.
+# `float_roundtrip`: a digest read back from the session must equal the live one bit for bit.
+record = ["serde_json/float_roundtrip"]
+# The in-game playtest overlay (F1) and the agent's panel, built with bevy_markup: `src/overlay/`,
+# ADR 0019. Records sessions too: a note belongs to a frame.
+overlay = ["record", "dep:bevy_markup", "bevy_markup/text-input"]
 
 [dependencies]
-# `bevy_remote` is the BRP data layer; `serialize` lets `game/keyboard` deserialize `KeyCode`
+# `bevy_remote` only for its reflection helpers (`game/inspect`, `game/set` call its builtin
+# request functions in-process; no plugin is added, ADR 0020); `serialize` lets `game/keyboard` deserialize `KeyCode`
 # variants by name through KeyCode's own serde impl.
 bevy = { version = "0.20", default-features = false, features = [
     "bevy_camera",
@@ -71,6 +78,9 @@ bevy = { version = "0.20", default-features = false, features = [
     "bevy_ui",
     "serialize",
 ] }
+# The `overlay` feature's panels (ADR 0019). A path dependency while the overlay is an
+# experiment on `feat/interactive`; bevy_markup has this crate only as a dev-dependency.
+bevy_markup = { path = "../bevy_markup", optional = true }
 # At least 3.15: older versions' Streamable HTTP server caches tool schemas without a bound
 # (RUSTSEC-2026-0461). 3.15 is what the harness is tested with.
 rmcp = { version = "3.15", features = [
@@ -82,7 +92,13 @@ rmcp = { version = "3.15", features = [
 axum = "0.8"
 # At least 1.53.3 (RUSTSEC-2026-0386).
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "net", "time"] }
-reqwest = { version = "0.12", default-features = false, features = [
+# The MCP token (ADR 0020): 32 bytes of OS randomness.
+getrandom = "0.4"
+# The harness's request channel (ADR 0020); the one bevy already uses.
+async-channel = "2"
+# Only for the `fuzzing` glue: the `mcp` target and the network tests talk to the real
+# listener over loopback HTTP.
+reqwest = { version = "0.12", optional = true, default-features = false, features = [
     "json",
     "rustls-tls",
 ] }
@@ -97,7 +113,10 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # Decodes the bundled WOFF2 annotation fonts (`src/woff2.rs`) — the decode half of the
 # `brotli` crate.
 brotli-decompressor = "5"
-resvg = { version = "0.50", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "0.50", default-features = false, features = [
+    "text",
+    "system-fonts",
+] }
 # At least 1.0.157: older versions overflow the stack parsing a `Value` from untrusted input
 # (RUSTSEC-2026-0650), which BRP params and MCP arguments are.
 serde_json = "1.0.157"
@@ -112,7 +131,11 @@ bevy_dev_tools = { version = "0.20", optional = true }
 # `physics_debug`: the debug plugin's API. avian3d 0.8's debug renderer doesn't compile
 # without a collider backend, so this takes `parry-f32` (avian's default); an `f64` host can't
 # enable the feature.
-avian3d = { version = "0.8", optional = true, default-features = false, features = ["3d", "parry-f32", "debug-plugin"] }
+avian3d = { version = "0.8", optional = true, default-features = false, features = [
+    "3d",
+    "parry-f32",
+    "debug-plugin",
+] }
 arbitrary = { version = "1.4", optional = true }
 
 # Examples build against the full bevy feature set (the `--render` branch uses `DefaultPlugins`)
@@ -133,8 +156,17 @@ proptest-state-machine = "0.9"
 # Arbitrary bytes through the fuzz targets, as ordinary tests (tests/arbtest.rs).
 arbtest = "0.3"
 arbitrary = "1.4"
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "macros"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "blocking"] }
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "net",
+    "time",
+    "macros",
+] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "rustls-tls",
+    "blocking",
+] }
 
 # The robustness suites drive the real handlers through `bevy_mcp_harness::fuzz`.
 [[test]]

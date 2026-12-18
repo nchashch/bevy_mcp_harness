@@ -4,9 +4,10 @@ Date: 2026-12-18
 
 ## Status
 
-Proposed (not implemented). The user asked for this direction on 2026-12-18; this record
-works out what the overlay is, how it uses the existing tools, and what has to be settled
-before the first slice.
+Accepted; a first version is implemented on the `feat/interactive` branch (features `record`
+and `overlay`; see "First version" at the end). The user asked for this direction on
+2026-12-18; this record works out what the overlay is, how it uses the existing tools, and
+what has to be settled before the first slice.
 
 Related:
 
@@ -291,3 +292,38 @@ for test builds.
    while the overlay is open?
 4. **Where the overlay is drawn in offscreen mode:** nowhere a person sees. Is the overlay
    windowed-only, or is it also useful as a capture of what the person would see?
+
+## First version
+
+Implemented as `src/record/` (feature `record`) and `src/overlay/` (feature `overlay`); the
+current behaviour is in AGENTS.md, "Recording and the playtest overlay". What building it
+settled:
+
+- **Markup the agent sends from memory does get its includes resolved — through the
+  loader only.** bevy_markup has no public way to build an `HtmlTemplate` from a string, so
+  `game/panel` writes the markup into the embedded asset source
+  (`embedded://bevy_mcp_harness/panel/<seq>.html`) and loads it. `{% include %}` then
+  resolves under the loader's rules, *within the embedded source*: an embedded partial
+  includes (tested), the game's files in the default source don't (`/x` and `../../x` both
+  stay in `embedded://` and fail to load — tested), and the harness refuses any other
+  `scheme://` before loading. So "the asset root, always" holds by construction, but the
+  panel can't yet show a template from the game's own assets; that needs a way to name the
+  default source from an embedded template, or a bevy_markup API taking a string and a base
+  path.
+- **The overlay is one more caller of the methods.** Its buttons call `game/time`,
+  `game/screenshot` (once per available view, then a poll so the sidecar exists),
+  `game/note`, through the same dispatch as MCP, named `human` in the session — no second
+  implementation of pause or capture.
+- **Input isolation works by rewriting, plus emptying `ButtonInput` while open**, as
+  bevy_playtest_recorder found; opening releases held keys with real messages so a replay
+  agrees. Only releases are recorded while the overlay is open.
+- **Hiding it from captures needs a frame**: a plain capture waits one frame whenever the
+  overlay is installed, and the overlay hides while a capture is in flight. Checked live: a
+  capture with the overlay open is byte-identical to one without.
+- **Found on the way**: a Markdown `<button>` alone on a line is lost (CommonMark makes it
+  paragraph text, which bevy_markup builds as text); the schema compactor dropped any
+  argument named `format`; the overlay uses the bundled Iosevka (bevy's default font lacks
+  `·`).
+- **Open**: panel hover and keyboard-activation signals are sent in `Update` and can't be
+  ordered before a game's readers without a public set in bevy_markup; the overlay takes F1
+  from bevy_dev_tools' view cycling; select mode depends on the game's picking backends.

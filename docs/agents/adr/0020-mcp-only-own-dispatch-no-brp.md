@@ -4,7 +4,8 @@ Date: 2026-12-18
 
 ## Status
 
-Proposed (not implemented). Asked for on 2026-12-18 while working out ADR 0019 (the human
+Accepted; implemented on the `feat/interactive` branch (`src/dispatch.rs`, the MCP bearer
+token, no BRP). Asked for on 2026-12-18 while working out ADR 0019 (the human
 overlay), whose agent panel renders agent-written UI and so raises the cost of a stranger
 reaching the tool surface. Worked out in three steps the same day: authenticate both
 listeners; then MCP as the only listener, BRP over HTTP left to the host; then no BRP at

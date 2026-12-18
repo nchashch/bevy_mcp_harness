@@ -9,7 +9,7 @@ use super::*;
 pub(crate) fn game_state_method(
     _params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     Ok(game_state_snapshot(world))
 }
 
@@ -37,9 +37,9 @@ pub(crate) fn game_state_snapshot(world: &mut World) -> serde_json::Value {
 pub(crate) fn client_info_method(
     _params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     let Some(config) = world.get_resource::<McpHarnessConfig>() else {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };
@@ -48,8 +48,8 @@ pub(crate) fn client_info_method(
         "harness_version": crate::HARNESS_VERSION,
         "app_name": config.resolved_app_name(),
         "no_render": config.no_render,
-        "brp_port": config.brp_port,
         "mcp_port": config.mcp_port,
+        "mcp_listener": config.mcp_listener,
         "screenshots_dir": config.screenshots_dir.display().to_string(),
         "screenshots_available": !config.no_render,
         "rendering": !config.no_render,
@@ -80,12 +80,10 @@ pub(crate) fn client_info_method(
 pub(crate) fn plan_check_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
-    use bevy::remote::RemoteMethods;
-
+) -> MethodResult {
     let PlanCheckParams { calls } = parse_params(params.0)?;
 
-    let methods = world.resource::<RemoteMethods>();
+    let methods = world.resource::<crate::dispatch::HarnessMethods>();
     let preconditions = world.resource::<GamePreconditions>();
 
     let mut results = Vec::new();
@@ -111,12 +109,12 @@ pub(crate) fn plan_check_method(
         };
 
         let mut entry = json!({ "call": name });
-        if methods.get(&name).is_none() {
+        if !methods.0.contains_key(&name) {
             all_ok = false;
             entry["ok"] = json!(false);
             entry["reason"] = json!(format!(
                 "unknown method (registered: {:?})",
-                methods.methods()
+                methods.names()
             ));
         } else if let Some(precondition) = preconditions.0.get(&name).cloned() {
             match precondition(world, intended_params.as_ref()) {
@@ -157,7 +155,7 @@ struct PlanCheckParams {
 pub(crate) fn cameras_method(
     _params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     let mut cameras = world.query::<(
         Entity,
         &bevy::camera::Camera,
@@ -201,14 +199,14 @@ pub(crate) fn cameras_method(
 pub(crate) fn entities_on_screen_data(
     world: &mut World,
     camera_entity: Entity,
-) -> BrpResult<Vec<serde_json::Value>> {
+) -> MethodResult<Vec<serde_json::Value>> {
     let camera = world
         .get::<Camera>(camera_entity)
-        .ok_or_else(|| BrpError::internal("camera entity has no Camera component"))?
+        .ok_or_else(|| MethodError::internal("camera entity has no Camera component"))?
         .clone();
     let camera_transform = *world
         .get::<GlobalTransform>(camera_entity)
-        .ok_or_else(|| BrpError::internal("camera entity has no GlobalTransform"))?;
+        .ok_or_else(|| MethodError::internal("camera entity has no GlobalTransform"))?;
     // `world_to_viewport` answers in *logical* pixels; the screenshot, `game/ui` rects and
     // `game/mouse move_to` are physical. Scale so the tables share one space (they differ on
     // a HiDPI window; offscreen image targets have scale factor 1).
@@ -316,7 +314,7 @@ pub(crate) fn entities_on_screen_data(
 pub(crate) fn entities_on_screen_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     #[derive(serde::Deserialize)]
     struct EntitiesOnScreenParams {
         camera: Option<EntityParam>,
@@ -325,7 +323,7 @@ pub(crate) fn entities_on_screen_method(
     let camera_entity = match params.camera {
         Some(EntityParam(entity)) => entity,
         None => default_scene_camera(world).ok_or_else(|| {
-            BrpError::internal(
+            MethodError::internal(
                 "no active scene camera renders to the capture target (pass `camera`; \
                  game/cameras lists them)",
             )

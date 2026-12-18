@@ -121,9 +121,9 @@ impl UiFilter {
 pub(crate) fn ui_dump_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     if !world.contains_resource::<UiStack>() {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "no UI on this host (bevy_ui's UiPlugin is not added): game/ui has nothing to dump",
         ));
     }
@@ -478,6 +478,12 @@ impl Row {
     }
 }
 
+/// The harness's own UI (the playtest overlay, feature `overlay`): every node of it carries
+/// this, and `game/ui` (and so `click_node` and a capture's `ui` table) leaves it out — the
+/// agent is testing the game, not the harness.
+#[derive(Component, Clone, Copy, Default)]
+pub(crate) struct HarnessUi;
+
 /// The raw rows, in stack order: laid-out, visible, unrotated nodes on the capture target. A
 /// row is interactive iff it carries a `bevy_ui` `Interaction` — the one interaction convention
 /// every bevy UI surface uses (the focus system only updates nodes that have it) — or the
@@ -497,7 +503,11 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
         Option<&bevy::ui::Interaction>,
         Option<&bevy::ui::Pressed>,
         Option<&PickHovered>,
-    ), (Without<AgentCursorRoot>, Without<AgentCursorBar>)>();
+    ), (
+        Without<AgentCursorRoot>,
+        Without<AgentCursorBar>,
+        Without<HarnessUi>,
+    )>();
     let mut texts = world.query::<&Text>();
     let mut spans = world.query::<&TextSpan>();
     let mut children = world.query::<&Children>();

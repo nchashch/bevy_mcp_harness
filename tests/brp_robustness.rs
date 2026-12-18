@@ -7,7 +7,7 @@
 
 use arbitrary::Unstructured;
 use bevy::prelude::*;
-use bevy::remote::error_codes;
+use bevy_mcp_harness::MethodError;
 use bevy_mcp_harness::fuzz::{self, BrpHarness, with_harness};
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -18,7 +18,7 @@ fn call_ok(harness: &mut BrpHarness, method: &str, params: Value) -> Value {
         .unwrap_or_else(|err| panic!("{method} {params}: {}", err.message))
 }
 
-fn call_err(harness: &mut BrpHarness, method: &str, params: Value) -> bevy::remote::BrpError {
+fn call_err(harness: &mut BrpHarness, method: &str, params: Value) -> MethodError {
     match harness.call(method, Some(params.clone())) {
         Ok(value) => panic!("{method} {params} should fail, got {value}"),
         Err(err) => err,
@@ -78,7 +78,7 @@ fn entity_ids_from_the_network_never_panic() {
                     assert!(
                         matches!(
                             err.code,
-                            error_codes::INVALID_PARAMS | error_codes::INTERNAL_ERROR
+                            MethodError::INVALID_PARAMS | MethodError::INTERNAL_ERROR
                         ),
                         "camera {camera}: {} {}",
                         err.code,
@@ -242,7 +242,7 @@ fn caller_mistakes_are_invalid_params() {
             let err = call_err(harness, method, params.clone());
             assert_eq!(
                 err.code,
-                error_codes::INVALID_PARAMS,
+                MethodError::INVALID_PARAMS,
                 "{method} {params}: {}",
                 err.message
             );
@@ -302,7 +302,7 @@ fn screenshot_get_crops_and_downscales_the_seeded_capture() {
             let err = harness
                 .stage_capture(Some(&json!({"crop": zero_size})))
                 .unwrap_err();
-            assert_eq!(err.code, error_codes::INVALID_PARAMS, "crop {zero_size}");
+            assert_eq!(err.code, MethodError::INVALID_PARAMS, "crop {zero_size}");
         }
         assert!(
             harness
@@ -469,7 +469,7 @@ fn wrongly_typed_fields_are_named() {
             let err = harness.call(method, Some(params.clone())).unwrap_err();
             assert_eq!(
                 err.code,
-                error_codes::INVALID_PARAMS,
+                MethodError::INVALID_PARAMS,
                 "{method} {params}: {}",
                 err.message
             );

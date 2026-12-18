@@ -71,8 +71,10 @@ const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
 /// The bundled default font: monospaced, 0.5 em per character.
 pub(crate) const DEFAULT_FAMILY: &str = "Iosevka Slab Mono Fixed";
-static IOSEVKA: &[u8] = include_bytes!("../assets/fonts/IosevkaSlabMonoFixed-Regular.woff2");
-static IOSEVKA_BOLD: &[u8] = include_bytes!("../assets/fonts/IosevkaSlabMonoFixed-Bold.woff2");
+pub(crate) static IOSEVKA: &[u8] =
+    include_bytes!("../assets/fonts/IosevkaSlabMonoFixed-Regular.woff2");
+pub(crate) static IOSEVKA_BOLD: &[u8] =
+    include_bytes!("../assets/fonts/IosevkaSlabMonoFixed-Bold.woff2");
 
 // ---------------------------------------------------------------------------------------------
 // 1. Anchors

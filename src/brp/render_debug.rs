@@ -16,7 +16,7 @@ use bevy_dev_tools::render_debug::{RenderDebugMode, RenderDebugOverlay};
 
 /// Valid `debug_view` names → modes. `depth_pyramid` additionally needs
 /// `OcclusionCulling` on the camera to produce meaningful data.
-pub(crate) fn parse_mode(name: &str) -> Result<RenderDebugMode, BrpError> {
+pub(crate) fn parse_mode(name: &str) -> Result<RenderDebugMode, MethodError> {
     Ok(match name {
         "depth" => RenderDebugMode::Depth,
         "normals" => RenderDebugMode::Normal,
@@ -58,12 +58,12 @@ pub(crate) fn required_prepasses(mode: &RenderDebugMode) -> &'static [&'static s
 pub(crate) fn resolve_camera(
     world: &mut World,
     explicit: Option<Entity>,
-) -> Result<Entity, BrpError> {
+) -> Result<Entity, MethodError> {
     if let Some(camera) = explicit {
         return Ok(camera);
     }
     default_scene_camera(world).ok_or_else(|| {
-        BrpError::internal(
+        MethodError::internal(
             "no active scene camera renders to the capture target (use game/cameras to \
              list cameras and pass `camera`)",
         )
@@ -77,7 +77,7 @@ pub(crate) fn begin_overlay_capture(
     mode: RenderDebugMode,
     camera: Option<Entity>,
     path: PathBuf,
-) -> Result<(), BrpError> {
+) -> Result<(), MethodError> {
     use bevy::core_pipeline::prepass::{
         DeferredPrepass, DepthPrepass, MotionVectorPrepass, NormalPrepass,
     };

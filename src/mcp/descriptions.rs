@@ -137,7 +137,7 @@ pub(super) const UTC_NOW: &str = "\
 
 /// `enable_tools`.
 pub(super) const ENABLE_TOOLS: &str = "\
-    List more tools in this session: `groups` scene | world | time | input | checks | report | \
+    List more tools in this session: `groups` scene | world | time | input | checks | report | human | \
     all. \
     No arguments: the groups, their tools and which are listed.";
 
@@ -220,3 +220,22 @@ pub(super) const STEP_FRAMES: &str = "\
     ([{entity, component, path} | {resource}]); `until` stops at the first frame a value \
     meets a condition ({…, op, value}). Returns {stepped, stopped_by, recorded, time, state}; \
     `screenshot: true` adds the final frame.";
+
+pub(super) const POST_INSTRUCTIONS: &str = "\
+Show the human playtester a panel in the game's playtest overlay (feature `overlay`): HTML, or \
+Markdown with format \"markdown\", at most 64 KiB, rendered by bevy_markup under a fixed \"From \
+the agent\" header. They see a notice until they press F1. Buttons (`<button \
+data-on-click=\"retry\" data-with='{\"level\":2}'>`) come back as `press` notes in read_notes, \
+never to the game; in Markdown put a button in a `<div>` (alone on a line it becomes paragraph \
+text). `{% include %}` resolves inside the embedded asset source only; naming another \
+source is refused. Answers when the panel has loaded (or the loader's error). clear: true takes \
+it down.";
+
+pub(super) const READ_NOTES: &str = "\
+Notes since you last read: what the human playtester wrote in the overlay (with snapshots of the \
+entities they selected and the capture they took) and presses on your panel's buttons. from: \
+human (default), agent, all.";
+
+pub(super) const WAIT_FOR_HUMAN: &str = "\
+Wait until the human playtester sends a note or presses a button on your panel, then return the \
+new notes (as read_notes). timeout_ms: default 120000, at most 600000.";

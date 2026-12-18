@@ -1,19 +1,18 @@
 //! Fuzzing and robustness-test glue (feature `fuzzing`; `#[doc(hidden)]`, **not covered by
-//! semver**). The harness's network surface is two JSON-RPC endpoints: BRP (`game/*` methods,
-//! handlers with `&mut World`) and MCP (tool arguments, validated in `mcp/`). Both are
-//! localhost-only, but a page in the developer's browser can reach BRP (README, "Security"),
-//! and a panic in a BRP handler takes the whole app down (`Entity::from_bits` on a caller's
-//! id did). So every input is treated as hostile, and this module is the in-process entry
-//! point the fuzz targets (`testing/fuzz/`), the robustness tests (`tests/`) and the seed
-//! replay share:
+//! semver**). The harness's network surface is one listener, MCP (tool arguments, validated in
+//! `mcp/`, behind a bearer token), whose tools call the harness's methods (`game/*`, handlers
+//! with `&mut World`, ADR 0020) with what the agent sent. It is localhost-only, and a panic in
+//! a method takes the whole app down (`Entity::from_bits` on a caller's id did). So every
+//! input is treated as hostile, and this module is the in-process entry point the fuzz
+//! targets (`testing/fuzz/`), the robustness tests (`tests/`) and the seed replay share:
 //!
 //! - [`BrpHarness`]: a render-less app with the real plugin internals (`crate::install`:
-//!   same methods, same registry, same headless machinery; no HTTP listeners), a small scene
+//!   same methods, same registry, same headless machinery; no listener), a small scene
 //!   (3D camera, a named entity, a clickable UI button), and [`BrpHarness::call`], which runs a
-//!   registered method exactly as `bevy_remote` does (`run_system_with` on its `SystemId`).
+//!   registered method exactly as the dispatch does (`crate::dispatch::run`).
 //! - [`brp_target`] / [`pure_target`] / [`mcp_target`]: the three fuzz entry points, each
 //!   checking its invariants with `assert!` (a fuzzer reports a panic as a finding). The MCP
-//!   one serves the app on loopback ports and drives both listeners over HTTP.
+//!   one serves the app on a loopback port and drives the listener over HTTP.
 //! - Thin `pub` wrappers over the crate-internal parsers and validators.
 
 use std::cell::RefCell;
@@ -21,16 +20,17 @@ use std::path::PathBuf;
 
 use arbitrary::{Result as ArbResult, Unstructured};
 use bevy::prelude::*;
-use bevy::remote::{BrpError, RemoteMethodSystemId, RemoteMethods, RemotePlugin, error_codes};
 use serde_json::{Map, Value, json};
+
+use crate::MethodError;
 
 use crate::{McpHarnessConfig, OffscreenMode};
 
 // ---------------------------------------------------------------------------
-// The in-process BRP app
+// The in-process app
 // ---------------------------------------------------------------------------
 
-/// A render-less host with the harness installed and its BRP methods callable in-process.
+/// A render-less host with the harness installed and its methods callable in-process.
 pub struct BrpHarness {
     app: App,
     methods: Vec<String>,
@@ -153,16 +153,51 @@ fn harness_config(screenshots_dir: &std::path::Path) -> McpHarnessConfig {
     }
 }
 
+/// The bearer token the served app's MCP listener requires.
+pub const SERVED_TOKEN: &str = "served-app-test-token";
+
+/// A served app: its methods callable in-process from any thread (the way the MCP server
+/// calls them), for tests that check a tool's effect or reset state between inputs.
+#[derive(Clone)]
+pub struct ServedApp {
+    sender: crate::dispatch::RequestSender,
+}
+
+impl ServedApp {
+    /// Calls a method and waits for its answer (at most 20 s: a frame answers it).
+    pub fn call(&self, method: &str, params: Value) -> Result<Value, MethodError> {
+        let answer = self.sender.send(method, Some(params));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        loop {
+            match answer.try_recv() {
+                Ok(result) => return result,
+                Err(async_channel::TryRecvError::Closed) => {
+                    return Err(MethodError::internal("the served app stopped"));
+                }
+                Err(async_channel::TryRecvError::Empty) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "{method}: no answer within 20 s"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+        }
+    }
+}
+
 /// Runs the same app as [`BrpHarness`], but served: the full [`crate::BevyMcpHarnessPlugin`]
-/// with both listeners on the given loopback ports, frames at ~60 Hz, on its own thread for
-/// the rest of the process. For tests that attack the HTTP surfaces themselves.
-pub fn spawn_server(brp_port: u16, mcp_port: u16) {
-    spawn_server_at(brp_port, mcp_port, std::time::Duration::from_millis(16));
+/// with its MCP listener on the given loopback port (token [`SERVED_TOKEN`]), frames at
+/// ~60 Hz, on its own thread for the rest of the process. For tests that attack the listener
+/// itself.
+pub fn spawn_server(mcp_port: u16) -> ServedApp {
+    spawn_server_at(mcp_port, std::time::Duration::from_millis(16))
 }
 
 /// [`spawn_server`] with a given wait between frames (the MCP fuzz target runs 1 ms frames:
-/// every BRP call waits for a frame).
-fn spawn_server_at(brp_port: u16, mcp_port: u16, frame: std::time::Duration) {
+/// every method call waits for a frame).
+fn spawn_server_at(mcp_port: u16, frame: std::time::Duration) -> ServedApp {
+    let (handle, handed) = std::sync::mpsc::channel();
     std::thread::Builder::new()
         .name("fuzz-served-app".into())
         .spawn(move || {
@@ -172,8 +207,9 @@ fn spawn_server_at(brp_port: u16, mcp_port: u16, frame: std::time::Duration) {
                 bevy::app::ScheduleRunnerPlugin::run_loop(frame),
                 crate::BevyMcpHarnessPlugin {
                     config: McpHarnessConfig {
-                        brp_port,
                         mcp_port,
+                        mcp_listener: true,
+                        auth: crate::McpAuth::Fixed(SERVED_TOKEN.to_owned()),
                         state_snapshot: Some(std::sync::Arc::new(served_snapshot)),
                         app_name: Some("served_app".to_owned()),
                         ..harness_config(&screenshots_dir)
@@ -183,9 +219,15 @@ fn spawn_server_at(brp_port: u16, mcp_port: u16, frame: std::time::Duration) {
             app.add_systems(Startup, spawn_scene);
             app.init_resource::<ServedStats>();
             app.add_systems(Update, count_served_stats);
+            let sender = app
+                .world()
+                .resource::<crate::dispatch::RequestSender>()
+                .clone();
+            let _ = handle.send(ServedApp { sender });
             app.run();
         })
         .expect("spawning the app thread");
+    handed.recv().expect("the served app's request channel")
 }
 
 /// What the served app's game logic did, for tests checking a tool's *effect*: presses of the
@@ -232,21 +274,19 @@ impl BrpHarness {
     pub fn new() -> Self {
         let screenshots_dir = fresh_screenshots_dir();
         let mut app = render_less_app();
-        app.add_plugins(RemotePlugin::default());
         crate::install(&mut app, &harness_config(&screenshots_dir));
         app.add_systems(Startup, spawn_scene);
         for _ in 0..3 {
             app.update();
         }
 
-        let mut methods: Vec<String> = app
+        let methods: Vec<String> = app
             .world()
-            .resource::<RemoteMethods>()
-            .methods()
+            .resource::<crate::dispatch::HarnessMethods>()
+            .names()
             .into_iter()
             .filter(|name| name.starts_with(&format!("{PREFIX}/")))
             .collect();
-        methods.sort();
         Self {
             app,
             methods,
@@ -254,8 +294,7 @@ impl BrpHarness {
         }
     }
 
-    /// The harness's own methods (`game/*`), sorted. `bevy_remote`'s `world.*` built-ins are
-    /// upstream's surface and are not fuzzed here.
+    /// The harness's own methods (`game/*`), sorted.
     pub fn methods(&self) -> &[String] {
         &self.methods
     }
@@ -265,24 +304,9 @@ impl BrpHarness {
         &self.screenshots_dir
     }
 
-    /// Runs a registered method the way `bevy_remote` does, without a frame in between.
-    pub fn call(&mut self, method: &str, params: Option<Value>) -> Result<Value, BrpError> {
-        let world = self.app.world_mut();
-        let Some(id) = world.resource::<RemoteMethods>().get(method).copied() else {
-            return Err(BrpError {
-                code: error_codes::METHOD_NOT_FOUND,
-                message: format!("method {method} not found"),
-                data: None,
-            });
-        };
-        match id {
-            RemoteMethodSystemId::Instant(id) => world
-                .run_system_with(id, params)
-                .map_err(|err| BrpError::internal(format!("system error: {err}")))?,
-            RemoteMethodSystemId::Watching(_) => Err(BrpError::internal(
-                "watching methods are not driven by the glue",
-            )),
-        }
+    /// Runs a registered method the way the dispatch does, without a frame in between.
+    pub fn call(&mut self, method: &str, params: Option<Value>) -> Result<Value, MethodError> {
+        crate::dispatch::run(self.app.world_mut(), method, params)
     }
 
     /// The seeded capture's path, as `game/screenshot` returns paths.
@@ -296,7 +320,7 @@ impl BrpHarness {
     /// Stands in for a finished `game/screenshot` call with these params (no_render can't
     /// capture): validates `crop`/`max_dimension` exactly as the method does, then records
     /// the seeded capture as the last request, so `game/screenshot/get` serves that view.
-    pub fn stage_capture(&mut self, params: Option<&Value>) -> Result<(), BrpError> {
+    pub fn stage_capture(&mut self, params: Option<&Value>) -> Result<(), MethodError> {
         let (crop, max_dimension) = crate::brp::parse_view_params(params)?;
         self.app
             .world_mut()
@@ -352,11 +376,11 @@ impl BrpHarness {
 
 /// Every error a harness method may answer with: a JSON-RPC code and a message. A handler
 /// inventing a code (or an empty message) is a contract break the targets report.
-pub fn assert_wellformed_error(method: &str, err: &BrpError) {
+pub fn assert_wellformed_error(method: &str, err: &MethodError) {
     let known = [
-        error_codes::INVALID_PARAMS,
-        error_codes::INTERNAL_ERROR,
-        error_codes::METHOD_NOT_FOUND,
+        MethodError::INVALID_PARAMS,
+        MethodError::INTERNAL_ERROR,
+        MethodError::METHOD_NOT_FOUND,
     ];
     assert!(
         known.contains(&err.code),
@@ -649,13 +673,13 @@ struct McpFuzz {
     runtime: tokio::runtime::Runtime,
     client: reqwest::Client,
     mcp: String,
-    brp: String,
+    app: ServedApp,
     session: String,
     tools: Vec<String>,
     next_id: std::sync::atomic::AtomicU64,
 }
 
-/// How long one MCP or BRP request may take before the target reports a hang. The tools'
+/// How long one MCP request may take before the target reports a hang. The tools'
 /// own waits are capped first ([`cap_waits`]), so nothing legitimate comes near it.
 const MCP_FUZZ_REQUEST: std::time::Duration = std::time::Duration::from_secs(20);
 
@@ -666,7 +690,7 @@ impl McpFuzz {
     }
 
     fn start() -> McpFuzz {
-        // A panic on any thread is a finding: the app's (a BRP handler), rmcp's tasks (an MCP
+        // A panic on any thread is a finding: the app's (a method), rmcp's tasks (an MCP
         // handler) or this one. Panics off the fuzzer's thread would otherwise only end that
         // thread or task, and the fuzzer would never see them.
         let previous = std::panic::take_hook();
@@ -680,8 +704,8 @@ impl McpFuzz {
                 .map(|address| address.port())
                 .expect("a free loopback port")
         };
-        let (brp_port, mcp_port) = (free_port(), free_port());
-        spawn_server_at(brp_port, mcp_port, std::time::Duration::from_millis(1));
+        let mcp_port = free_port();
+        let app = spawn_server_at(mcp_port, std::time::Duration::from_millis(1));
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -691,20 +715,18 @@ impl McpFuzz {
             .build()
             .expect("an HTTP client");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        for port in [brp_port, mcp_port] {
-            while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-                assert!(
-                    std::time::Instant::now() < deadline,
-                    "port {port} never listened"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
+        while std::net::TcpStream::connect(("127.0.0.1", mcp_port)).is_err() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "port {mcp_port} never listened"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
         let mut fuzz = McpFuzz {
             runtime,
             client,
             mcp: format!("http://127.0.0.1:{mcp_port}/mcp"),
-            brp: format!("http://127.0.0.1:{brp_port}"),
+            app,
             session: String::new(),
             tools: Vec::new(),
             next_id: std::sync::atomic::AtomicU64::new(1),
@@ -739,9 +761,9 @@ impl McpFuzz {
         fuzz
     }
 
-    /// Posts `body` to the MCP endpoint with the session (unless `headers` replaces the
-    /// defaults). Returns status, headers and body; a transport failure or a timeout is a
-    /// finding.
+    /// Posts `body` to the MCP endpoint with the token and the session (unless `headers`
+    /// replaces the defaults). Returns status, headers and body; a transport failure or a
+    /// timeout is a finding.
     fn post_mcp(
         &self,
         headers: Option<Vec<(String, Vec<u8>)>>,
@@ -761,6 +783,7 @@ impl McpFuzz {
             }
             None => {
                 request = request
+                    .header("Authorization", format!("Bearer {SERVED_TOKEN}"))
                     .header("Content-Type", "application/json")
                     .header("Accept", "application/json, text/event-stream");
                 if !self.session.is_empty() {
@@ -810,49 +833,19 @@ impl McpFuzz {
         message
     }
 
-    /// Posts raw bytes to BRP; a transport failure or a timeout is a finding.
-    fn post_brp(&self, body: Vec<u8>, content_type: &str) -> (reqwest::StatusCode, String) {
-        let request = self
-            .client
-            .post(&self.brp)
-            .header("Content-Type", content_type)
-            .body(body);
-        self.runtime.block_on(async {
-            let response = request
-                .send()
-                .await
-                .unwrap_or_else(|error| panic!("BRP did not answer: {error}"));
-            let status = response.status();
-            (status, response.text().await.unwrap_or_default())
-        })
-    }
-
-    fn brp_call(&self, method: &str, params: Value) -> Value {
-        let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
-        let (status, text) = self.post_brp(serde_json::to_vec(&body).unwrap(), "application/json");
-        serde_json::from_str(&text)
-            .unwrap_or_else(|_| panic!("{method}: {status}, not JSON-RPC: {text:?}"))
-    }
-
     /// After every input: the app still answers, and nothing the input held carries over
     /// (a running step, held keys and buttons, a pause).
     fn reset(&self) {
-        let alive = self.brp_call(&format!("{PREFIX}/client_info"), json!({}));
-        assert!(
-            alive.get("result").is_some(),
-            "the app stopped answering: {alive}"
-        );
+        let alive = self.app.call(&format!("{PREFIX}/client_info"), json!({}));
+        assert!(alive.is_ok(), "the app stopped answering: {alive:?}");
         for (device, params) in [
             ("time", json!({"action": "resume"})),
             ("keyboard", json!({"reset": true})),
             ("mouse", json!({"input": "reset"})),
             ("gamepad", json!({"input": "reset"})),
         ] {
-            let answer = self.brp_call(&format!("{PREFIX}/{device}"), params);
-            assert!(
-                answer.get("result").is_some(),
-                "{device} reset failed: {answer}"
-            );
+            let answer = self.app.call(&format!("{PREFIX}/{device}"), params);
+            assert!(answer.is_ok(), "{device} reset failed: {answer:?}");
         }
     }
 }
@@ -911,7 +904,7 @@ pub fn cap_waits(value: &mut Value) {
     }
 }
 
-/// The MCP target: the served app (both real listeners, over loopback HTTP), driven through
+/// The MCP target: the served app (the real listener, over loopback HTTP), driven through
 /// one MCP session with every tool listed. The first byte picks the input's shape:
 ///
 /// - 0: up to 4 `tools/call`s, tool and arguments chosen by [`Unstructured`] (an unknown
@@ -919,7 +912,8 @@ pub fn cap_waits(value: &mut Value) {
 /// - 1: the second byte picks a tool, the rest is a JSON text sent as its arguments (the
 ///   dictionary and the seeds speak JSON);
 /// - 2: the rest is a raw JSON-RPC body on the session (rmcp's parsing, every method);
-/// - 3: fuzzer-chosen headers and body on the MCP endpoint, then a raw body on BRP.
+/// - 3: fuzzer-chosen headers (the token among them, or not) and body on the MCP endpoint,
+///   then a raw body without the token, which must be refused with 401.
 ///
 /// Invariants: every request is answered (no transport error, within
 /// [`MCP_FUZZ_REQUEST`]); every tool call answers a result with content or a well-formed
@@ -991,7 +985,14 @@ pub fn mcp_target(data: &[u8]) {
         _ => {
             let mut u = Unstructured::new(rest);
             let mut headers = Vec::new();
-            for name in ["Host", "Content-Type", "Accept", "Mcp-Session-Id", "Origin"] {
+            for name in [
+                "Authorization",
+                "Host",
+                "Content-Type",
+                "Accept",
+                "Mcp-Session-Id",
+                "Origin",
+            ] {
                 match u.int_in_range(0..=2u8).unwrap_or(0) {
                     0 => {}
                     1 => headers.push((
@@ -1000,6 +1001,7 @@ pub fn mcp_target(data: &[u8]) {
                     )),
                     _ => {
                         let value = match name {
+                            "Authorization" => format!("Bearer {SERVED_TOKEN}"),
                             "Host" => "127.0.0.1".to_owned(),
                             "Content-Type" => "application/json".to_owned(),
                             "Accept" => "application/json, text/event-stream".to_owned(),
@@ -1012,8 +1014,19 @@ pub fn mcp_target(data: &[u8]) {
             }
             let mcp_body = u.arbitrary::<Vec<u8>>().unwrap_or_default();
             fuzz.post_mcp(Some(headers), mcp_body);
-            let brp_body = u.take_rest().to_vec();
-            fuzz.post_brp(brp_body, "application/json");
+            let unauthenticated = u.take_rest().to_vec();
+            let (status, _, _) = fuzz.post_mcp(
+                Some(vec![(
+                    "Content-Type".to_owned(),
+                    b"application/json".to_vec(),
+                )]),
+                unauthenticated,
+            );
+            assert_eq!(
+                status,
+                reqwest::StatusCode::UNAUTHORIZED,
+                "a request without the token was not refused"
+            );
         }
     }
     fuzz.reset();
@@ -1771,7 +1784,7 @@ pub fn parse_crop(value: &Value) -> Option<[u32; 4]> {
 }
 
 /// An entity id param as the handlers parse it (`brp::EntityParam`).
-pub fn parse_entity_param(value: &Value) -> Result<Entity, BrpError> {
+pub fn parse_entity_param(value: &Value) -> Result<Entity, MethodError> {
     crate::brp::parse_params::<crate::brp::EntityParam>(Some(value.clone())).map(|param| param.0)
 }
 
@@ -1910,7 +1923,7 @@ pub fn served_view(
 }
 
 /// `game/ui`'s filter, as `(clickable_only, text_contains)`.
-pub fn ui_filter(params: Option<&Value>) -> Result<(bool, Option<String>), BrpError> {
+pub fn ui_filter(params: Option<&Value>) -> Result<(bool, Option<String>), MethodError> {
     let params = crate::brp::parse_params::<crate::brp::UiParams>(params.cloned())?;
     let filter = crate::brp::UiFilter::from_params(&params);
     Ok((filter.clickable_only, filter.text_contains))

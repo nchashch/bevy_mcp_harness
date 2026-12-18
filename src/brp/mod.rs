@@ -1,6 +1,7 @@
-//! The custom BRP methods — the game tools. Handlers run in the main world with `&mut World`
-//! access (registered as plain systems into `bevy::remote::RemoteMethods`); the MCP layer
-//! proxies to them over loopback HTTP. Ported from PROTOTYPE_19's `dev/tool_api.rs`, minus its
+//! The harness's methods — the game tools. Handlers run in the main world with `&mut World`
+//! access (registered as one-shot systems into the harness's own dispatch, `crate::dispatch`,
+//! ADR 0020); the MCP layer sends them requests over an in-process channel. The module keeps
+//! its old name: until ADR 0020 these were BRP methods. Ported from PROTOTYPE_19's `dev/tool_api.rs`, minus its
 //! game-specific methods (`game/input` action mocks, `game/select`, `game/trigger`,
 //! `game/levels`, `game/select_level` — all bound to that prototype's own crates).
 //!
@@ -11,7 +12,7 @@
 //! `crate::brp::*`; this module keeps the helpers they share.
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 mod proptests;
@@ -19,12 +20,12 @@ mod proptests;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::dispatch::{MethodError, MethodResult};
 use bevy::camera::RenderTarget;
 use bevy::ecs::query::QueryState;
 use bevy::picking::Pickable;
 use bevy::picking::hover::Hovered as PickHovered;
 use bevy::prelude::*;
-use bevy::remote::{BrpError, BrpResult};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::TextSpan;
 use bevy::ui::{ComputedUiTargetCamera, UiGlobalTransform, UiStack};
@@ -62,13 +63,9 @@ pub(crate) use ui::*;
 pub(crate) use world::*;
 
 /// A JSON-RPC `invalid params` error (-32602): the caller's mistake, as opposed to
-/// [`BrpError::internal`] (-32603, a server fault). `bevy_remote` has no constructor for it.
-pub(crate) fn invalid_params(message: impl ToString) -> BrpError {
-    BrpError {
-        code: bevy::remote::error_codes::INVALID_PARAMS,
-        message: message.to_string(),
-        data: None,
-    }
+/// [`MethodError::internal`] (-32603, a server fault).
+pub(crate) fn invalid_params(message: impl ToString) -> MethodError {
+    MethodError::invalid_params(message)
 }
 
 const ENTITY_ID: &str = "an entity id as game/cameras / game/ui report it (a u64)";
@@ -107,7 +104,7 @@ impl<'de> serde::Deserialize<'de> for EntityParam {
 /// extras). Optional fields are `Option`s, so an explicit `null` means "not given".
 pub(crate) fn parse_params<T: serde::de::DeserializeOwned>(
     params: Option<serde_json::Value>,
-) -> Result<T, BrpError> {
+) -> Result<T, MethodError> {
     let value = match params {
         None | Some(serde_json::Value::Null) => json!({}),
         Some(value) => value,
@@ -181,7 +178,7 @@ impl<T: Default> PerClient<T> {
 }
 
 /// Validates a `client` param: a short opaque key (the MCP session's), or none.
-pub(crate) fn client_key(client: Option<String>) -> Result<String, BrpError> {
+pub(crate) fn client_key(client: Option<String>) -> Result<String, MethodError> {
     let client = client.unwrap_or_default();
     if client.len() > MAX_CLIENT_KEY {
         return Err(invalid_params(format!(

@@ -24,9 +24,13 @@ use serde_json::{Value, json};
 /// A running example; stopped on drop (Ctrl-C, then kill), as in `tests/demos.rs`.
 struct Game {
     child: Child,
-    brp: String,
+    mcp: String,
+    session: String,
     client: reqwest::blocking::Client,
 }
+
+/// The bearer token the examples are started with (ADR 0020).
+const TOKEN: &str = "render-test-token";
 
 impl Drop for Game {
     fn drop(&mut self) {
@@ -87,33 +91,47 @@ fn example_binary(name: &str) -> PathBuf {
 }
 
 fn launch(name: &str, mode: &str) -> Game {
-    let (brp, mcp) = (free_port(), free_port());
+    let mcp = free_port();
     let child = Command::new(example_binary(name))
-        .args([
-            mode,
-            "--brp-port",
-            &brp.to_string(),
-            "--mcp-port",
-            &mcp.to_string(),
-        ])
+        .args([mode, "--mcp-port", &mcp.to_string()])
+        .env("BEVY_MCP_HARNESS_TOKEN", TOKEN)
         .current_dir(std::env::temp_dir())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .expect("the example starts");
     let deadline = Instant::now() + Duration::from_secs(120);
-    while std::net::TcpStream::connect(("127.0.0.1", brp)).is_err() {
-        assert!(Instant::now() < deadline, "{name}: BRP never listened");
+    while std::net::TcpStream::connect(("127.0.0.1", mcp)).is_err() {
+        assert!(Instant::now() < deadline, "{name}: MCP never listened");
         std::thread::sleep(Duration::from_millis(50));
     }
-    Game {
+    let mut game = Game {
         child,
-        brp: format!("http://127.0.0.1:{brp}"),
+        mcp: format!("http://127.0.0.1:{mcp}/mcp"),
+        session: String::new(),
         client: reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(120))
             .build()
             .unwrap(),
-    }
+    };
+    let response = game
+        .post(
+            json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+                "protocolVersion": "2025-03-26", "capabilities": {},
+                "clientInfo": {"name": "render-test", "version": "0"},
+            }}),
+        )
+        .unwrap();
+    game.session = response
+        .headers()
+        .get("mcp-session-id")
+        .and_then(|value| value.to_str().ok())
+        .expect("a session id")
+        .to_owned();
+    let _ = response.text();
+    game.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        .unwrap();
+    game
 }
 
 /// A served capture: the poll's answer and its image.
@@ -124,48 +142,67 @@ struct Capture {
 }
 
 impl Game {
-    fn call(&self, method: &str, params: Value) -> Result<Value, Value> {
-        let response: Value = self
+    fn post(&self, body: Value) -> reqwest::Result<reqwest::blocking::Response> {
+        let mut request = self
             .client
-            .post(&self.brp)
-            .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}))
-            .send()
-            .and_then(|response| response.json())
-            .unwrap_or_else(|error| panic!("{method}: {error}"));
-        match response.get("result") {
-            Some(result) => Ok(result.clone()),
-            None => Err(response["error"].clone()),
+            .post(&self.mcp)
+            .bearer_auth(TOKEN)
+            .header("Accept", "application/json, text/event-stream")
+            .json(&body);
+        if !self.session.is_empty() {
+            request = request.header("Mcp-Session-Id", &self.session);
+        }
+        request.send()
+    }
+
+    /// One tool call: its content blocks, or the error.
+    fn tool(&self, name: &str, arguments: Value) -> Result<Vec<Value>, Value> {
+        let response = self
+            .post(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                         "params": {"name": name, "arguments": arguments}}))
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let body = response.text().unwrap();
+        // Plain JSON, or the `data:` line of an SSE stream.
+        let message: Value = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("data:"))
+            .filter_map(|data| serde_json::from_str::<Value>(data.trim()).ok())
+            .find(Value::is_object)
+            .or_else(|| serde_json::from_str(&body).ok())
+            .unwrap_or_else(|| panic!("{name}: no JSON-RPC message in {body:?}"));
+        let result = &message["result"];
+        if result["isError"] == json!(false) {
+            Ok(result["content"].as_array().cloned().unwrap_or_default())
+        } else {
+            Err(message)
         }
     }
 
-    fn ok(&self, method: &str, params: Value) -> Value {
-        self.call(method, params)
-            .unwrap_or_else(|error| panic!("{method}: {error}"))
+    /// A tool's text block, as JSON.
+    fn ok(&self, name: &str, arguments: Value) -> Value {
+        let blocks = self
+            .tool(name, arguments)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        serde_json::from_str(blocks[0]["text"].as_str().expect("a text block")).unwrap()
     }
 
-    /// Requests a capture and polls it until it is served (lavapipe draws a frame in tens of
-    /// milliseconds to seconds; a cold pipeline cache, more).
-    fn capture(&self, params: Value) -> Capture {
-        let started = self.ok("game/screenshot", params);
-        let path = started["path"].as_str().expect("a capture path").to_owned();
-        let deadline = Instant::now() + Duration::from_secs(180);
-        loop {
-            let poll = self.ok(
-                "game/screenshot/get",
-                json!({"path": path, "refresh": true}),
-            );
-            if poll["ready"] == json!(true) {
-                let png = base64::engine::general_purpose::STANDARD
-                    .decode(poll["png_base64"].as_str().expect("an image"))
-                    .unwrap();
-                return Capture {
-                    view: image::load_from_memory(&png).unwrap().to_rgb8(),
-                    disk: image::open(&path).unwrap().to_rgb8(),
-                    poll,
-                };
-            }
-            assert!(Instant::now() < deadline, "{path} never served: {poll}");
-            std::thread::sleep(Duration::from_millis(100));
+    /// One capture through the `screenshot` tool (it waits for the renderer: lavapipe draws a
+    /// frame in tens of milliseconds to seconds; a cold pipeline cache, more). `refresh`, so
+    /// the image is always served.
+    fn capture(&self, mut arguments: Value) -> Capture {
+        arguments["refresh"] = json!(true);
+        let blocks = self
+            .tool("screenshot", arguments.clone())
+            .unwrap_or_else(|error| panic!("screenshot {arguments}: {error}"));
+        let poll: Value = serde_json::from_str(blocks[0]["text"].as_str().unwrap()).unwrap();
+        let png = base64::engine::general_purpose::STANDARD
+            .decode(blocks[1]["data"].as_str().expect("an image block"))
+            .unwrap();
+        let path = poll["path"].as_str().expect("a capture path").to_owned();
+        Capture {
+            view: image::load_from_memory(&png).unwrap().to_rgb8(),
+            disk: image::open(&path).unwrap().to_rgb8(),
+            poll,
         }
     }
 }
@@ -194,7 +231,7 @@ fn count_near(image: &image::RgbImage, rgb: [u8; 3], tolerance: u8) -> usize {
 fn the_capture_path_draws_the_scene() {
     let game = launch("headless", "--render");
 
-    // Asked for the moment BRP answers: the capture waits for the renderer (one taken at
+    // Asked for the moment MCP answers: the capture waits for the renderer (one taken at
     // frame 1 was all black).
     let first = game.capture(json!({}));
     assert!(colours(&first.view) > 1000, "a scene, not a cleared frame");
@@ -210,7 +247,7 @@ fn the_capture_path_draws_the_scene() {
 
     // Each debug view shows the scene in its own way: neither black nor the plain image.
     for view in ["depth", "normals", "wireframe"] {
-        let capture = game.capture(json!({"debug_view": view}));
+        let capture = game.capture(json!({"debug_views": [view]}));
         assert!(colours(&capture.view) > 50, "{view}: not a blank frame");
         assert_ne!(capture.view, first.view, "{view}: not the plain capture");
     }
@@ -221,7 +258,7 @@ fn the_capture_path_draws_the_scene() {
 
     // A camera capture borrows the camera for one frame and puts every camera back.
     let cameras = |game: &Game| {
-        let mut rows: Vec<(u64, i64, bool)> = game.ok("game/cameras", json!({}))["cameras"]
+        let mut rows: Vec<(u64, i64, bool)> = game.ok("cameras", json!({}))["cameras"]
             .as_array()
             .unwrap()
             .iter()
@@ -237,7 +274,7 @@ fn the_capture_path_draws_the_scene() {
         rows
     };
     let before = cameras(&game);
-    let main = game.ok("game/cameras", json!({}))["cameras"]
+    let main = game.ok("cameras", json!({}))["cameras"]
         .as_array()
         .unwrap()
         .iter()
@@ -266,7 +303,7 @@ fn the_capture_path_draws_the_scene() {
 fn the_physics_view_draws_the_colliders_for_one_capture() {
     let game = launch("physics_3d", "--offscreen");
     let cyan = [51, 242, 255];
-    let physics = game.capture(json!({"debug_view": "physics"}));
+    let physics = game.capture(json!({"debug_views": ["physics"]}));
     let outlined = count_near(&physics.view, cyan, 40);
     assert!(outlined > 500, "collider gizmos drawn: {outlined} cyan px");
     let plain = game.capture(json!({}));

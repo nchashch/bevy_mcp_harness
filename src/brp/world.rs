@@ -51,7 +51,7 @@ pub(crate) fn resolve_type<'r>(
     registry: &'r TypeRegistry,
     name: &str,
     kind: TypeKind,
-) -> Result<&'r TypeRegistration, BrpError> {
+) -> Result<&'r TypeRegistration, MethodError> {
     let candidates = || {
         registry
             .iter()
@@ -110,7 +110,10 @@ pub(crate) struct FindParams {
 /// must all be present), `components: true` (list each match's reflected components by short
 /// name), `limit` (default 50, at most [`MAX_FIND`]). Returns `{total, entities: [{entity,
 /// name?, components?}]}`, entities in id order; `total` counts every match past the limit.
-pub(crate) fn find_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn find_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> MethodResult {
     let params: FindParams = parse_params(params.0)?;
     let limit = params.limit.unwrap_or(50).min(MAX_FIND);
     let needle = params
@@ -196,7 +199,7 @@ pub(crate) struct InspectParams {
 pub(crate) fn inspect_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     let params: InspectParams = parse_params(params.0)?;
     if let Some(path) = params.path {
         let component = match (params.component, params.components) {
@@ -267,7 +270,7 @@ fn inspect_entity(
     registry: &TypeRegistry,
     entity: Entity,
     only: Option<Vec<String>>,
-) -> BrpResult {
+) -> MethodResult {
     let entity_ref = world
         .get_entity(entity)
         .map_err(|_| invalid_params(format!("no entity {entity} (despawned, or never existed)")))?;
@@ -346,7 +349,7 @@ pub(crate) struct SetParams {
 /// "path": ".context.paused", "value": true}`. `path` is a bevy reflect path (empty = the whole
 /// value). Validates the entity and component first — the built-in mutate panics on a missing
 /// entity — then applies through `bevy_remote`'s own mutate handlers.
-pub(crate) fn set_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn set_method(params: In<Option<serde_json::Value>>, world: &mut World) -> MethodResult {
     use bevy::remote::builtin_methods as builtin;
     let params: SetParams = parse_params(params.0)?;
     let registry = world.resource::<AppTypeRegistry>().clone();
@@ -419,10 +422,10 @@ pub(crate) struct ResolvedValue {
 
 impl ValueRef {
     /// Checks the names and the path now (a typo fails the request, not frame 40 of a step).
-    pub(crate) fn resolve(&self, world: &World) -> Result<ResolvedValue, BrpError> {
+    pub(crate) fn resolve(&self, world: &World) -> Result<ResolvedValue, MethodError> {
         let registry = world
             .get_resource::<AppTypeRegistry>()
-            .ok_or_else(|| BrpError::internal("no AppTypeRegistry in this world"))?
+            .ok_or_else(|| MethodError::internal("no AppTypeRegistry in this world"))?
             .clone();
         let registry = registry.read();
         let (entity, registration, label) = match (self.entity, &self.component, &self.resource) {

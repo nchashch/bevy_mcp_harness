@@ -50,7 +50,7 @@ struct AgentVirtualGamepad;
 pub(crate) fn gamepad_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     use bevy::input::gamepad::{
         RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
     };
@@ -256,11 +256,11 @@ pub(crate) fn input_window(world: &mut World) -> Entity {
 pub(crate) fn require_messages<M: bevy::ecs::message::Message>(
     world: &World,
     plugin: &str,
-) -> Result<(), BrpError> {
+) -> Result<(), MethodError> {
     if world.contains_resource::<bevy::ecs::message::Messages<M>>() {
         Ok(())
     } else {
-        Err(BrpError::internal(format!(
+        Err(MethodError::internal(format!(
             "{} messages are not registered — the host has no {plugin}",
             std::any::type_name::<M>()
         )))
@@ -412,7 +412,7 @@ pub(crate) fn keyboard_message(
 /// `just_pressed` and `just_released` all behave as for a physical key, and anything reading
 /// `KeyboardInput` messages directly (text input, focus navigation) sees the key too.
 ///
-/// **Why not `ButtonInput::press` directly:** BRP handlers run in `RemoteLast`, after `Last`;
+/// **Why not `ButtonInput::press` directly:** methods run in `HarnessDispatch`, after `Last`;
 /// `keyboard_input_system` calls `ButtonInput::clear()` at the start of the next frame's
 /// `PreUpdate`, wiping `just_pressed` before any `Update` system can read it — a direct write
 /// is visible to `pressed()` only (confirmed by probe, review_0001 A01). Same reasoning as the
@@ -435,7 +435,7 @@ pub(crate) fn keyboard_message(
 pub(crate) fn keyboard_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
-) -> BrpResult {
+) -> MethodResult {
     use bevy::input::keyboard::KeyboardInput;
     let params: KeyboardParams = parse_params(params.0)?;
     require_messages::<KeyboardInput>(world, "InputPlugin")?;
@@ -480,7 +480,10 @@ pub(crate) const MAX_TYPE_CHARS: usize = 2000;
 /// character as its logical key and text, with an unidentified key code.
 ///
 /// Params: `{"text": "Bob 7!"}`. Returns `{"typed": <characters>, "messages": <count>}`.
-pub(crate) fn type_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn type_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> MethodResult {
     use bevy::input::keyboard::{Key, KeyboardInput, NativeKeyCode};
     #[derive(serde::Deserialize)]
     struct TypeParams {
@@ -709,7 +712,10 @@ fn to_picking(
 /// Buttons are injected as real `MouseButtonInput` messages (bevy's `mouse_button_input_system`
 /// applies them on the next frame's `PreUpdate`), so `just_pressed`/`just_released` work — see
 /// [`keyboard_method`] for why a direct `ButtonInput::press` doesn't.
-pub(crate) fn mouse_method(params: In<Option<serde_json::Value>>, world: &mut World) -> BrpResult {
+pub(crate) fn mouse_method(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> MethodResult {
     let params: MouseParams = parse_params(params.0)?;
     let target = pointer_target(world);
     let xy = Vec2::new(params.x.unwrap_or(0.0), params.y.unwrap_or(0.0));
@@ -768,7 +774,7 @@ fn mouse_button(
     target: Option<bevy::camera::NormalizedRenderTarget>,
     name: &str,
     pressed: bool,
-) -> BrpResult {
+) -> MethodResult {
     use bevy::input::ButtonState;
     use bevy::input::mouse::MouseButtonInput;
     use bevy::picking::pointer::{PointerAction, PointerInput};
@@ -806,7 +812,7 @@ fn mouse_motion(
     world: &mut World,
     target: Option<bevy::camera::NormalizedRenderTarget>,
     delta: Vec2,
-) -> BrpResult {
+) -> MethodResult {
     use bevy::picking::pointer::{PointerAction, PointerInput};
     // A direct `insert_resource(AccumulatedMouseMotion{..})` doesn't stick: Bevy's own
     // `accumulate_mouse_motion_system` (bevy_input-0.19.0/src/mouse.rs:259-268)
@@ -839,10 +845,10 @@ fn mouse_move_to(
     world: &mut World,
     target: Option<bevy::camera::NormalizedRenderTarget>,
     position: Vec2,
-) -> BrpResult {
+) -> MethodResult {
     use bevy::picking::pointer::{Location, PointerAction, PointerInput};
     let Some(target) = target else {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "no pointer target (no offscreen target configured and no primary window)",
         ));
     };
@@ -870,7 +876,7 @@ fn mouse_wheel(
     target: Option<bevy::camera::NormalizedRenderTarget>,
     amount: Vec2,
     unit: ScrollUnit,
-) -> BrpResult {
+) -> MethodResult {
     use bevy::input::mouse::MouseScrollUnit;
     use bevy::input::touch::TouchPhase;
     use bevy::picking::pointer::{PointerAction, PointerInput};
@@ -909,7 +915,7 @@ fn mouse_wheel(
 fn mouse_reset(
     world: &mut World,
     target: Option<bevy::camera::NormalizedRenderTarget>,
-) -> BrpResult {
+) -> MethodResult {
     use bevy::input::ButtonState;
     use bevy::input::mouse::{
         AccumulatedMouseMotion, AccumulatedMouseScroll, MouseButtonInput, MouseScrollUnit,
@@ -981,7 +987,7 @@ pub(crate) fn mouse_button_to_pointer_button(
 pub(crate) fn validate_device_call(
     device: &str,
     params: &serde_json::Value,
-) -> Result<(), BrpError> {
+) -> Result<(), MethodError> {
     let params = Some(params.clone());
     match device {
         "keyboard" => {
@@ -1047,7 +1053,7 @@ pub(crate) fn run_device_call(
     world: &mut World,
     device: &str,
     params: serde_json::Value,
-) -> BrpResult {
+) -> MethodResult {
     match device {
         "keyboard" => keyboard_method(In(Some(params)), world),
         "mouse" => mouse_method(In(Some(params)), world),

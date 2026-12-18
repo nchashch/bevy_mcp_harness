@@ -3,16 +3,11 @@
 //! button, and the full tool surface up on localhost. Default composition is render-less (no wgpu at all); run with `--render` to
 //! include the render plugins and exercise the `game/screenshot` capture path on real Vulkan.
 //!
-//! Run it, then from another terminal:
-//!
-//! ```text
-//! curl -s http://127.0.0.1:15702 -X POST -H 'Content-Type: application/json' \
-//!     -d '{"jsonrpc":"2.0","id":1,"method":"game/ui","params":{}}'
-//! ```
-//!
-//! (or `game/keyboard` with `{"key":"KeyW","pressed":true}`, or the MCP surface on
-//! `http://127.0.0.1:15710/mcp`). The app logs what its own systems observe every 120 frames,
-//! then exits after ~10 minutes (Ctrl-C earlier if you like).
+//! Run it, then connect an MCP client to `http://127.0.0.1:15710/mcp` with the bearer token
+//! (`BEVY_MCP_HARNESS_TOKEN`, or the file the log names; AGENTS.md has a `curl` recipe) and
+//! call `ui_tree`, or `keyboard_input` with `{"key":"KeyW","pressed":true}`. The app logs
+//! what its own systems observe every 120 frames, then exits after ~10 minutes (Ctrl-C
+//! earlier if you like).
 //!
 //! **Dev/QA tooling only** — never ship this in a player-facing build.
 
@@ -25,7 +20,8 @@ use bevy::prelude::*;
 use bevy::time::TimePlugin;
 use bevy::window::ExitCondition;
 use bevy_mcp_harness::{
-    BevyMcpHarnessPlugin, BrpClient, DEFAULT_OFFSCREEN_SIZE, HarnessTool, McpHarnessConfig,
+    BevyMcpHarnessPlugin, DEFAULT_OFFSCREEN_SIZE, HarnessClient, HarnessTool, McpHarnessConfig,
+    MethodError, MethodResult, register_game_method,
 };
 
 fn main() {
@@ -106,7 +102,7 @@ fn main() {
             // Unset, it is the executable's name — the same here; a game sets its own.
             app_name: Some("headless".to_owned()),
             // Game-specific MCP tool served alongside the harness's built-ins (see
-            // `register_game_methods` below for the BRP method it proxies to).
+            // `register_game_methods` below for the method it calls).
             extra_tools: vec![describe_button_tool()],
             // `game/ui`'s `clickable` convention is pluggable (the default reads the legacy
             // `bevy_ui::Interaction`); this app uses bevy 0.20's widget button, so teach the
@@ -121,8 +117,8 @@ fn main() {
     // `DefaultPlugins` already — nothing to add here.
     .add_systems(Startup, (spawn_scene, spawn_ui))
     .add_systems(Update, (observe_mocked_input, exit_after_warmup));
-    // Custom BRP methods attach any time after the harness plugin: the system is registered
-    // here, in `main`, and served from the `RemoteMethods` resource from then on.
+    // Custom methods attach any time, before or after the harness plugin: the system is
+    // registered here, in `main`, and served from then on.
     register_game_methods(&mut app);
     if !render {
         // `UiPlugin`'s Image-widget sizing systems read `Assets<TextureAtlasLayout>`, which a
@@ -138,28 +134,18 @@ struct DemoButton;
 // --- Game-specific extension demo -------------------------------------------------------------
 // The host app owns its game logic; the harness just serves it. Two halves:
 //
-// 1. A custom BRP method (`game/demo_button`): a normal system with `&mut World` access,
-//    registered into `RemoteMethods` AFTER the harness plugin — any plugin or Startup system
-//    can do this, whenever the game's own types are available.
-// 2. An MCP tool (`demo_button`) via `McpHarnessConfig::extra_tools`, whose callback proxies
-//    to that BRP method through the provided `BrpClient`.
+// 1. A custom method (`game/demo_button`): a normal system with `&mut World` access,
+//    registered with `register_game_method` — any plugin or Startup system can do this,
+//    whenever the game's own types are available.
+// 2. An MCP tool (`demo_button`) via `McpHarnessConfig::extra_tools`, whose callback calls
+//    that method through the provided `HarnessClient`.
 
 fn register_game_methods(app: &mut App) {
-    let demo_button = app.register_system(demo_button_method);
-    app.world_mut()
-        .resource_mut::<bevy::remote::RemoteMethods>()
-        .insert(
-            "game/demo_button",
-            bevy::remote::RemoteMethodSystemId::Instant(demo_button),
-        );
+    register_game_method(app, "game/demo_button", demo_button_method);
 }
-/// `game/demo_button` — reads this game's own components straight out of the `World` (impossible
-/// from the MCP thread; this is why the tool layer proxies over BRP).
-fn demo_button_method(
-    _params: In<Option<serde_json::Value>>,
-    world: &mut World,
-) -> bevy::remote::BrpResult {
-    use bevy::remote::BrpError;
+/// `game/demo_button` — reads this game's own components straight out of the `World`
+/// (impossible from the MCP thread; this is why tools call methods).
+fn demo_button_method(_params: In<Option<serde_json::Value>>, world: &mut World) -> MethodResult {
     let Ok((entity, node, transform, hovered, pressed)) = world
         .query_filtered::<(
             Entity,
@@ -170,7 +156,7 @@ fn demo_button_method(
         ), With<DemoButton>>()
         .single(world)
     else {
-        return Err(BrpError::internal(
+        return Err(MethodError::internal(
             "demo button not found (not laid out yet?)",
         ));
     };
@@ -200,12 +186,12 @@ struct DescribeButtonArgs {
     include_ui_dump: bool,
 }
 
-/// The MCP-facing half: typed args (schema generated via schemars) + a `BrpClient` callback.
+/// The MCP-facing half: typed args (schema generated via schemars) + a `HarnessClient` callback.
 fn describe_button_tool() -> HarnessTool {
     HarnessTool::new(
         "demo_button",
         "This game's demo button: entity id, rect in screenshot pixel space, and interaction state.",
-        |client: BrpClient, args: DescribeButtonArgs| async move {
+        |client: HarnessClient, args: DescribeButtonArgs| async move {
             let mut result = client
                 .call("game/demo_button", serde_json::json!({}))
                 .await?;

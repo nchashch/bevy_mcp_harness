@@ -11,6 +11,40 @@ The design history behind these changes lives in
 
 ## [Unreleased]
 
+### Breaking
+
+- **No BRP** ([ADR 0020](docs/agents/adr/0020-mcp-only-own-dispatch-no-brp.md)): the
+  harness adds neither `bevy_remote` plugin and registers nothing on BRP. Its methods run on
+  its own dispatch (one-shot systems, once per frame after `Last`) and the MCP server calls
+  them over an in-process channel. Removed: `McpHarnessConfig::brp_port`, `--brp-port`,
+  `method_prefix`, `from_env_with_defaults` (now `from_env_with_default_port(mcp)`).
+  `BrpClient` is `HarnessClient`; method handlers return `MethodResult` (`MethodError`)
+  instead of `bevy::remote::BrpResult`. A game that wants BRP adds `bevy_remote` itself.
+- **The MCP server requires a bearer token** (`McpHarnessConfig::auth`, `McpAuth`): from
+  `BEVY_MCP_HARNESS_TOKEN`, or generated and written 0600 to `mcp_harness/mcp_token`;
+  `McpAuth::None` turns it off. Clients send `Authorization: Bearer <token>`.
+- `isolated_screenshots_dir` keys on the MCP port; `client_info` reports `mcp_port` and
+  `mcp_listener` instead of `brp_port`.
+
+### Added
+
+- `McpHarnessConfig::mcp_listener` (`--no-listener`): no port; the methods still run
+  in-process.
+- The `screenshot` tool takes `camera` (it was a BRP-only parameter).
+- Feature `record`: session recording (`--record`) and replay in the same build
+  (`--replay <dir>`), stopping at the first frame whose digest (`RecordAppExt::record_digest`)
+  differs; `record_message`, `describe_entity`, `RecordSeed`; notes (`game/note`,
+  `game/notes`).
+- Feature `overlay` (experimental, needs bevy_markup): the F1 playtest overlay — pause,
+  step, select, capture every debug view, a note for the agent — and the agent's panel
+  (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
+  `wait_for_human`.
+
+### Fixed
+
+- A tool argument named `format` was dropped from its schema by the compactor, and calls
+  naming it were refused as unknown arguments.
+
 ## [0.5.0] - 2026-12-16
 
 Fixes from [review_0001](docs/agents/reviews/review_0001.md) and

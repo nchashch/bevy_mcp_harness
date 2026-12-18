@@ -2,41 +2,43 @@
 //! game state, capture screenshots, and drive input for automated QA/playtesting. Ported from
 //! PROTOTYPE_19's `dev/tool_api` (ADR 0009) and generalized into a reusable plugin.
 //!
-//! Three layers:
+//! Two layers, in one process:
 //!
-//! 1. **BRP** (the Bevy Remote Protocol, `bevy_remote`) as the data layer: JSON-RPC 2.0 over
-//!    HTTP on `127.0.0.1:15702`. The built-in methods (`world.query`, `world.get_components`,
-//!    `world.list_components`, `world.spawn_entity`, …) expose the whole reflected ECS for free.
-//! 2. **Custom BRP methods** as the game tools: `game/state` (an optional host-registered
-//!    snapshot hook — agents work better with a small structured view than raw ECS dumps),
-//!    `game/screenshot` + `game/screenshot/get` (capture via bevy's `Screenshot` → PNG on disk
-//!    → base64 on poll), `game/gamepad` (injects the `RawGamepadEvent`s a controller backend
-//!    sends, for a synthetic gamepad entity, so the state flows through input crates' *real*
-//!    binding resolution — dead zones, shared-device ownership, per-context device selection —
-//!    exactly like a human's controller), `game/keyboard` (injects `KeyboardInput` messages,
-//!    so `ButtonInput<KeyCode>` including `just_pressed` comes from bevy's own system), and
-//!    `game/mouse` (injects `MouseButtonInput`/`MouseMotion`/`MouseWheel` messages, and drives
-//!    `bevy_picking`'s own `PointerInput` pipeline for cursor position and UI clicks — see
-//!    `game/mouse`'s doc comment: bevy's input systems clear or overwrite the input resources
-//!    every frame, so they can't be written directly). `game/ui` is the vision aid that pairs with all of this: an accessibility-tree
-//!    dump of labeled rects + text in screenshot pixel space, so the model reads rows instead
-//!    of OCR-ing pixels.
-//! 3. **An in-process MCP server** (`rmcp`, Streamable HTTP with sessions on
-//!    `127.0.0.1:15710`) whose tools proxy to the BRP methods over loopback HTTP — the MCP layer owns only
-//!    the protocol surface (tool listing + schemas), never the `World` (the handlers are async
-//!    and run outside Bevy's world; all `World` access stays in BRP's systems). `read_guide`
-//!    serves the agent guides bundled into the binary at compile time — an agent connected to
-//!    the MCP server can read the playtesting playbook with zero setup.
+//! 1. **The harness's methods** as the game tools, run by its own dispatch (ADR 0020): one-shot
+//!    systems with `&mut World` access, once per frame after `Last`. `game/state` (an optional
+//!    host-registered snapshot hook — agents work better with a small structured view than raw
+//!    ECS dumps), `game/screenshot` + `game/screenshot/get` (capture via bevy's `Screenshot` →
+//!    PNG on disk → base64 on poll), `game/gamepad` (injects the `RawGamepadEvent`s a
+//!    controller backend sends, for a synthetic gamepad entity, so the state flows through
+//!    input crates' *real* binding resolution — dead zones, shared-device ownership,
+//!    per-context device selection — exactly like a human's controller), `game/keyboard`
+//!    (injects `KeyboardInput` messages, so `ButtonInput<KeyCode>` including `just_pressed`
+//!    comes from bevy's own system), and `game/mouse` (injects `MouseButtonInput`/
+//!    `MouseMotion`/`MouseWheel` messages, and drives `bevy_picking`'s own `PointerInput`
+//!    pipeline for cursor position and UI clicks — see `game/mouse`'s doc comment: bevy's
+//!    input systems clear or overwrite the input resources every frame, so they can't be
+//!    written directly). `game/ui` is the vision aid that pairs with all of this: an
+//!    accessibility-tree dump of labeled rects + text in screenshot pixel space, so the model
+//!    reads rows instead of OCR-ing pixels.
+//! 2. **An in-process MCP server** (`rmcp`, Streamable HTTP with sessions on
+//!    `127.0.0.1:15710`, a bearer token required) whose tools send requests to those methods
+//!    over an in-process channel — the MCP layer owns only the protocol surface (tool listing
+//!    and schemas), never the `World` (the handlers are async and run outside Bevy's world).
+//!    `read_guide` serves the agent guides bundled into the binary at compile time — an agent
+//!    connected to the MCP server can read the playtesting playbook with zero setup.
 //!
-//! **Never enable this in player-facing builds**: it is a debug/QA tool surface and BRP is
-//! unauthenticated by design — localhost bind only.
+//! The harness adds no BRP (`bevy_remote`) listener and puts nothing on one: a host that adds
+//! bevy's `RemotePlugin`/`RemoteHttpPlugin` itself gets bevy's built-ins and its own methods.
+//!
+//! **Never enable this in player-facing builds**: it is a debug/QA tool surface — localhost
+//! bind only.
 //!
 //! # Extending with game-specific tools
 //!
 //! Two independent extension points, both available to the host app at any time (before or
 //! after the plugin is added, in any plugin's `build`):
 //!
-//! 1. **Custom BRP methods** — attach a system to the `bevy::remote::RemoteMethods` resource.
+//! 1. **Custom methods** — `register_game_method` adds a system to the harness's dispatch.
 //!    Handlers run in the main world with `&mut World` access, so they can read game state
 //!    directly:
 //!
@@ -44,7 +46,7 @@
 //!    # use bevy::prelude::*;
 //!    # use bevy_mcp_harness::register_game_method;
 //!    # #[derive(Component)] struct Health { current: f32 }
-//!    # fn my_game_state(_: In<Option<serde_json::Value>>, world: &mut World) -> bevy::remote::BrpResult {
+//!    # fn my_game_state(_: In<Option<serde_json::Value>>, world: &mut World) -> bevy_mcp_harness::MethodResult {
 //!    #     Ok(serde_json::json!({}).into())
 //!    # }
 //!    fn register_my_methods(app: &mut App) {
@@ -61,7 +63,7 @@
 //!    # use bevy::prelude::*;
 //!    # use bevy_mcp_harness::{register_game_method_with_precondition, PreconditionFn};
 //!    # let mut app = App::new();
-//!    # fn my_game_state(_: In<Option<serde_json::Value>>, world: &mut World) -> bevy::remote::BrpResult {
+//!    # fn my_game_state(_: In<Option<serde_json::Value>>, world: &mut World) -> bevy_mcp_harness::MethodResult {
 //!    #     Ok(serde_json::json!({}).into())
 //!    # }
 //!    # fn in_lobby(world: &World, _params: Option<&serde_json::Value>) -> Result<(), String> {
@@ -76,19 +78,19 @@
 //!    ```
 //!
 //! 2. **Custom MCP tools** — pass [`HarnessTool`]s via [`McpHarnessConfig::extra_tools`]. The
-//!    callback runs on the MCP server thread with parsed arguments and a [`BrpClient`]; the
-//!    conventional shape proxies to a custom BRP method like the one above:
+//!    callback runs on the MCP server thread with parsed arguments and a [`HarnessClient`]; the
+//!    conventional shape calls a custom method like the one above:
 //!
 //!    ```no_run
 //!    # use bevy::prelude::*;
-//!    # use bevy_mcp_harness::{BevyMcpHarnessPlugin, BrpClient, HarnessTool, McpHarnessConfig};
+//!    # use bevy_mcp_harness::{BevyMcpHarnessPlugin, HarnessClient, HarnessTool, McpHarnessConfig};
 //!    # #[derive(serde::Deserialize, schemars::JsonSchema)]
 //!    # struct MyToolArgs { detailed: bool }
 //!    # fn make_tool() -> HarnessTool {
 //!    HarnessTool::new(
 //!        "my_state",
 //!        "Game-specific state snapshot.",
-//!        |client: BrpClient, args: MyToolArgs| async move {
+//!        |client: HarnessClient, args: MyToolArgs| async move {
 //!            let mut params = serde_json::json!({});
 //!            if args.detailed {
 //!                params["detailed"] = serde_json::json!(true);
@@ -104,7 +106,7 @@
 //!
 //!    (The host crate needs `serde`, `schemars`, and `serde_json` in its
 //!    `[dependencies]` for the argument struct derives — the harness re-exports
-//!    [`BrpClient`] and [`HarnessTool`] itself.)
+//!    [`HarnessClient`] and [`HarnessTool`] itself.)
 //!
 //! # Usage
 //!
@@ -124,17 +126,25 @@
 mod annotate;
 mod brp;
 mod compare;
+mod dispatch;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzz;
 mod headless;
 mod logs;
 mod mcp;
+#[cfg(feature = "overlay")]
+mod overlay;
+#[cfg(feature = "record")]
+mod record;
 mod woff2;
 
+pub use dispatch::{MethodError, MethodResult};
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
 pub use logs::log_capture_layer;
-pub use mcp::{BrpClient, HarnessTool};
+pub use mcp::{HarnessClient, HarnessTool, McpAuth};
+#[cfg(feature = "record")]
+pub use record::{RecordAppExt, RecordMode, RecordSeed};
 
 // Re-exported for hosts: useful for `HarnessTool`-adjacent code without adding a version-matched
 // dep. NOTE: `#[derive(JsonSchema)]` still needs the host's own `schemars` dependency — derive
@@ -148,8 +158,6 @@ use std::sync::Arc;
 use bevy::asset::AssetApp;
 use bevy::ecs::system::{IntoSystem, SystemId};
 use bevy::prelude::*;
-use bevy::remote::http::RemoteHttpPlugin;
-use bevy::remote::{BrpResult, RemotePlugin};
 
 /// This build's version as the harness reports it (`game/client_info` `harness_version`, the
 /// `{{harness}}` annotation anchor): the crate version when the build is that release — a
@@ -162,13 +170,13 @@ pub const HARNESS_VERSION: &str = env!("BEVY_MCP_HARNESS_VERSION");
 pub const DEFAULT_OFFSCREEN_SIZE: UVec2 = UVec2::new(1280, 800);
 
 /// The MCP surface's default port — NOT 15703, which is `bevy_remote`'s render-subapp BRP port
-/// (`DEFAULT_RENDER_PORT`, active whenever `bevy_render` runs): binding the MCP listener there
-/// makes the render app's BRP bind fail and the main BRP pipeline hang in release builds.
+/// (`DEFAULT_RENDER_PORT`): a host that adds `bevy_remote`'s HTTP plugin binds it whenever
+/// `bevy_render` runs, and an MCP listener there made that bind fail.
 pub const DEFAULT_MCP_PORT: u16 = 15710;
 
 /// The host-registered `game/state` snapshot: everything an agent needs to reason about *this*
 /// game (app state, the player's entity/position/health, whatever matters here). Called with
-/// `&mut World` from the BRP handler thread-side systems; return a JSON object. Fused into
+/// `&mut World` from the harness's method systems; return a JSON object. Fused into
 /// every `game/screenshot/get` response (and its `.json` sidecar) so a screenshot arrives with
 /// its ground-truth state attached.
 pub type StateSnapshotFn = Arc<dyn Fn(&mut World) -> serde_json::Value + Send + Sync>;
@@ -179,7 +187,7 @@ pub type StateSnapshotFn = Arc<dyn Fn(&mut World) -> serde_json::Value + Send + 
 /// clickable; this hook adds to them.
 pub type ClickableFn = Arc<dyn Fn(&World, Entity) -> bool + Send + Sync>;
 
-/// A declared precondition for a BRP method, checked by `plan_check` (pre-flight) before the
+/// A declared precondition for a harness method, checked by `plan_check` (pre-flight) before the
 /// agent burns a call on a method that would fail. `world` is the app's world; `params` is the
 /// params object the agent intends to send (`None` when the call carries none) — event-shaped
 /// methods key their requirements off it. `Err(reason)` is the human-readable failure the agent
@@ -193,16 +201,21 @@ pub type PreconditionFn =
 /// Harness configuration, inserted as a resource at plugin build. `Default` is the plain
 /// windowed setup (tool surfaces on the default ports, screenshots into
 /// `<cwd>/mcp_harness/screenshots/`); [`McpHarnessConfig::from_env`] applies the same CLI flags
-/// the prototype used (`--brp-port N`, `--mcp-port N`, `--no-render`).
+/// the prototype used (`--mcp-port N`, `--no-render`).
 #[derive(Resource, Clone)]
 pub struct McpHarnessConfig {
-    /// The BRP surface's port (default 15702 = `bevy::remote::http::DEFAULT_PORT`;
-    /// `--brp-port N` for fleet testing — several clients on one machine, each at its own port).
-    pub brp_port: u16,
-    /// The MCP surface's port (default [`DEFAULT_MCP_PORT`]; `--mcp-port N` for fleet testing).
+    /// The MCP surface's port (default [`DEFAULT_MCP_PORT`]; `--mcp-port N` for fleet testing —
+    /// several clients on one machine, each at its own port).
     pub mcp_port: u16,
+    /// Whether to open the MCP listener at all (default `true`). `false` (`--no-listener`)
+    /// opens no port: the tools still run in-process for the overlay and the recorder (ADR
+    /// 0019), and nothing outside the process can reach them — the only acceptable way to hand
+    /// an overlay build to someone outside the team.
+    pub mcp_listener: bool,
+    /// Who may call the MCP surface (see [`McpAuth`]; default a bearer token).
+    pub auth: McpAuth,
     /// Where captures land — persistent, NOT consumed on read, so a human can browse
-    /// everything the agent saw. A non-default `brp_port` should get a per-client subdirectory
+    /// everything the agent saw. A non-default `mcp_port` should get a per-client subdirectory
     /// (`Default` does this): a shared directory would cross-contaminate clients — client A's
     /// `game/screenshot/get` poll would return client B's capture.
     pub screenshots_dir: PathBuf,
@@ -230,12 +243,9 @@ pub struct McpHarnessConfig {
     /// `None` = the bevy_ui `Interaction` convention only.
     pub clickable: Option<ClickableFn>,
     /// Game-specific MCP tools served alongside the built-ins — see [`HarnessTool`]. The
-    /// usual shape: a custom BRP method registered by the host (any plugin, any time) plus an
-    /// `extra_tools` entry whose callback proxies to it through the provided [`BrpClient`].
+    /// usual shape: a custom method registered by the host (any plugin, any time) plus an
+    /// `extra_tools` entry whose callback calls it through the provided [`HarnessClient`].
     pub extra_tools: Vec<HarnessTool>,
-    /// The BRP method name prefix (default `"game"` → `game/state`, `game/ui`, …). A
-    /// non-game app — a dedicated server, say — typically uses `"server"` → `server/state`.
-    pub method_prefix: String,
     /// MCP tool names to hide from `tools/list` and reject on call — for hosts where some
     /// built-ins are meaningless (a headless dedicated server hides `screenshot`, `ui_tree`,
     /// and the input mocks).
@@ -250,6 +260,10 @@ pub struct McpHarnessConfig {
     /// 64 characters, no control characters; a stamp with an invalid one is refused, naming
     /// this field.
     pub app_name: Option<String>,
+    /// Record this run's session, replay one, or neither (feature `record`; default
+    /// [`RecordMode::Off`]). `from_env` reads `--record` and `--replay <dir>`.
+    #[cfg(feature = "record")]
+    pub record: RecordMode,
 }
 
 /// Which built-in MCP tools a session's `tools/list` starts with. Every tool definition an
@@ -292,21 +306,22 @@ pub enum OffscreenMode {
 
 impl Default for McpHarnessConfig {
     fn default() -> Self {
-        let brp_port = bevy::remote::http::DEFAULT_PORT;
         Self {
-            brp_port,
             mcp_port: DEFAULT_MCP_PORT,
-            screenshots_dir: default_screenshots_dir(brp_port),
+            mcp_listener: true,
+            auth: McpAuth::default(),
+            screenshots_dir: default_screenshots_dir(DEFAULT_MCP_PORT),
             offscreen: OffscreenMode::Windowed,
             no_render: false,
             state_snapshot: None,
             client_info_host: None,
             clickable: None,
             extra_tools: Vec::new(),
-            method_prefix: "game".to_owned(),
             disabled_tools: Vec::new(),
             tool_profile: ToolProfile::Core,
             app_name: None,
+            #[cfg(feature = "record")]
+            record: RecordMode::Off,
         }
     }
 }
@@ -323,50 +338,48 @@ impl McpHarnessConfig {
         })
     }
 
-    /// Reads the CLI flags out of the process args: `--brp-port N`, `--mcp-port N`,
-    /// `--no-render`, with **client-flavored defaults** (BRP 15702, MCP 15710). Server
-    /// binaries with their own port conventions use
-    /// [`from_env_with_defaults`](Self::from_env_with_defaults) instead. Fleet isolation is
-    /// preserved: a non-default `brp_port` captures into a per-client
+    /// Reads the CLI flags out of the process args: `--mcp-port N`, `--no-render`,
+    /// `--no-listener`, with the client-flavored default port (MCP 15710). Server binaries
+    /// with their own port convention use
+    /// [`from_env_with_default_port`](Self::from_env_with_default_port) instead. Fleet
+    /// isolation is preserved: a non-default `mcp_port` captures into a per-client
     /// `screenshots/client-<port>/` directory.
     pub fn from_env() -> Self {
-        Self::from_env_with_defaults(bevy::remote::http::DEFAULT_PORT, DEFAULT_MCP_PORT)
+        Self::from_env_with_default_port(DEFAULT_MCP_PORT)
     }
 
-    /// [`from_env`](Self::from_env) with caller-chosen default ports — for apps whose port
-    /// conventions differ from a windowed client's (a dedicated server, say).
-    pub fn from_env_with_defaults(brp_default: u16, mcp_default: u16) -> Self {
-        Self::from_args(
-            &std::env::args().collect::<Vec<_>>(),
-            brp_default,
-            mcp_default,
-        )
+    /// [`from_env`](Self::from_env) with a caller-chosen default port — for apps whose port
+    /// convention differs from a windowed client's (a dedicated server, say).
+    pub fn from_env_with_default_port(mcp_default: u16) -> Self {
+        Self::from_args(&std::env::args().collect::<Vec<_>>(), mcp_default)
     }
 
-    /// [`from_env_with_defaults`](Self::from_env_with_defaults) over a given argument list
-    /// (the parsing, testable without the process's arguments).
-    fn from_args(args: &[String], brp_default: u16, mcp_default: u16) -> Self {
-        let brp_port = port_flag(args, "--brp-port").unwrap_or(brp_default);
+    /// [`from_env_with_default_port`](Self::from_env_with_default_port) over a given argument
+    /// list (the parsing, testable without the process's arguments).
+    fn from_args(args: &[String], mcp_default: u16) -> Self {
+        let mcp_port = port_flag(args, "--mcp-port").unwrap_or(mcp_default);
         Self {
-            brp_port,
-            mcp_port: port_flag(args, "--mcp-port").unwrap_or(mcp_default),
-            screenshots_dir: default_screenshots_dir(brp_port),
+            mcp_port,
+            mcp_listener: !args.iter().any(|arg| arg == "--no-listener"),
+            screenshots_dir: default_screenshots_dir(mcp_port),
             no_render: args.iter().any(|arg| arg == "--no-render"),
+            #[cfg(feature = "record")]
+            record: RecordMode::from_args(args),
             ..Default::default()
         }
     }
 }
 
 /// Appends the fleet-testing isolation rule to a screenshots base directory: a non-default
-/// `brp_port` captures into a per-client `screenshots/client-<port>/` subdirectory instead of
+/// `mcp_port` captures into a per-client `screenshots/client-<port>/` subdirectory instead of
 /// the base (a shared directory would cross-contaminate `game/screenshot/get` polls between
 /// concurrently running clients). Hosts that keep their own screenshots convention use this
 /// with their base directory so they get the isolation rule for free.
-pub fn isolated_screenshots_dir(base: PathBuf, brp_port: u16) -> PathBuf {
-    if brp_port == bevy::remote::http::DEFAULT_PORT {
+pub fn isolated_screenshots_dir(base: PathBuf, mcp_port: u16) -> PathBuf {
+    if mcp_port == DEFAULT_MCP_PORT {
         base
     } else {
-        base.join(format!("client-{brp_port}"))
+        base.join(format!("client-{mcp_port}"))
     }
 }
 
@@ -378,23 +391,23 @@ fn port_flag(args: &[String], flag: &str) -> Option<u16> {
         .and_then(|value| value.parse().ok())
 }
 
-fn default_screenshots_dir(brp_port: u16) -> PathBuf {
+fn default_screenshots_dir(mcp_port: u16) -> PathBuf {
     let base = std::env::current_dir()
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("mcp_harness/screenshots");
-    isolated_screenshots_dir(base, brp_port)
+    isolated_screenshots_dir(base, mcp_port)
 }
 
-/// Registers a custom BRP method (the harness's own `game/*` methods are registered the same
-/// way): `system` runs in the main world with `&mut World` access whenever an agent calls
-/// `<name>` over BRP. Must be called **after** [`BevyMcpHarnessPlugin`] (or any other
-/// `RemotePlugin` adder) so the `RemoteMethods` resource exists — from `main`, or from a later
-/// plugin. Returns the registered system's id.
+/// Registers a custom method (the harness's own `game/*` methods are registered the same
+/// way): `system` runs in the main world with `&mut World` access whenever an agent's tool (a
+/// [`HarnessTool`] callback, through its [`HarnessClient`]) calls `<name>`. Call it from `main`
+/// or any plugin's `build`, before or after [`BevyMcpHarnessPlugin`]. Returns the registered
+/// system's id. The method is reachable only through the harness — never over BRP.
 ///
 /// ```no_run
 /// # use bevy::prelude::*;
 /// # use bevy_mcp_harness::register_game_method;
-/// # fn my_method(_: In<Option<serde_json::Value>>, world: &mut World) -> bevy::remote::BrpResult {
+/// # fn my_method(_: In<Option<serde_json::Value>>, world: &mut World) -> bevy_mcp_harness::MethodResult {
 /// #     Ok(serde_json::json!({}).into())
 /// # }
 /// # let mut app = App::new();
@@ -404,15 +417,15 @@ pub fn register_game_method<S, M>(
     app: &mut App,
     name: impl Into<String>,
     system: S,
-) -> SystemId<In<Option<serde_json::Value>>, BrpResult>
+) -> SystemId<In<Option<serde_json::Value>>, MethodResult>
 where
-    S: IntoSystem<In<Option<serde_json::Value>>, BrpResult, M> + Send + Sync + 'static,
+    S: IntoSystem<In<Option<serde_json::Value>>, MethodResult, M> + Send + Sync + 'static,
 {
     register_game_method_with_precondition(app, name, None, system)
 }
 
 /// [`register_game_method`] with a declared [`PreconditionFn`] — surfaced by the
-/// `{prefix}/plan_check` pre-flight method (and its MCP `plan_check` tool) so an agent can
+/// `game/plan_check` pre-flight method (and its MCP `plan_check` tool) so an agent can
 /// check which calls in an intended sequence would fail, and why, **before** sending them.
 /// Advisory only: the method's own checks remain the source of truth at call time.
 pub fn register_game_method_with_precondition<S, M>(
@@ -420,38 +433,26 @@ pub fn register_game_method_with_precondition<S, M>(
     name: impl Into<String>,
     precondition: Option<PreconditionFn>,
     system: S,
-) -> SystemId<In<Option<serde_json::Value>>, BrpResult>
+) -> SystemId<In<Option<serde_json::Value>>, MethodResult>
 where
-    S: IntoSystem<In<Option<serde_json::Value>>, BrpResult, M> + Send + Sync + 'static,
+    S: IntoSystem<In<Option<serde_json::Value>>, MethodResult, M> + Send + Sync + 'static,
 {
     let name = name.into();
-    let id = app.register_system(system);
-    match app
-        .world_mut()
-        .get_resource_mut::<bevy::remote::RemoteMethods>()
-    {
-        Some(mut methods) => {
-            methods.insert(
-                name.clone(),
-                bevy::remote::RemoteMethodSystemId::Instant(id),
-            );
-        }
-        None => error!(
-            "register_game_method({name}): no RemoteMethods resource — add BevyMcpHarnessPlugin (or RemotePlugin) first"
-        ),
-    }
-    if let (Some(precondition), Some(mut preconditions)) = (
-        precondition,
-        app.world_mut().get_resource_mut::<brp::GamePreconditions>(),
-    ) {
-        preconditions.0.insert(name.clone(), precondition);
+    let id = dispatch::register(app, name.clone(), system);
+    if let Some(precondition) = precondition {
+        app.init_resource::<brp::GamePreconditions>();
+        app.world_mut()
+            .resource_mut::<brp::GamePreconditions>()
+            .0
+            .insert(name, precondition);
     }
     id
 }
 
-/// The MCP + Agent playtesting harness. Adds the BRP server (unless the host already did),
-/// registers the `game/*` custom methods, runs the in-process MCP server on a background
-/// thread, and — configured for headless use — owns the offscreen render target machinery.
+/// The MCP + Agent playtesting harness. Registers the `game/*` methods with its own dispatch,
+/// runs the in-process MCP server on a background thread (unless
+/// [`McpHarnessConfig::mcp_listener`] is off), and — configured for headless use — owns the
+/// offscreen render target machinery.
 #[derive(Default)]
 pub struct BevyMcpHarnessPlugin {
     pub config: McpHarnessConfig,
@@ -467,35 +468,29 @@ impl Plugin for BevyMcpHarnessPlugin {
     fn build(&self, app: &mut App) {
         let config = self.config.clone();
 
-        // BRP: this plugin owns the BRP server by default, but tolerates a host that added
-        // `RemotePlugin` itself (custom methods, a different HTTP port, …) — each half is
-        // added only when missing. Custom methods attach post-build via the `RemoteMethods`
-        // resource (the plugins' `with_method_main` only works at construction).
-        if !app.is_plugin_added::<RemotePlugin>() {
-            app.add_plugins(RemotePlugin::default());
-        }
-        if !app.is_plugin_added::<RemoteHttpPlugin>() {
-            app.add_plugins(RemoteHttpPlugin::default().with_port(config.brp_port));
-        }
-
         install(app, &config);
 
-        mcp::start_mcp_server(
-            config.brp_port,
-            config.mcp_port,
-            config.method_prefix.clone(),
-            config.disabled_tools.clone(),
-            config.extra_tools.clone(),
-            config.tool_profile.clone(),
-        );
+        if config.mcp_listener {
+            let token = mcp::resolve_token(&config.auth, config.mcp_port);
+            let sender = app.world().resource::<dispatch::RequestSender>().clone();
+            mcp::start_mcp_server(
+                sender,
+                config.mcp_port,
+                token,
+                config.disabled_tools.clone(),
+                config.extra_tools.clone(),
+                config.tool_profile.clone(),
+            );
+        } else {
+            info!("mcp listener off (--no-listener): the tools run in-process only");
+        }
     }
 }
 
-/// Everything [`BevyMcpHarnessPlugin`] adds except the two network listeners: the headless
-/// machinery, the config resources and the BRP methods (into the `RemoteMethods` that
-/// `RemotePlugin` created). Split out so the `fuzzing` glue can drive the real handlers
-/// through the real registry in-process — a fuzzer runs many processes, which can't all bind
-/// the same ports.
+/// Everything [`BevyMcpHarnessPlugin`] adds except the network listener: the headless
+/// machinery, the config resources, the dispatch and the methods. Split out so the `fuzzing`
+/// glue can drive the real handlers through the real registry in-process — a fuzzer runs many
+/// processes, which can't all bind the same port.
 pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     // Headless rendering, per `OffscreenMode`:
     // - `HostManaged`: the host created its own offscreen texture and inserted it as an
@@ -649,64 +644,58 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     );
     app.add_systems(Last, brp::advance_frame_step);
 
-    let state_method = app.register_system(brp::game_state_method);
-    let screenshot_start = app.register_system(brp::screenshot_start_method);
-    let screenshot_get = app.register_system(brp::screenshot_get_method);
-    let gamepad_method_id = app.register_system(brp::gamepad_method);
-    let keyboard_method_id = app.register_system(brp::keyboard_method);
-    let mouse_method_id = app.register_system(brp::mouse_method);
-    let ui_method = app.register_system(brp::ui_dump_method);
-    let client_info_method = app.register_system(brp::client_info_method);
-    let cameras_method = app.register_system(brp::cameras_method);
-    let entities_on_screen_method = app.register_system(brp::entities_on_screen_method);
-    let plan_check_method = app.register_system(brp::plan_check_method);
-    let type_method = app.register_system(brp::type_method);
-    let find_method = app.register_system(brp::find_method);
-    let inspect_method = app.register_system(brp::inspect_method);
-    let set_method = app.register_system(brp::set_method);
-    let time_method = app.register_system(brp::time_method);
-    let logs_method = app.register_system(brp::logs_method);
-    let annotate_method = app.register_system(brp::annotate_method);
-    let annotate_get_method = app.register_system(brp::annotate_get_method);
-    let mut methods = app
-        .world_mut()
-        .resource_mut::<bevy::remote::RemoteMethods>();
-    let instant = bevy::remote::RemoteMethodSystemId::Instant;
-    let prefix = config.method_prefix.clone();
-    methods.insert(format!("{prefix}/state"), instant(state_method));
-    methods.insert(format!("{prefix}/screenshot"), instant(screenshot_start));
-    methods.insert(format!("{prefix}/screenshot/get"), instant(screenshot_get));
-    methods.insert(format!("{prefix}/gamepad"), instant(gamepad_method_id));
-    methods.insert(format!("{prefix}/keyboard"), instant(keyboard_method_id));
-    methods.insert(format!("{prefix}/mouse"), instant(mouse_method_id));
-    methods.insert(format!("{prefix}/ui"), instant(ui_method));
-    methods.insert(format!("{prefix}/client_info"), instant(client_info_method));
-    methods.insert(format!("{prefix}/cameras"), instant(cameras_method));
-    methods.insert(
-        format!("{prefix}/entities_on_screen"),
-        instant(entities_on_screen_method),
-    );
-    methods.insert(format!("{prefix}/plan_check"), instant(plan_check_method));
-    methods.insert(format!("{prefix}/type"), instant(type_method));
-    methods.insert(format!("{prefix}/find"), instant(find_method));
-    methods.insert(format!("{prefix}/inspect"), instant(inspect_method));
-    methods.insert(format!("{prefix}/set"), instant(set_method));
-    methods.insert(format!("{prefix}/time"), instant(time_method));
-    methods.insert(format!("{prefix}/logs"), instant(logs_method));
-    methods.insert(format!("{prefix}/annotate"), instant(annotate_method));
-    methods.insert(
-        format!("{prefix}/annotate/get"),
-        instant(annotate_get_method),
-    );
+    dispatch::install(app);
+    let methods: [(&str, dispatch::MethodId); 19] = [
+        ("state", app.register_system(brp::game_state_method)),
+        (
+            "screenshot",
+            app.register_system(brp::screenshot_start_method),
+        ),
+        (
+            "screenshot/get",
+            app.register_system(brp::screenshot_get_method),
+        ),
+        ("gamepad", app.register_system(brp::gamepad_method)),
+        ("keyboard", app.register_system(brp::keyboard_method)),
+        ("mouse", app.register_system(brp::mouse_method)),
+        ("ui", app.register_system(brp::ui_dump_method)),
+        ("client_info", app.register_system(brp::client_info_method)),
+        ("cameras", app.register_system(brp::cameras_method)),
+        (
+            "entities_on_screen",
+            app.register_system(brp::entities_on_screen_method),
+        ),
+        ("plan_check", app.register_system(brp::plan_check_method)),
+        ("type", app.register_system(brp::type_method)),
+        ("find", app.register_system(brp::find_method)),
+        ("inspect", app.register_system(brp::inspect_method)),
+        ("set", app.register_system(brp::set_method)),
+        ("time", app.register_system(brp::time_method)),
+        ("logs", app.register_system(brp::logs_method)),
+        ("annotate", app.register_system(brp::annotate_method)),
+        (
+            "annotate/get",
+            app.register_system(brp::annotate_get_method),
+        ),
+    ];
+    let mut registry = app.world_mut().resource_mut::<dispatch::HarnessMethods>();
+    for (name, id) in methods {
+        registry.0.insert(format!("game/{name}"), id);
+    }
     // The one built-in with a meaningful declared precondition — a screenshot host that
     // can't render (or has no capture target) fails before the agent burns a poll cycle.
     app.world_mut()
         .resource_mut::<brp::GamePreconditions>()
         .0
         .insert(
-            format!("{prefix}/screenshot"),
+            "game/screenshot".to_owned(),
             Arc::new(brp::screenshot_precondition),
         );
+
+    #[cfg(feature = "record")]
+    record::install(app, &config.record, &config.resolved_app_name());
+    #[cfg(feature = "overlay")]
+    overlay::install(app);
 }
 
 #[cfg(test)]
@@ -715,32 +704,31 @@ mod config_tests {
 
     fn config(args: &[&str]) -> McpHarnessConfig {
         let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
-        McpHarnessConfig::from_args(&args, 15702, 15710)
+        McpHarnessConfig::from_args(&args, 15710)
     }
 
     #[test]
-    fn flags_set_the_ports_and_the_mode() {
+    fn flags_set_the_port_and_the_modes() {
         let set = config(&[
             "game",
-            "--brp-port",
-            "16000",
             "--mcp-port",
             "16010",
             "--no-render",
+            "--no-listener",
         ]);
         assert_eq!(
-            (set.brp_port, set.mcp_port, set.no_render),
-            (16000, 16010, true)
+            (set.mcp_port, set.no_render, set.mcp_listener),
+            (16010, true, false)
         );
-        // A non-default BRP port captures into its own directory (fleet isolation).
+        // A non-default port captures into its own directory (fleet isolation).
         assert!(
             set.screenshots_dir
-                .ends_with("mcp_harness/screenshots/client-16000")
+                .ends_with("mcp_harness/screenshots/client-16010")
         );
         let default = config(&["game"]);
         assert_eq!(
-            (default.brp_port, default.mcp_port, default.no_render),
-            (15702, 15710, false)
+            (default.mcp_port, default.no_render, default.mcp_listener),
+            (15710, false, true)
         );
         assert!(default.screenshots_dir.ends_with("mcp_harness/screenshots"));
     }
@@ -760,25 +748,20 @@ mod config_tests {
     #[test]
     fn a_malformed_or_missing_port_keeps_the_default() {
         for args in [
-            &["game", "--brp-port"][..],
-            &["game", "--brp-port", "x"],
-            &["game", "--brp-port", "70000"],
-            &["game", "--brp-port", "-1"],
+            &["game", "--mcp-port"][..],
+            &["game", "--mcp-port", "x"],
+            &["game", "--mcp-port", "70000"],
+            &["game", "--mcp-port", "-1"],
             &["game", "--mcp-port", "--no-render"],
         ] {
-            let config = config(args);
-            assert_eq!(
-                (config.brp_port, config.mcp_port),
-                (15702, 15710),
-                "{args:?}"
-            );
+            assert_eq!(config(args).mcp_port, 15710, "{args:?}");
         }
     }
 
     #[test]
     fn isolation_is_only_for_non_default_ports() {
         let base = PathBuf::from("shots");
-        assert_eq!(isolated_screenshots_dir(base.clone(), 15702), base);
+        assert_eq!(isolated_screenshots_dir(base.clone(), 15710), base);
         assert_eq!(
             isolated_screenshots_dir(base.clone(), 15800),
             base.join("client-15800")
