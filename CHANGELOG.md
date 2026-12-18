@@ -41,10 +41,14 @@ The design history behind these changes lives in
   `wait_for_human`. Every note is appended to `<screenshots_dir>/<ms>-notes.jsonl`,
   recorded or not.
 - Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
-  (`physics_debug` stays separate: it builds avian3d into the game).
+  (the physics view stays separate: it builds avian3d into the game).
+- Feature `physics_debug_f64`: the `physics` view for avian3d games on `f64`.
 
 ### Fixed
 
+- `physics_debug` broke the build of every avian3d game on `f64`: it took avian3d's
+  `parry-f32` backend, and avian3d refuses two. It still takes `parry-f32`;
+  `physics_debug_f64` takes `parry-f64`.
 - A tool argument named `format` was dropped from its schema by the compactor, and calls
   naming it were refused as unknown arguments.
 

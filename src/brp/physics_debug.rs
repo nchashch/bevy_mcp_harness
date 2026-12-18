@@ -1,4 +1,4 @@
-//! The `physics` screenshot `debug_view` (`physics_debug` feature): one capture with Avian3D's
+//! The `physics` screenshot `debug_view` (`physics_debug` feature, or `physics_debug_f64` for an f64 avian3d game): one capture with Avian3D's
 //! collider gizmos (each collider's shape, outlined) drawn over the scene, then the host's gizmo settings put back.
 //!
 //! **The host adds `avian3d::prelude::PhysicsDebugPlugin`; the harness never does.** Adding it

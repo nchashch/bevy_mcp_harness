@@ -2365,7 +2365,7 @@ fn one_capture_at_a_time() {
 /// The physics view's availability is checked before the camera capture is set up: a
 /// rejected request leaves the cameras, the last-capture record and the in-flight marker as
 /// they were.
-#[cfg(feature = "physics_debug")]
+#[cfg(physics_view)]
 #[test]
 fn a_rejected_physics_capture_changes_nothing() {
     let (mut world, _dir) = capture_world("physics-rejected");
@@ -2606,7 +2606,7 @@ fn marks_cover_clickable_ui_rows() {
 
 /// The physics view turns the host's gizmos on for the capture, spawns it after warm-up and
 /// puts the host's settings back when the frame arrives.
-#[cfg(feature = "physics_debug")]
+#[cfg(physics_view)]
 #[test]
 fn a_physics_capture_restores_the_host_gizmos() {
     use avian3d::debug_render::PhysicsGizmos;

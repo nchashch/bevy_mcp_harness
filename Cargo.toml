@@ -53,8 +53,12 @@ render_debug = [
 fuzzing = ["dep:arbitrary", "dep:reqwest"]
 # The `physics` screenshot `debug_view`: Avian3D's collider gizmos, drawn by the host's own
 # `PhysicsDebugPlugin` (see `src/brp/physics_debug.rs`). The host's avian3d must be the same
-# minor as this crate's (0.8), so the plugin is one type.
-physics_debug = ["dep:avian3d", "bevy/bevy_gizmos"]
+# minor as this crate's (0.8), so the plugin is one type — and the same precision: the debug
+# renderer needs a collider backend, so each feature picks one, and avian3d refuses both at
+# once. `physics_debug` for an f32 game (avian's default, `parry-f32`), `physics_debug_f64` for
+# an f64 one (`parry-f64`). The code is one (`build.rs` sets `cfg(physics_view)` for either).
+physics_debug = ["dep:avian3d", "avian3d/parry-f32", "bevy/bevy_gizmos"]
+physics_debug_f64 = ["dep:avian3d", "avian3d/parry-f64", "bevy/bevy_gizmos"]
 # Session recording and replay, and notes (`game/note`, `game/notes`): `src/record/`, ADR 0019.
 # `float_roundtrip`: a digest read back from the session must equal the live one bit for bit.
 record = ["serde_json/float_roundtrip"]
@@ -62,9 +66,9 @@ record = ["serde_json/float_roundtrip"]
 # ADR 0019. Records sessions too: a note belongs to a frame.
 overlay = ["record", "dep:bevy_markup", "bevy_markup/text-input"]
 # A person's playtest in one flag: the overlay, recording, and the render debug views (depth,
-# normals, wireframe, …) its Capture takes. `physics_debug` stays separate: it builds avian3d
-# 0.8 (f32) into the game, which a game without physics doesn't need and an f64 avian3d game
-# can't compile — an avian3d game adds it next to this one.
+# normals, wireframe, …) its Capture takes. The physics view stays separate: it builds avian3d
+# into the game, which a game without physics doesn't need, and its precision is the game's —
+# an avian3d game adds `physics_debug` (f32) or `physics_debug_f64` next to this one.
 playtest = ["overlay", "render_debug"]
 
 [dependencies]
@@ -133,12 +137,11 @@ schemars = "1.0"
 # Render-debug views (`render_debug` feature): `bevy_dev_tools`' overlay reads prepass/gbuffer
 # textures, so it needs the render-pipeline crates — none of which pull winit/wayland.
 bevy_dev_tools = { version = "0.20", optional = true }
-# `physics_debug`: the debug plugin's API. avian3d 0.8's debug renderer doesn't compile
-# without a collider backend, so this takes `parry-f32` (avian's default); an `f64` host can't
-# enable the feature.
+# `physics_debug` / `physics_debug_f64`: the debug plugin's API. No collider backend here:
+# avian3d 0.8's debug renderer needs one, and the feature picks it (`parry-f32` or
+# `parry-f64`) to match the game's precision.
 avian3d = { version = "0.8", optional = true, default-features = false, features = [
     "3d",
-    "parry-f32",
     "debug-plugin",
 ] }
 arbitrary = { version = "1.4", optional = true }

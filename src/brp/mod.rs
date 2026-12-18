@@ -41,7 +41,7 @@ mod info;
 mod input;
 mod logs;
 mod marks;
-#[cfg(feature = "physics_debug")]
+#[cfg(physics_view)]
 pub(crate) mod physics_debug;
 #[cfg(feature = "render_debug")]
 pub(crate) mod render_debug;

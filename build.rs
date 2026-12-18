@@ -25,6 +25,14 @@ fn main() {
     let dir = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR");
     let version = std::env::var("CARGO_PKG_VERSION").expect("cargo sets CARGO_PKG_VERSION");
     println!("cargo:rerun-if-changed=build.rs");
+    // The physics view, whichever precision chose avian3d's collider backend: one cfg for
+    // the code both features share.
+    println!("cargo::rustc-check-cfg=cfg(physics_view)");
+    if std::env::var_os("CARGO_FEATURE_PHYSICS_DEBUG").is_some()
+        || std::env::var_os("CARGO_FEATURE_PHYSICS_DEBUG_F64").is_some()
+    {
+        println!("cargo::rustc-cfg=physics_view");
+    }
     let vcs_info = Path::new(&dir).join(".cargo_vcs_info.json");
     let released = if let Ok(info) = std::fs::read_to_string(&vcs_info) {
         // `cargo package` verifies the package in the checkout's own `target/`, and its

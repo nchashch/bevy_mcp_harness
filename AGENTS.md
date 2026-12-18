@@ -61,7 +61,9 @@ file in the same change; do not append changelog entries. Release-facing changes
   marker types, the hook type aliases, a few constants; `schemars`/`serde_json`, which the
   hook and tool signatures use). Every public item is a semver promise: a tool's argument
   struct once was one, so each new argument was formally a breaking change. Make a new item
-  public only when a host needs it, and run `cargo semver-checks` before a release.
+  public only when a host needs it, and run `cargo semver-checks --only-explicit-features
+  --features playtest,physics_debug` before a release (its default turns on every feature,
+  and `physics_debug` with `physics_debug_f64` doesn't build: avian3d takes one backend).
 - **Check dependency advisories regularly**: `cargo deny check advisories` (RustSec) at the
   start of a session that touches dependencies, before every release, and whenever the
   weekly `advisories.yml` run fails. The harness parses untrusted network input with its
@@ -292,8 +294,9 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   screenshots convention call the public `isolated_screenshots_dir(base, mcp_port)` to get
   the same rule.
 - `record: RecordMode` (feature `record`): `Off`, `Record { dir }`, `Replay { dir }`.
-- Feature `playtest` = `overlay` (+ `record`) + `render_debug`; not `physics_debug`, which
-  builds avian3d 0.8 (f32) into the game — an avian3d game adds it alongside.
+- Feature `playtest` = `overlay` (+ `record`) + `render_debug`; not the physics view, which
+  builds avian3d into the game at the game's precision — an avian3d game adds
+  `physics_debug` (f32) or `physics_debug_f64` alongside.
 - `offscreen: OffscreenMode`: `Owned(size)` = the harness owns the full headless stack
   (target + bootstrap UI camera + retarget chain + cursor overlay); `HostManaged(handle)` =
   the host keeps its own target/resource and machinery (for hosts whose headless code also
@@ -425,8 +428,12 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   reconstructible (`fuzz::apply_ui_diff` is the property's oracle). A diff is sent only
   when its JSON is smaller than the node list.
 - **The `physics` debug view drives the host's `PhysicsDebugPlugin` and never adds it**
-  (`brp/physics_debug.rs`, feature `physics_debug`, avian3d 0.8 with `parry-f32` — its debug
-  renderer doesn't compile without a collider backend). Added by the harness, the plugin
+  (`brp/physics_debug.rs`, avian3d 0.8). Its debug renderer doesn't compile without a collider
+  backend, and avian3d refuses two, so the feature names the game's precision:
+  `physics_debug` takes `parry-f32` (avian's default), `physics_debug_f64` takes `parry-f64`
+  — one hard-coded backend once made every f64 avian3d game fail to build. `build.rs` sets
+  `cfg(physics_view)` for either; the code gates on that. Verified live on an f64 copy of
+  `physics_3d`. Added by the harness, the plugin
   starts enabled, so players see the collider gizmos. Its `change_mesh_visibility` also runs on the
   first frame and writes `Visibility::Inherited` on every rigid body. The capture writes
   `GizmoConfigStore` through `bypass_change_detection`: avian rewrites rigid-body visibility

@@ -913,14 +913,11 @@ const MISSING_VIEWS: &str = if cfg!(feature = "render_debug") {
 /// paused frame's are all zero. The deferred buffers need a deferred camera, which most games
 /// don't use.
 fn capture_views(world: &World) -> VecDeque<&'static str> {
-    #[cfg_attr(
-        not(any(feature = "render_debug", feature = "physics_debug")),
-        allow(unused_mut)
-    )]
+    #[cfg_attr(not(any(feature = "render_debug", physics_view)), allow(unused_mut))]
     let mut views = VecDeque::from(["plain"]);
     #[cfg(feature = "render_debug")]
     views.extend(["depth", "normals", "wireframe"]);
-    #[cfg(feature = "physics_debug")]
+    #[cfg(physics_view)]
     if crate::brp::physics_debug::check_available(world).is_ok() {
         views.push_back("physics");
     }

@@ -58,6 +58,7 @@ jobs:
           cargo clippy --lib -- -D warnings
           cargo clippy --lib --features fuzzing -- -D warnings
           cargo clippy --lib --features physics_debug -- -D warnings
+          cargo clippy --lib --features physics_debug_f64 -- -D warnings
 
       - name: Doc (no warnings)
         run: cargo doc --no-deps
@@ -103,6 +104,8 @@ jobs:
         run: |
           cargo clippy --all-targets --features fuzzing,physics_debug -- -D warnings
           cargo test --lib --features physics_debug physics
+          # An f64 avian3d game: the same code on avian3d's parry-f64 backend.
+          cargo test --lib --features physics_debug_f64 physics
 
       - name: Publish dry-run (standalone compile, package contents)
         run: cargo publish --dry-run

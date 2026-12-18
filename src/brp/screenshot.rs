@@ -11,13 +11,13 @@ pub(crate) const MAX_WARMUP_FRAMES: u32 = 300;
 
 /// Frames between applying a debug view (overlay, wireframe, physics gizmos) and spawning
 /// the capture — enough for its pipelines to compile and produce their first pass.
-#[cfg(any(feature = "render_debug", feature = "physics_debug"))]
+#[cfg(any(feature = "render_debug", physics_view))]
 pub(crate) const WARMUP_FRAMES: u32 = 5;
 
 /// Whether a deferred capture `frames` frames into its warm-up should wait longer: always
 /// before [`WARMUP_FRAMES`] (the render app must extract the view and queue its pipelines
 /// first), then while pipelines are still compiling, up to [`MAX_WARMUP_FRAMES`].
-#[cfg(any(feature = "render_debug", feature = "physics_debug"))]
+#[cfg(any(feature = "render_debug", physics_view))]
 pub(crate) fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
     if frames < WARMUP_FRAMES || (!render_started(world) && frames < MAX_WARMUP_FRAMES) {
         return true;
@@ -397,7 +397,7 @@ pub(crate) fn screenshot_start_method(
     // The debug views' own checks, here and not in their `begin_*` (review_0002 B02: the
     // physics view's ran after the camera capture was set up, and left it set up).
     match &debug_view {
-        #[cfg(feature = "physics_debug")]
+        #[cfg(physics_view)]
         DebugView::Physics => physics_debug::check_available(world)?,
         #[cfg(feature = "render_debug")]
         DebugView::Overlay { .. } => {
@@ -476,7 +476,7 @@ pub(crate) fn screenshot_start_method(
                  ready:false for a few hundred ms while the wireframe pipeline compiles",
             ))
         }
-        #[cfg(feature = "physics_debug")]
+        #[cfg(physics_view)]
         DebugView::Physics => {
             physics_debug::begin_capture(world, path).inspect_err(|_| abort_request(world))?;
             Some((
@@ -550,7 +550,7 @@ enum DebugView {
     #[cfg(feature = "render_debug")]
     Wireframe,
     /// Avian3D's collider gizmos, drawn by the host's `PhysicsDebugPlugin`.
-    #[cfg(feature = "physics_debug")]
+    #[cfg(physics_view)]
     Physics,
     /// A bevy_dev_tools F1 overlay (depth / normals / motion vectors / deferred buffers).
     #[cfg(feature = "render_debug")]
@@ -564,14 +564,14 @@ impl DebugView {
     fn parse(name: Option<&str>) -> Result<Self, MethodError> {
         match name {
             None => Ok(Self::Plain),
-            #[cfg(feature = "physics_debug")]
+            #[cfg(physics_view)]
             Some("physics") => Ok(Self::Physics),
             // Without the feature a plain capture would be a silent lie: error instead.
-            #[cfg(not(feature = "physics_debug"))]
+            #[cfg(not(physics_view))]
             Some("physics") => Err(invalid_params(
                 "debug_view \"physics\" requires bevy_mcp_harness's physics_debug cargo \
-                 feature (Avian3D collider gizmos; the game needs avian3d 0.8 and its \
-                 PhysicsDebugPlugin)",
+                 feature (physics_debug_f64 for an f64 game; Avian3D collider gizmos — the \
+                 game needs avian3d 0.8 and its PhysicsDebugPlugin)",
             )),
             Some(name) => Self::parse_render_debug(name),
         }
@@ -773,14 +773,14 @@ pub(crate) fn restore_camera_order(
 
 /// Undoes what `screenshot_start_method` set up before a deferred start that failed (its
 /// checks ran first, so this is defensive): the camera capture and the in-flight marker.
-#[cfg(any(feature = "render_debug", feature = "physics_debug"))]
+#[cfg(any(feature = "render_debug", physics_view))]
 pub(crate) fn abort_request(world: &mut World) {
     undo_camera_capture(world);
     world.remove_resource::<CaptureInFlight>();
 }
 
 /// [`restore_camera_order`]'s work from `&mut World`, for a capture that will never complete.
-#[cfg(any(feature = "render_debug", feature = "physics_debug"))]
+#[cfg(any(feature = "render_debug", physics_view))]
 pub(crate) fn undo_camera_capture(world: &mut World) {
     let Some(restore) = world.remove_resource::<CameraCaptureRestore>() else {
         return;
