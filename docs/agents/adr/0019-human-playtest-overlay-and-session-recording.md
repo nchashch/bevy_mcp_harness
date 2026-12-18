@@ -165,37 +165,69 @@ New MCP tools in a `human` group (ADR 0014):
   (capped, as `wait_until` is). MCP has no way to wake an agent; this is the long poll.
 
 **The panel is rich, and limited to what it needs.** Escaping everything would throw away
-what makes the panel useful: showing the person a capture, an annotated screenshot or a
-camera view, and giving them ad-hoc buttons ("is this the goblin you meant? yes / no").
-Rendering agent markup with everything bevy_markup can do is not safe either, even behind
-ADR 0020's token: the agent holds the token legitimately and can be prompt-injected by
-game text, logs or a web page it read. Unrestricted, its markup could:
+what makes the panel useful: showing the person a capture, an annotated screenshot, a
+camera view, or one of the game's own assets (a sprite, a level template, a UI piece) to
+explain something, and giving them ad-hoc buttons ("is this the goblin you meant? yes /
+no"). Rendering agent markup with everything the app allows is not safe either, even
+behind ADR 0020's token: the agent holds the token legitimately and can be
+prompt-injected by game text, logs or a web page it read.
 
-- `{% include %}` a file by path (bevy_markup's Markdown and HTML are templates) and take
-  a capture of it, reading any file the game can;
-- carry `data-on-click` elements that fire the game's own signals, or the overlay's;
-- load any asset path as an image;
-- draw controls that pass for the harness's.
+What bevy_markup already enforces for any content (`src/template.rs`):
+
+- `{% include %}`, `extends`, `import` and `from` resolve inside the asset root: a path
+  that escapes it is refused (bug_0087; Bevy's `read_asset_bytes` would otherwise read
+  it). The exception is an app that sets `AssetPlugin::unapproved_path_mode` to `Allow`.
+- `http://` and `https://` sources are refused (review_0003 G19); `<img>` refuses any
+  `://`.
+- Other named asset sources stay usable: `embedded://`, and any source the app registers
+  (a save-game or user-data source, for instance).
+
+What that leaves open for agent markup:
+
+- an app's `Allow` setting extends to the agent: with it, an include reads any file on
+  disk, and a capture hands it back;
+- named sources the app registers for its own data are reachable;
+- `data-on-click` elements fire the game's own signals or the overlay's, including those
+  in a game template the agent includes;
+- markup can draw controls that pass for the harness's.
 
 So the panel renders with these limits:
 
-- **Templates render from memory with `include` refused**, under bevy_markup's existing
-  template limits (`HtmlTemplateLimits`) and a size bound on the markup.
-- **Images come only from the screenshots directory**, through an asset source rooted
-  there: captures and annotated captures, nothing else on disk.
+- **The asset root, always.** Panel markup is resolved as if `unapproved_path_mode` were
+  `Deny`, whatever the app sets: that setting is the game's choice for its own content,
+  and it doesn't extend to text an agent writes.
+- **Three sources and no others:**
+  - the default asset source, so the panel can include the game's templates and show its
+    images;
+  - the harness's embedded partials (`embedded://bevy_mcp_harness/panel/`), such as a
+    button macro that answers the agent and a frame for a capture;
+  - the screenshots directory, as a named source the harness registers (it sits outside
+    `assets/`), for captures and annotated captures.
+  
+  Every other named source is refused, and network sources already are.
+- **Bounded work:** bevy_markup's template limits (`HtmlTemplateLimits`) and a size
+  bound on the markup.
 - **A camera view** is a harness-defined element naming a camera, drawn from a render
   target the harness owns, like the capture path's.
-- **Buttons fire signals in a harness namespace only.** A press goes to the agent as an
-  event (`read_notes` / `wait_for_human`), never straight into the game. The agent then
-  acts with its normal tools, which are logged and recorded, so ad-hoc buttons are "ask
-  the person to choose", not a second way into the game.
+- **Signals in a harness namespace only, across the whole rendered panel**, included
+  content too. A press goes to the agent as an event (`read_notes` /
+  `wait_for_human`), never straight into the game; a game template's own hooks do
+  nothing in the panel. The agent then acts with its normal tools, which are logged and
+  recorded, so ad-hoc buttons are "ask the person to choose", not a second way into the
+  game.
 - **The panel is framed as the agent's** (a fixed header the markup can't style or
   cover), so its content can't pass for the overlay's own controls.
 
-These need support in bevy_markup: an include-free render of an in-memory document, an
-image-path root, and a signal namespace filter. Some may already exist; the first step of
-slice 3 is checking. The harness's `pure` fuzz target gets a branch for the panel's
-markup checks.
+These need support in bevy_markup, per document rather than per app:
+
+- an allowlist of asset sources for includes and images;
+- `Deny` for unapproved paths regardless of the app's `AssetPlugin` setting;
+- a signal namespace filter that applies to included content.
+
+They also need a way to render the agent's markup, which is a string in memory: includes
+are resolved today when a template is loaded from a file, and whether that path serves an
+in-memory document is the first thing to check in slice 3. The harness's `pure` fuzz
+target gets a branch for the panel's markup checks.
 
 ### Network exposure, and outside testers
 
@@ -242,7 +274,8 @@ for test builds.
 2. **`overlay`, first slice:** F1 pause, select mode with outlines, capture with all
    views, the note box, `game/note`. Verify on `arena_2d` in a window, and over MCP that
    the overlay is absent from `ui_tree`, `entities_on_screen` and captures.
-3. **The agent channel:** the `human` group, the panel limits in bevy_markup, the panel.
+3. **The agent channel:** the `human` group, the per-document panel limits in bevy_markup,
+   the panel.
    Needs ADR 0020's authentication first.
 4. **No listeners**, with a test that no port is bound.
 
