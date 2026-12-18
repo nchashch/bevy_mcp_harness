@@ -125,6 +125,8 @@ struct Overlay {
     selected: Vec<Entity>,
     /// The overlay paused the game when it opened: closing resumes it.
     paused_it: bool,
+    /// Opened, and the note box not focused yet ([`focus_note_box`]).
+    focus_note: bool,
     actions: Vec<Action>,
     capture: CaptureJob,
     /// The plain capture of the last finished capture job, for the next note.
@@ -154,7 +156,59 @@ struct AgentPanel {
     seen: u64,
 }
 
-pub(crate) fn install(app: &mut App) {
+/// The overlay's size factor ([`McpHarnessConfig::overlay_scale`](crate::McpHarnessConfig)),
+/// clamped: its stylesheet's lengths and the sizes set here are multiplied by it.
+#[derive(Resource, Clone, Copy)]
+struct OverlayScale(f32);
+
+impl OverlayScale {
+    fn new(scale: f32) -> Self {
+        Self(if scale.is_finite() {
+            scale.clamp(0.5, 4.0)
+        } else {
+            1.0
+        })
+    }
+
+    fn px(self, px: f32) -> Val {
+        Val::Px(px * self.0)
+    }
+}
+
+/// `css` with every `<number>px` multiplied by `scale` — the overlay's stylesheet at the
+/// configured size. Only for the harness's own stylesheet: it writes every length in `px`,
+/// and no other token ends a number with `px`.
+fn scale_css(css: &str, scale: f32) -> String {
+    let bytes = css.as_bytes();
+    let mut out = String::with_capacity(css.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let starts_number = (bytes[i].is_ascii_digit() || bytes[i] == b'.')
+            && (i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'.'));
+        if !starts_number {
+            i += 1;
+            continue;
+        }
+        let end = i + bytes[i..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit() || **byte == b'.')
+            .count();
+        if css[end..].starts_with("px")
+            && let Ok(value) = css[i..end].parse::<f32>()
+        {
+            out.push_str(&css[copied..i]);
+            // Two decimals: a sub-pixel length rounds in layout anyway.
+            out.push_str(&format!("{}", (value * scale * 100.0).round() / 100.0));
+            copied = end;
+        }
+        i = end;
+    }
+    out.push_str(&css[copied..]);
+    out
+}
+
+pub(crate) fn install(app: &mut App, scale: f32) {
     if !app.world().contains_resource::<AssetServer>() {
         warn!("playtest overlay: no AssetPlugin, so no overlay (bevy_markup loads its templates)");
         return;
@@ -167,6 +221,19 @@ pub(crate) fn install(app: &mut App) {
     embedded_asset!(app, "note.html");
     embedded_asset!(app, "panel_header.html");
     embedded_asset!(app, "overlay.css");
+    let scale = OverlayScale::new(scale);
+    if scale.0 != 1.0 {
+        // The same embedded path, the lengths scaled: replaces what `embedded_asset!` put there.
+        let path = "bevy_mcp_harness/overlay/overlay.css";
+        app.world()
+            .resource::<EmbeddedAssetRegistry>()
+            .insert_asset(
+                path.into(),
+                Path::new(path),
+                scale_css(include_str!("overlay.css"), scale.0).into_bytes(),
+            );
+    }
+    app.insert_resource(scale);
     crate::dispatch::register(app, "game/panel", panel_method);
     app.init_resource::<Overlay>()
         .init_resource::<AgentPanel>()
@@ -179,7 +246,7 @@ pub(crate) fn install(app: &mut App) {
                 filter_signals.after(HtmlSignalSystems),
             ),
         )
-        .add_systems(Update, (read_signals, send_on_ctrl_enter))
+        .add_systems(Update, (read_signals, send_on_ctrl_enter, focus_note_box))
         .add_systems(
             PostUpdate,
             (
@@ -421,6 +488,33 @@ fn send_on_ctrl_enter(
     }
 }
 
+/// Opening the overlay focuses the note box, once it exists: the person can type at once, and
+/// Esc leaves it. Without this the first focusable element of whichever overlay template
+/// finished loading first took the focus (bevy_markup focuses one when none is) — the note
+/// box on one run, the Resume button on another. Runs in `Update`: the box spawned in an
+/// earlier `PostUpdate` is navigable by now, so bevy_markup's focus repair keeps the focus.
+fn focus_note_box(
+    mut overlay: ResMut<Overlay>,
+    mut focus: ResMut<bevy::input_focus::InputFocus>,
+    note_box: Query<Entity, With<NoteBox>>,
+    elements: HtmlElements,
+) {
+    if !overlay.focus_note {
+        return;
+    }
+    if !overlay.open {
+        overlay.focus_note = false;
+        return;
+    }
+    if let Some(field) = note_box
+        .iter()
+        .find_map(|note_box| elements.by_id(note_box, "note"))
+    {
+        focus.set(field, bevy::input_focus::FocusCause::Navigated);
+        overlay.focus_note = false;
+    }
+}
+
 /// A method call by the overlay; a failure becomes the status line.
 fn call(world: &mut World, method: &str, params: Value) -> Option<Value> {
     match run_as(world, method, Some(params), Some("human")) {
@@ -519,6 +613,7 @@ fn open(world: &mut World) {
     {
         let mut overlay = world.resource_mut::<Overlay>();
         overlay.open = true;
+        overlay.focus_note = true;
         overlay.paused_it = paused_it;
         overlay.status = None;
     }
@@ -561,6 +656,7 @@ fn close(world: &mut World) {
 fn spawn_overlay(world: &mut World) {
     let assets = world.resource::<AssetServer>().clone();
     let stylesheet = HtmlStylesheet(assets.load(STYLESHEET));
+    let scale = *world.resource::<OverlayScale>();
     let ui_root = |extra: Node| (OverlayRoot, HarnessUi, GlobalZIndex(i32::MAX - 8), extra);
     world.spawn((
         ui_root(Node {
@@ -575,11 +671,11 @@ fn spawn_overlay(world: &mut World) {
     world
         .spawn(ui_root(Node {
             position_type: PositionType::Absolute,
-            top: Val::Px(12.0),
-            right: Val::Px(12.0),
-            width: Val::Px(400.0),
+            top: scale.px(12.0),
+            right: scale.px(12.0),
+            width: scale.px(400.0),
             flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(8.0),
+            row_gap: scale.px(8.0),
             ..default()
         }))
         .with_children(|root| {
@@ -609,7 +705,7 @@ fn spawn_overlay(world: &mut World) {
                 HarnessUi,
                 Node {
                     flex_direction: FlexDirection::Column,
-                    row_gap: Val::Px(4.0),
+                    row_gap: scale.px(4.0),
                     ..default()
                 },
             ));
@@ -738,7 +834,9 @@ fn show_notice(
     overlay: Res<Overlay>,
     notice: Query<Entity, With<Notice>>,
     font: Option<Res<OverlayFont>>,
+    scale: Res<OverlayScale>,
 ) {
+    let scale = *scale;
     let wanted = !overlay.open && panel.seq > panel.seen;
     match (wanted, notice.single()) {
         (true, Err(_)) => {
@@ -750,9 +848,9 @@ fn show_notice(
                 Pickable::IGNORE,
                 Node {
                     position_type: PositionType::Absolute,
-                    top: Val::Px(12.0),
-                    right: Val::Px(12.0),
-                    padding: UiRect::axes(Val::Px(10.0), Val::Px(6.0)),
+                    top: scale.px(12.0),
+                    right: scale.px(12.0),
+                    padding: UiRect::axes(scale.px(10.0), scale.px(6.0)),
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.06, 0.08, 0.1)),
@@ -762,7 +860,7 @@ fn show_notice(
                         .as_ref()
                         .map(|font| font.0.clone().into())
                         .unwrap_or_default(),
-                    font_size: bevy::text::FontSize::Px(14.0),
+                    font_size: bevy::text::FontSize::Px(14.0 * scale.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.5, 0.86, 1.0)),
@@ -891,18 +989,20 @@ fn draw_outlines(world: &mut World) {
     for child in old {
         world.entity_mut(child).despawn();
     }
+    let scale = world.resource::<OverlayScale>().0;
     for (rect, color) in boxes {
+        let (gap, line) = (3.0 * scale, 2.0 * scale);
         let child = world
             .spawn((
                 HarnessUi,
                 Pickable::IGNORE,
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Px(rect.min.x - 3.0),
-                    top: Val::Px(rect.min.y - 3.0),
-                    width: Val::Px(rect.width() + 6.0),
-                    height: Val::Px(rect.height() + 6.0),
-                    border: UiRect::all(Val::Px(2.0)),
+                    left: Val::Px(rect.min.x - gap),
+                    top: Val::Px(rect.min.y - gap),
+                    width: Val::Px(rect.width() + 2.0 * gap),
+                    height: Val::Px(rect.height() + 2.0 * gap),
+                    border: UiRect::all(Val::Px(line)),
                     ..default()
                 },
                 BorderColor::all(color),

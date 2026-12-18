@@ -264,6 +264,14 @@ pub struct McpHarnessConfig {
     /// [`RecordMode::Off`]). `from_env` reads `--record` and `--replay <dir>`.
     #[cfg(feature = "record")]
     pub record: RecordMode,
+    /// The playtest overlay's size (feature `overlay`; default 1): every length in its
+    /// stylesheet and panel — font sizes, padding, borders, the panel's width — is multiplied
+    /// by it, so text is laid out at the larger size, not stretched. 1.5 or 2 for a high-DPI
+    /// monitor where it reads small (bevy already sizes UI by the window's scale factor; this
+    /// is on top of that, and leaves the game's UI alone). Clamped to 0.5–4; a non-finite
+    /// value is 1. `from_env` reads `--overlay-scale <factor>`.
+    #[cfg(feature = "overlay")]
+    pub overlay_scale: f32,
 }
 
 /// Which built-in MCP tools a session's `tools/list` starts with. Every tool definition an
@@ -322,6 +330,8 @@ impl Default for McpHarnessConfig {
             app_name: None,
             #[cfg(feature = "record")]
             record: RecordMode::Off,
+            #[cfg(feature = "overlay")]
+            overlay_scale: 1.0,
         }
     }
 }
@@ -365,6 +375,13 @@ impl McpHarnessConfig {
             no_render: args.iter().any(|arg| arg == "--no-render"),
             #[cfg(feature = "record")]
             record: RecordMode::from_args(args),
+            #[cfg(feature = "overlay")]
+            overlay_scale: args
+                .iter()
+                .position(|arg| arg == "--overlay-scale")
+                .and_then(|i| args.get(i + 1))
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(1.0),
             ..Default::default()
         }
     }
@@ -695,7 +712,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     #[cfg(feature = "record")]
     record::install(app, &config.record, &config.resolved_app_name());
     #[cfg(feature = "overlay")]
-    overlay::install(app);
+    overlay::install(app, config.overlay_scale);
 }
 
 #[cfg(test)]
@@ -731,6 +748,20 @@ mod config_tests {
             (15710, false, true)
         );
         assert!(default.screenshots_dir.ends_with("mcp_harness/screenshots"));
+    }
+
+    #[cfg(feature = "overlay")]
+    #[test]
+    fn overlay_scale_flag() {
+        assert_eq!(
+            config(&["game", "--overlay-scale", "1.75"]).overlay_scale,
+            1.75
+        );
+        assert_eq!(config(&["game"]).overlay_scale, 1.0);
+        assert_eq!(
+            config(&["game", "--overlay-scale", "big"]).overlay_scale,
+            1.0
+        );
     }
 
     #[test]

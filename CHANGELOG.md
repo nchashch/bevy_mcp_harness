@@ -40,7 +40,8 @@ The design history behind these changes lives in
   (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
   `wait_for_human`. Every note is appended to `<screenshots_dir>/<ms>-notes.jsonl`,
   recorded or not. The note box is multi-line: Enter starts a new line, Ctrl+Enter
-  (Cmd+Enter) or the button sends.
+  (Cmd+Enter) or the button sends, Esc leaves it. `overlay_scale` (`--overlay-scale
+  <factor>`) sizes the overlay, for high-DPI monitors.
 - Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
   (the physics view stays separate: it builds avian3d into the game).
 - Feature `physics_debug_f64`: the `physics` view for avian3d games on `f64`.

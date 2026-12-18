@@ -443,3 +443,88 @@ fn the_note_box_is_multiline_and_ctrl_enter_sends() {
         "emptied, still a textarea"
     );
 }
+
+/// Opening the overlay focuses the note box; Esc leaves it (bevy_markup keeps the blur), and
+/// what is typed after it doesn't land in the box.
+#[test]
+fn escape_leaves_the_note_box() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the note box", |app| {
+        element_center(app, "note").is_some()
+    });
+    frames(&mut app, 3);
+    let focus = |app: &App| {
+        app.world()
+            .get_resource::<bevy::input_focus::InputFocus>()
+            .and_then(|focus| focus.get())
+    };
+    let note = |app: &App| {
+        focus(app)
+            .and_then(|entity| app.world().get::<bevy_markup::prelude::HtmlElement>(entity))
+            .and_then(|element| element.id.clone())
+    };
+    // Opening focuses the box (not whichever template loaded first).
+    assert_eq!(
+        note(&app).as_deref(),
+        Some("note"),
+        "opening focuses the note box"
+    );
+    call(&mut app, "game/type", json!({"text": "half a"}));
+    frames(&mut app, 2);
+    press_key(&mut app, "Escape");
+    frames(&mut app, 5);
+    assert_eq!(focus(&app), None, "Esc left the box");
+    call(&mut app, "game/type", json!({"text": "zz"}));
+    frames(&mut app, 3);
+    let typed: Vec<String> = app
+        .world_mut()
+        .query::<&bevy::text::EditableText>()
+        .iter(app.world())
+        .map(|text| text.value().to_string())
+        .collect();
+    assert_eq!(typed, ["half a"], "nothing typed after Esc reached the box");
+}
+
+#[test]
+fn scale_css_scales_every_px_length_and_nothing_else() {
+    let css = "html { font-size: 14px; padding: 8px 10px; border: 2px solid #3a4a5a }\n\
+               .a { width: 340px; color: #1c232b; gap: 0.5px; opacity: 0.5; z: 12 }";
+    assert_eq!(
+        super::scale_css(css, 1.5),
+        "html { font-size: 21px; padding: 12px 15px; border: 3px solid #3a4a5a }\n\
+         .a { width: 510px; color: #1c232b; gap: 0.75px; opacity: 0.5; z: 12 }"
+    );
+    assert_eq!(super::scale_css(css, 1.0), css);
+}
+
+/// `overlay_scale` sizes the overlay: at 2 the note box is twice as wide and its text twice
+/// as large, laid out at that size; out-of-range factors are clamped.
+#[test]
+fn overlay_scale_sizes_the_overlay() {
+    let size = |scale: f32| {
+        let mut app = crate::brp::tests::no_render_app_with(|config| config.overlay_scale = scale);
+        frames(&mut app, 3);
+        press_key(&mut app, "F4");
+        until(&mut app, "the note box", |app| {
+            element_center(app, "note").is_some()
+        });
+        frames(&mut app, 3);
+        app.world_mut()
+            .query_filtered::<(&ComputedNode, &bevy::text::TextFont), With<bevy::text::EditableText>>()
+            .iter(app.world())
+            .map(|(node, font)| (node.size().x, font.font_size))
+            .next()
+            .expect("the note box")
+    };
+    let (width_1, font_1) = size(1.0);
+    let (width_2, font_2) = size(2.0);
+    assert!(
+        (width_2 / width_1 - 2.0).abs() < 0.05,
+        "{width_1} → {width_2}"
+    );
+    assert_eq!(font_1, bevy::text::FontSize::Px(14.0));
+    assert_eq!(font_2, bevy::text::FontSize::Px(28.0));
+    assert_eq!(super::OverlayScale::new(100.0).0, 4.0);
+    assert_eq!(super::OverlayScale::new(f32::NAN).0, 1.0);
+}

@@ -288,12 +288,14 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   `mcp_harness/mcp_token`, 0600), `Fixed(String)`, `None` (no token — loopback only, any
   local page can call it).
 - `--mcp-port` / `--no-render` / `--no-listener` (and, with `record`, `--record` /
-  `--replay <dir>`) are read by `McpHarnessConfig::from_env` /
+  `--replay <dir>`; with `overlay`, `--overlay-scale <factor>`) are read by `McpHarnessConfig::from_env` /
   `from_env_with_default_port(mcp)` (servers with their own conventions). Fleet isolation: a
   non-default `mcp_port` captures into `screenshots/client-<port>/` — hosts with their own
   screenshots convention call the public `isolated_screenshots_dir(base, mcp_port)` to get
   the same rule.
 - `record: RecordMode` (feature `record`): `Off`, `Record { dir }`, `Replay { dir }`.
+- `overlay_scale: f32` (feature `overlay`, default 1, clamped 0.5–4): the playtest
+  overlay's size, on top of the window's scale factor.
 - Feature `playtest` = `overlay` (+ `record`) + `render_debug`; not the physics view, which
   builds avian3d into the game at the game's precision — an avian3d game adds
   `physics_debug` (f32) or `physics_debug_f64` alongside.
@@ -661,7 +663,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `ButtonInput<Key>`, which isn't reset, and the focused field), and sending empties it
   with `EditableText::clear`, which keeps the field multi-line. Its cursor is drawn in the
   stylesheet's `caret-color` (bevy_markup gives every field the `TextCursorStyle` Bevy's
-  renderer needs to draw one). Opening releases every held key and button with real
+  renderer needs to draw one). Esc leaves the box (Bevy's widget clears the focus;
+  bevy_markup keeps a blur instead of refocusing the field). Opening the overlay focuses
+  the box (`focus_note_box`, in `Update` once the box exists): otherwise bevy_markup focused
+  the first focusable element of whichever overlay template loaded first — the box on one
+  run, the Resume button on another. Opening releases every held key and button with real
   messages, and only releases are recorded while open (`OverlayHasInput`), so a replay
   agrees on what is held after it closes. The agent pointer's clicks go to picking directly
   (`PointerInput`), not through these rewrites.
@@ -687,6 +693,12 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - **The overlay's look**: its own stylesheet (`src/overlay/overlay.css`, embedded) and the
   bundled Iosevka registered in `FontFamilies` as `bevy-mcp-harness-mono` — the game's
   `DefaultStylesheet` and fonts are untouched. The agent's panel gets the same stylesheet.
+  **`overlay_scale`** multiplies every `px` length of that stylesheet (`scale_css`, on the
+  embedded text, re-registered under the same embedded path) and the sizes the overlay sets
+  in Rust (panel width and offsets, the notice, selection outlines): text is laid out at
+  the larger size, so it stays sharp — `UiScale` would resize the game's UI too, a
+  `UiTransform` scale would stretch rendered glyphs. Lengths an agent writes inline in its
+  panel are not scaled; its text inherits the scaled font size.
 
 ## Known limitations
 
