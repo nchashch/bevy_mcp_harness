@@ -10,7 +10,8 @@ world access, widget state — and the agent-ergonomics set: tool groups, per-se
 logs, step scripts, no built-in save states — annotated screenshots: a checked SVG
 subset rendered on the CPU — and provenance stamps, the monospace annotation font, the
 physics view's return and strict tool arguments — four fuzz drivers, the MCP fuzz target and
-sealed findings — and, proposed, a shared SVG sanitizer crate with bevy_markup). When a change alters behavior described here, update this
+sealed findings — and, proposed, a shared SVG sanitizer crate with bevy_markup, a human playtest overlay
+with session recording, and MCP as the only listener, on the harness's own dispatch, with no BRP). When a change alters behavior described here, update this
 file in the same change; do not append changelog entries. Release-facing changes go in
 [`CHANGELOG.md`](CHANGELOG.md) in the same change.
 
