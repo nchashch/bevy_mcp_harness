@@ -873,7 +873,8 @@ every debug view at once and write you a note. `enable_tools {"groups":["human"]
   opened the overlay since), `{"clear":true}` removes it.
 - `wait_for_human {"timeout_ms":120000}` blocks until the person sends a note or presses a
   button; `read_notes` answers what this session hasn't read (`from`: `human`, `agent`,
-  `all`). A note carries its frame, the selected entities' components and the capture's
+  `all`). Every note is also in `<screenshots_dir>/<ms>-notes.jsonl` (`read_notes` answers
+  its path as `file`), so a person's notes survive the game. A note carries its frame, the selected entities' components and the capture's
   path (a PNG on disk with its `.json` sidecar of state, entities and UI for that frame —
   `annotate` it for a report).
 - While the overlay is open your input tools still run, but the game sees none of the

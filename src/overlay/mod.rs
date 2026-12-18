@@ -607,7 +607,7 @@ fn update_controls(
             let name = Path::new(path)
                 .file_name()
                 .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
-            format!("captured {} → {name}", views.join(", "))
+            format!("captured {} → {name}{MISSING_VIEWS}", views.join(", "))
         })
     } else {
         None
@@ -901,6 +901,17 @@ fn screen_rect(world: &World, camera_entity: Entity, entity: Entity) -> Option<R
 }
 
 /// The views a capture takes: the plain frame, then every debug view this build has.
+/// Said after a capture in a build without `render_debug`, so the person knows why there was
+/// only one view.
+const MISSING_VIEWS: &str = if cfg!(feature = "render_debug") {
+    ""
+} else {
+    " (depth, normals and wireframe need the render_debug feature)"
+};
+
+/// The views Capture takes. Motion vectors are left out: the overlay pauses the game, and a
+/// paused frame's are all zero. The deferred buffers need a deferred camera, which most games
+/// don't use.
 fn capture_views(world: &World) -> VecDeque<&'static str> {
     #[cfg_attr(
         not(any(feature = "render_debug", feature = "physics_debug")),

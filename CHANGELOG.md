@@ -38,7 +38,8 @@ The design history behind these changes lives in
 - Feature `overlay` (experimental, needs bevy_markup): the F4 playtest overlay — pause,
   step, select, capture every debug view, a note for the agent — and the agent's panel
   (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
-  `wait_for_human`.
+  `wait_for_human`. Every note is appended to `<screenshots_dir>/<ms>-notes.jsonl`,
+  recorded or not.
 
 ### Fixed
 

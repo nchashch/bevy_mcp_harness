@@ -12,7 +12,9 @@
 //! Notes (`game/note`) are what a person or an agent says about the game at a frame, with
 //! snapshots of the entities they are about. They are kept for `game/notes` (the agent's
 //! `read_notes`) whether or not a session is being recorded, and written to the session when
-//! one is.
+//! one is. Every note is also appended, as one JSON line, to `<screenshots_dir>/<ms>-notes.jsonl`
+//! (one file per run, created at its first note, beside the captures notes name): a person's
+//! notes outlive the game without `--record`.
 //!
 //! Frame order while recording:
 //! - `First`: the overlay rewrites its own keys (feature `overlay`), then
@@ -30,7 +32,8 @@ mod snapshot;
 mod tests;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -244,6 +247,10 @@ pub(crate) struct Notes {
     next_seq: u64,
     notes: VecDeque<Note>,
     cursors: PerClient<u64>,
+    /// This run's notes file, once the first note named it.
+    file: Option<PathBuf>,
+    /// A write failed and was logged: later failures are not.
+    file_warned: bool,
 }
 
 impl Notes {
@@ -306,6 +313,7 @@ pub(crate) fn add_note(
     };
     let seq = world.resource_mut::<Notes>().add(note.clone());
     note.seq = seq;
+    persist(world, &note);
     let names: Vec<_> = note
         .entities
         .iter()
@@ -336,7 +344,8 @@ struct NoteParams {
 /// `game/note` — records a note at this frame: `text` (at most 4000 characters), optional
 /// `entities` (ids, at most 32; each is snapshotted with its reflected components and the
 /// game's description) and `capture` (a capture path the note is about). Author `human` when
-/// the overlay sends it (`client: "human"`), `agent` otherwise. Answers `{seq, frame}`.
+/// the overlay sends it (`client: "human"`), `agent` otherwise. Answers `{seq, frame, file}`
+/// (`file`: this run's notes file).
 pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> MethodResult {
     let NoteParams {
         text,
@@ -381,7 +390,7 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
         capture,
         None,
     );
-    Ok(json!({"seq": seq, "frame": frame_now(world)}))
+    Ok(json!({"seq": seq, "frame": frame_now(world), "file": notes_file(world)}))
 }
 
 #[derive(Deserialize)]
@@ -392,7 +401,8 @@ struct NotesParams {
 }
 
 /// `game/notes` — the notes since this client's last read (`from`: `human`, the default, for a
-/// person's notes and panel presses; `agent`; or `all`), oldest first.
+/// person's notes and panel presses; `agent`; or `all`), oldest first, and `file`: this run's
+/// notes file (every note so far, kept after the game exits), `null` before the first note.
 pub(crate) fn notes_method(params: In<Option<Value>>, world: &mut World) -> MethodResult {
     let NotesParams { from, client } = parse_params(params.0)?;
     let client = client_key(client)?;
@@ -407,7 +417,51 @@ pub(crate) fn notes_method(params: In<Option<Value>>, world: &mut World) -> Meth
         }
     };
     let notes = world.resource_mut::<Notes>().read(&client, authors);
-    Ok(json!({"notes": notes, "frame": frame_now(world)}))
+    Ok(json!({"notes": notes, "frame": frame_now(world), "file": notes_file(world)}))
+}
+
+/// Appends `note` to this run's notes file (see the module docs). Synchronous: a note is one
+/// short line, written when a person or an agent sends one, not every frame. A failure is
+/// logged once and never fails the note.
+fn persist(world: &mut World, note: &Note) {
+    let Some(dir) = crate::brp::screenshots_dir(world) else {
+        return;
+    };
+    let mut notes = world.resource_mut::<Notes>();
+    let first = notes.file.is_none();
+    let path = notes
+        .file
+        .get_or_insert_with(|| dir.join(format!("{}-notes.jsonl", recorder::unix_ms())))
+        .clone();
+    match append_line(&dir, &path, note) {
+        Ok(()) if first => info!("notes are written to {}", path.display()),
+        Ok(()) => {}
+        Err(error) if !notes.file_warned => {
+            notes.file_warned = true;
+            warn!("notes: can't write {}: {error}", path.display());
+        }
+        Err(_) => {}
+    }
+}
+
+fn append_line(dir: &Path, path: &Path, note: &Note) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)?;
+    let mut line = serde_json::to_vec(note)?;
+    line.push(b'\n');
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(&line)
+}
+
+/// The notes file's path for a method answer, once a note was written.
+fn notes_file(world: &World) -> Value {
+    world
+        .resource::<Notes>()
+        .file
+        .as_ref()
+        .map_or(Value::Null, |path| json!(path.display().to_string()))
 }
 
 /// Adds notes, the two note methods, and the recorder or the replay per `mode`.

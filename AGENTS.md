@@ -191,7 +191,7 @@ cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); -
 cargo run -q --example physics_3d --features physics_debug -- --offscreen   # the physics view's fixture
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 cargo test --lib --features overlay,render_debug   # the overlay and record/replay tests (src/overlay/tests.rs, src/record/tests.rs)
-cargo run -q --example menu_ui --features overlay -- --record   # F4: the playtest overlay; the session under mcp_harness/sessions/
+cargo run -q --release --example quest_3d --features overlay,render_debug -- --record   # F4: the playtest overlay, every view; the session under mcp_harness/sessions/
 cargo run -q --example menu_ui --features overlay -- --replay mcp_harness/sessions/<ms>   # same build only
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   cargo test --features render_debug,physics_debug --test render -- --ignored   # captures, lavapipe
@@ -621,14 +621,19 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   (keys, a pause, a note) and replays it to the same `f32`; a changed game diverges at frame
   60.
 - **Notes** (`game/note`, `game/notes`) are kept in a ring of 256 with a per-client read
-  cursor, recorded or not; a note snapshots its entities (reflected components, the game's
+  cursor, recorded or not, and each is appended as a JSON line to
+  `<screenshots_dir>/<ms>-notes.jsonl` (one file per run, created at its first note; both
+  methods answer its path as `file`) — without `--record` a person's notes were lost when the
+  game exited; a note snapshots its entities (reflected components, the game's
   `describe_entity`). The overlay's are author `human`, presses on the agent's panel
   `kind: press` with the button's `data-with` — clicks and submits only; the panel's
   other signals (enter, leave, press, release) are renamed and dropped. A note's `frame` is the `FrameCount` (captures
   use it too); the session's line index is one less for a note sent from the overlay.
 - **The overlay calls methods, never reaches around them**: pause/resume/step are
   `game/time`, Capture is `game/screenshot` once per view this build has (plain, then
-  `depth`/`normals`/`wireframe` with `render_debug`, `physics` when available), one at a
+  `depth`/`normals`/`wireframe` with `render_debug` — the status says so without it —,
+  `physics` when available; not motion vectors, all zero in the paused frame the overlay
+  shows), one at a
   time, each then polled with `game/screenshot/get` so its sidecar is written; the note is
   `game/note` with the selection and the capture. All through `dispatch::run_as(…,
   Some("human"))` in `HarnessDispatch`, so they are recorded like an agent's.

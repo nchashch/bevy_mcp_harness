@@ -140,3 +140,51 @@ fn a_changed_game_diverges_at_the_first_differing_digest() {
     assert_eq!(ended.digests_matched, 1, "{ended:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Notes outlive the game without a recording: each is a line in the run's notes file, beside
+/// the captures, and the note methods name the file.
+#[test]
+fn notes_are_written_to_a_file_without_recording() {
+    let dir = session_dir("notes_file");
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.screenshots_dir = dir.clone();
+    });
+    let notes = run(app.world_mut(), "game/notes", Some(json!({"from": "all"}))).unwrap();
+    assert_eq!(notes["file"], json!(null), "no file before a note");
+    let crate_entity = app.world_mut().spawn(Name::new("crate")).id();
+    app.update();
+    let first = run(
+        app.world_mut(),
+        "game/note",
+        Some(
+            json!({"text": "the crate floats", "entities": [crate_entity.to_bits()],
+                    "client": "human"}),
+        ),
+    )
+    .unwrap();
+    app.update();
+    let second = run(
+        app.world_mut(),
+        "game/note",
+        Some(json!({"text": "checked: it rests on the ground"})),
+    )
+    .unwrap();
+    let file = PathBuf::from(first["file"].as_str().expect("a file"));
+    assert_eq!(second["file"], first["file"], "one file per run");
+    assert_eq!(file.parent(), Some(dir.as_path()), "beside the captures");
+    assert!(file.to_string_lossy().ends_with("-notes.jsonl"));
+
+    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&file)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2);
+    assert_eq!(lines[0]["text"], json!("the crate floats"));
+    assert_eq!(lines[0]["author"], json!("human"));
+    assert_eq!(lines[0]["seq"], json!(1));
+    assert_eq!(lines[0]["entities"][0]["name"], json!("crate"));
+    assert_eq!(lines[1]["author"], json!("agent"));
+    assert_eq!(lines[1]["seq"], json!(2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
