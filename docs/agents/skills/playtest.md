@@ -875,9 +875,11 @@ every debug view at once and write you a note. `enable_tools {"groups":["human"]
 - `wait_for_human {"timeout_ms":120000}` blocks until the person sends a note or presses a
   button; `read_notes` answers what this session hasn't read (`from`: `human`, `agent`,
   `all`). Every note is also in `<screenshots_dir>/<ms>-notes.jsonl` (`read_notes` answers
-  its path as `file`), so a person's notes survive the game. A note carries its frame, the selected entities' components and the capture's
-  path (a PNG on disk with its `.json` sidecar of state, entities and UI for that frame —
-  `annotate` it for a report).
+  its path as `file`), so a person's notes survive the game. A note carries its frame, the selected entities' components, the capture's
+  path (`capture`, the plain view) and `views`: every view the person's Capture took at that
+  moment, by name (`plain`, `depth`, `normals`, `wireframe`, `physics`), each a PNG named
+  `<ms>-human-<view>.png` with a `.json` sidecar of the view, state, entities and UI for that
+  frame — `annotate` it for a report.
 - While the overlay is open your input tools still run, but the game sees none of the
   person's input; it resumes when they close it (F4 or Close).
 - With `--record`, the whole session — their input, yours, every tool call and note — is

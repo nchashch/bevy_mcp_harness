@@ -339,3 +339,36 @@ fn a_markdown_panel_button_is_a_press() {
     let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
     assert_eq!(notes["notes"][0]["text"], json!("slider-ok"), "{notes}");
 }
+
+/// A note after a Capture links all of its views: the plain file as `capture`, every view's in
+/// `views` (they were told apart only by order and size). A later note, with no new Capture,
+/// links none.
+#[test]
+fn a_note_links_every_view_of_the_last_capture() {
+    let mut app = app();
+    {
+        let mut overlay = app.world_mut().resource_mut::<Overlay>();
+        overlay.capture.taken = vec![
+            ("plain", "/c/1-human-plain.png".to_owned()),
+            ("depth", "/c/2-human-depth.png".to_owned()),
+            ("normals", "/c/3-human-normals.png".to_owned()),
+        ];
+        overlay.last_capture = Some("/c/1-human-plain.png".to_owned());
+    }
+    super::send_note(app.world_mut(), "the gate stays shut".to_owned());
+    super::send_note(app.world_mut(), "and again".to_owned());
+    let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
+    let first = &notes["notes"][0];
+    assert_eq!(first["capture"], json!("/c/1-human-plain.png"), "{notes}");
+    assert_eq!(
+        first["views"],
+        json!({"plain": "/c/1-human-plain.png", "depth": "/c/2-human-depth.png",
+               "normals": "/c/3-human-normals.png"}),
+        "{notes}"
+    );
+    let second = &notes["notes"][1];
+    assert!(
+        second.get("capture").is_none() && second.get("views").is_none(),
+        "{notes}"
+    );
+}

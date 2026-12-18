@@ -188,3 +188,40 @@ fn notes_are_written_to_a_file_without_recording() {
     assert_eq!(lines[1]["seq"], json!(2));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A note names every view of its moment, and bad `views` are refused.
+#[test]
+fn a_note_names_every_view_of_its_capture() {
+    let dir = session_dir("note_views");
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.screenshots_dir = dir.clone();
+    });
+    app.update();
+    let views = json!({"plain": "/c/1-human-plain.png", "depth": "/c/2-human-depth.png"});
+    run(
+        app.world_mut(),
+        "game/note",
+        Some(json!({"text": "the gate", "capture": "/c/1-human-plain.png", "views": views})),
+    )
+    .unwrap();
+    let notes = run(app.world_mut(), "game/notes", Some(json!({"from": "all"}))).unwrap();
+    assert_eq!(notes["notes"][0]["views"], views, "{notes}");
+    let file = std::fs::read_to_string(notes["file"].as_str().unwrap()).unwrap();
+    let line: serde_json::Value = serde_json::from_str(file.lines().next().unwrap()).unwrap();
+    assert_eq!(line["views"], views);
+
+    for bad in [
+        json!({"": "/c/x.png"}),
+        json!({"x".repeat(33): "/c/x.png"}),
+        json!({"depth": "x".repeat(1025)}),
+    ] {
+        let refused = run(
+            app.world_mut(),
+            "game/note",
+            Some(json!({"text": "t", "views": bad})),
+        )
+        .unwrap_err();
+        assert_eq!(refused.code, crate::MethodError::INVALID_PARAMS);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

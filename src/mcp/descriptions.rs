@@ -233,7 +233,8 @@ it down.";
 
 pub(super) const READ_NOTES: &str = "\
 Notes since you last read: what the human playtester wrote in the overlay (with snapshots of the \
-entities they selected and the capture they took) and presses on your panel's buttons. from: \
+entities they selected, `capture` and `views`: each view of their capture by name, \
+plain/depth/normals/…) and presses on your panel's buttons. from: \
 human (default), agent, all. `file`: this run's notes file (every note, kept after the game \
 exits).";
 

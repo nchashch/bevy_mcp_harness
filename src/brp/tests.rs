@@ -2339,6 +2339,8 @@ fn a_capture_serves_the_tables_of_its_own_frame() {
     .unwrap();
     assert_eq!(sidecar["entities"], served["entities"]);
     assert_eq!(sidecar["frame"], json!(7));
+    assert_eq!(served["debug_view"], json!("plain"), "{served}");
+    assert_eq!(sidecar["debug_view"], json!("plain"));
 }
 
 /// A second capture while one is in flight is refused with the first's path — it used to
@@ -2679,7 +2681,7 @@ fn an_overlay_capture_restores_the_camera() {
     use bevy_dev_tools::render_debug::RenderDebugOverlay;
     let (mut world, _dir) = capture_world("overlay-restore");
     let camera = projection_camera(&mut world);
-    start_capture(&mut world, json!({"debug_view": "depth"})).unwrap();
+    let path = start_capture(&mut world, json!({"debug_view": "depth"})).unwrap();
     super::render_debug::runner(&mut world);
     assert!(world.get::<RenderDebugOverlay>(camera).is_some());
     assert!(world.get::<DepthPrepass>(camera).is_some());
@@ -2690,4 +2692,14 @@ fn an_overlay_capture_restores_the_camera() {
     assert!(world.get::<RenderDebugOverlay>(camera).is_none());
     assert!(world.get::<DepthPrepass>(camera).is_none());
     assert!(!world.contains_resource::<super::CaptureInFlight>());
+    // The view is named in the poll and the sidecar, though the capture was spawned frames
+    // after the request.
+    wait_for_file(&path);
+    let served = poll(&mut world, json!({"path": path}));
+    assert_eq!(served["debug_view"], json!("depth"), "{served}");
+    let sidecar: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(std::path::Path::new(&path).with_extension("json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(sidecar["debug_view"], json!("depth"));
 }

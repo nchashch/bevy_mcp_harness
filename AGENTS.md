@@ -560,8 +560,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - **Captures are encoded off the main thread** (`AsyncComputeTaskPool`) to `<path>.tmp`, then
   renamed: a poll sees no file or the whole file, never half of one.
 - **A capture's tables are its own frame's** (`CaptureRecords`, review_0002 B01): every
-  capture is spawned through `spawn_capture`, which records `frame`, the `game/state`
-  payload, the `entities` table and the `ui` rects in the same call. The poll serves that
+  capture is spawned through `spawn_capture`, which records `frame`, the view
+  (`debug_view`: `plain`, `depth`, …, carried from the request by `CaptureInFlight`, since a
+  deferred view is spawned frames later), the `game/state` payload, the `entities` table and
+  the `ui` rects in the same call. The poll serves that
   record and writes it to the sidecar. Reading them at the poll described a frame several
   later: on `arena_2d`, running, a box 34 px off the player. The deferred runners (plain
   warm-up, debug views, physics) are in `Last` and requests in `HarnessDispatch`, both after
@@ -643,8 +645,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `depth`/`normals`/`wireframe` with `render_debug` — the status says so without it —,
   `physics` when available; not motion vectors, all zero in the paused frame the overlay
   shows), one at a
-  time, each then polled with `game/screenshot/get` so its sidecar is written; the note is
-  `game/note` with the selection and the capture. All through `dispatch::run_as(…,
+  time, labelled `human-<view>`, each then polled with `game/screenshot/get` so its sidecar is
+  written; the note is `game/note` with the selection, the plain file as `capture` and every
+  view's file in `views` (`{"plain": …, "depth": …}`) — the files of one Capture were told
+  apart only by order and size. All through `dispatch::run_as(…,
   Some("human"))` in `HarnessDispatch`, so they are recorded like an agent's.
 - **The overlay's input is not the game's.** F4 is rewritten in `First` (`MessageMutator`,
   the typed message and its `WindowEvent` copy) into `KeyCode::Unidentified`. While open:

@@ -150,13 +150,20 @@ impl CaptureRecords {
     }
 }
 
-/// Records the frame a capture shows (see [`CaptureRecords`]).
+/// Records the frame a capture shows (see [`CaptureRecords`]), and its view (`debug_view`:
+/// `plain`, `depth`, …) — the files of one overlay Capture were otherwise told apart only by
+/// their order and size.
 fn record_capture(world: &mut World, path: &Path) {
     let frame = world
         .get_resource::<bevy::diagnostic::FrameCount>()
         .map(|frame| frame.0);
+    let view = world
+        .get_resource::<CaptureInFlight>()
+        .filter(|in_flight| in_flight.path == path)
+        .map(|in_flight| in_flight.view.clone());
     let record = json!({
         "frame": frame,
+        "debug_view": view,
         "state": game_state_snapshot(world),
         "entities": screenshot_get_entities(world),
         "ui": sidecar_ui_table(world),
@@ -203,6 +210,9 @@ pub(crate) const MAX_IN_FLIGHT_FRAMES: u32 = 2 * MAX_WARMUP_FRAMES;
 pub(crate) struct CaptureInFlight {
     path: PathBuf,
     since_frame: u32,
+    /// The view requested (`plain`, `depth`, …), for the capture's frame record: the deferred
+    /// runners spawn the capture frames later, without the request.
+    view: String,
 }
 
 fn frame_now(world: &World) -> u32 {
@@ -432,6 +442,7 @@ pub(crate) fn screenshot_start_method(
     world.insert_resource(CaptureInFlight {
         path: path.clone(),
         since_frame: frame_now(world),
+        view: debug_view.name(),
     });
     let mut response = json!({
         "status": "capturing",
@@ -561,6 +572,19 @@ enum DebugView {
 }
 
 impl DebugView {
+    /// The name a capture's record and sidecar give the view: `plain`, or the `debug_view`.
+    fn name(&self) -> String {
+        match self {
+            Self::Plain => "plain".to_owned(),
+            #[cfg(feature = "render_debug")]
+            Self::Wireframe => "wireframe".to_owned(),
+            #[cfg(physics_view)]
+            Self::Physics => "physics".to_owned(),
+            #[cfg(feature = "render_debug")]
+            Self::Overlay { name, .. } => name.clone(),
+        }
+    }
+
     fn parse(name: Option<&str>) -> Result<Self, MethodError> {
         match name {
             None => Ok(Self::Plain),
@@ -1084,6 +1108,7 @@ pub(crate) fn screenshot_get_method(
         "ready": true,
         "path": path.display().to_string(),
         "frame": record["frame"],
+        "debug_view": record["debug_view"],
         "state": state,
         "entities": entities,
         "alignment": alignment,
@@ -1176,7 +1201,7 @@ fn sidecar_ui_table(world: &mut World) -> serde_json::Value {
 }
 
 /// Writes `<capture>.json` on the first poll that finds the capture, whether or not the view is
-/// suppressed: the capture's frame record (`frame`, `state`, `entities`, `ui` — see
+/// suppressed: the capture's frame record (`frame`, `debug_view`, `state`, `entities`, `ui` — see
 /// [`CaptureRecords`]), `marks` and `alignment`, so it is a self-contained annotation source —
 /// the per-frame tables and the encode geometry live only in the poll response otherwise, and
 /// a post-hoc annotator (`game/annotate`'s anchors, a later session, a human) can't re-derive
@@ -1194,6 +1219,7 @@ fn write_sidecar(
     let mut record = json!({
         "screenshot": path.display().to_string(),
         "frame": frame_record["frame"],
+        "debug_view": frame_record["debug_view"],
         "state": frame_record["state"],
         "entities": frame_record["entities"],
         "ui": frame_record["ui"],

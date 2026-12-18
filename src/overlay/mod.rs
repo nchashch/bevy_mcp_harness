@@ -63,7 +63,7 @@ use crate::brp::{
     invalid_params, parse_params,
 };
 use crate::dispatch::{DispatchRun, HarnessDispatch, MethodResult, run_as};
-use crate::record::{NoteKind, OverlayHasInput, RecordSystems, add_note, frame_now};
+use crate::record::{NoteCaptures, NoteKind, OverlayHasInput, RecordSystems, add_note, frame_now};
 
 /// The key that opens and closes the overlay.
 const TOGGLE_KEY: KeyCode = KeyCode::F4;
@@ -425,7 +425,15 @@ fn run_actions(world: &mut World) {
             Action::Note(text) => send_note(world, text),
             Action::Press { name, payload } => {
                 let data = (!payload.is_null()).then_some(payload);
-                add_note(world, "human", NoteKind::Press, name, &[], None, data);
+                add_note(
+                    world,
+                    "human",
+                    NoteKind::Press,
+                    name,
+                    &[],
+                    NoteCaptures::default(),
+                    data,
+                );
             }
         }
     }
@@ -950,7 +958,8 @@ fn advance_capture(world: &mut World) {
         return;
     }
     if let Some(view) = world.resource_mut::<Overlay>().capture.queue.pop_front() {
-        let mut params = json!({"label": "human"});
+        // One label per view: the files of one Capture name what they show.
+        let mut params = json!({"label": format!("human-{view}")});
         if view != "plain" {
             params["debug_view"] = json!(view);
         }
@@ -997,15 +1006,31 @@ fn send_note(world: &mut World, text: String) {
         world.resource_mut::<Overlay>().status = Some("type a note first".to_owned());
         return;
     }
-    let (entities, capture) = {
+    // The last finished Capture: its plain file as `capture`, every view's file in `views`.
+    let (entities, capture, views) = {
         let overlay = world.resource::<Overlay>();
-        (overlay.selected.clone(), overlay.last_capture.clone())
+        let views: serde_json::Map<String, Value> = if overlay.last_capture.is_some() {
+            overlay
+                .capture
+                .taken
+                .iter()
+                .map(|(view, path)| ((*view).to_owned(), json!(path)))
+                .collect()
+        } else {
+            serde_json::Map::new()
+        };
+        (
+            overlay.selected.clone(),
+            overlay.last_capture.clone(),
+            views,
+        )
     };
     let ids: Vec<u64> = entities.iter().map(|entity| entity.to_bits()).collect();
     let Some(result) = call(
         world,
         "game/note",
-        json!({"text": text, "entities": ids, "capture": capture, "client": "human"}),
+        json!({"text": text, "entities": ids, "capture": capture, "views": views,
+               "client": "human"}),
     ) else {
         return;
     };

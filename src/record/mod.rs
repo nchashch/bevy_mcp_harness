@@ -31,7 +31,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -219,9 +219,14 @@ pub(crate) struct Note {
     pub text: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entities: Vec<EntitySnapshot>,
-    /// The capture the note is about (a path `game/screenshot` returned).
+    /// The capture the note is about (a path `game/screenshot` returned); the plain view when
+    /// the overlay took several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<String>,
+    /// Every view of that moment by name (`plain`, `depth`, `normals`, …): the overlay's
+    /// Capture takes one file per view.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub views: BTreeMap<String, String>,
     /// A press's `data-with` payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
@@ -240,6 +245,18 @@ const MAX_NOTES: usize = 256;
 const MAX_NOTE_TEXT: usize = 4000;
 /// The most entities one note may be about.
 const MAX_NOTE_ENTITIES: usize = 32;
+/// The most views one note may name, and the longest view name.
+const MAX_NOTE_VIEWS: usize = 16;
+const MAX_VIEW_NAME: usize = 32;
+/// The longest capture path a note keeps.
+const MAX_CAPTURE_PATH: usize = 1024;
+
+/// The captures a note is about: one path, and every view of that moment by name.
+#[derive(Default)]
+pub(crate) struct NoteCaptures {
+    pub capture: Option<String>,
+    pub views: BTreeMap<String, String>,
+}
 
 /// Notes, and how far each reader has read.
 #[derive(Resource, Default)]
@@ -294,7 +311,7 @@ pub(crate) fn add_note(
     kind: NoteKind,
     text: String,
     entities: &[Entity],
-    capture: Option<String>,
+    captures: NoteCaptures,
     data: Option<Value>,
 ) -> u64 {
     let snapshots: Vec<EntitySnapshot> = entities
@@ -308,7 +325,8 @@ pub(crate) fn add_note(
         kind,
         text,
         entities: snapshots,
-        capture,
+        capture: captures.capture,
+        views: captures.views,
         data,
     };
     let seq = world.resource_mut::<Notes>().add(note.clone());
@@ -338,12 +356,15 @@ struct NoteParams {
     #[serde(default)]
     entities: Vec<EntityParam>,
     capture: Option<String>,
+    #[serde(default)]
+    views: BTreeMap<String, String>,
     client: Option<String>,
 }
 
 /// `game/note` — records a note at this frame: `text` (at most 4000 characters), optional
 /// `entities` (ids, at most 32; each is snapshotted with its reflected components and the
-/// game's description) and `capture` (a capture path the note is about). Author `human` when
+/// game's description), `capture` (a capture path the note is about) and `views` (every view of
+/// that moment by name, `{"plain": path, "depth": path, …}`, at most 16). Author `human` when
 /// the overlay sends it (`client: "human"`), `agent` otherwise. Answers `{seq, frame, file}`
 /// (`file`: this run's notes file).
 pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> MethodResult {
@@ -351,6 +372,7 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
         text,
         entities,
         capture,
+        views,
         client,
     } = parse_params(params.0)?;
     let client = client_key(client)?;
@@ -367,8 +389,24 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
             "entities: at most {MAX_NOTE_ENTITIES}"
         )));
     }
-    if capture.as_ref().is_some_and(|path| path.len() > 1024) {
-        return Err(invalid_params("capture: at most 1024 bytes"));
+    if capture
+        .as_ref()
+        .is_some_and(|path| path.len() > MAX_CAPTURE_PATH)
+    {
+        return Err(invalid_params(format!(
+            "capture: at most {MAX_CAPTURE_PATH} bytes"
+        )));
+    }
+    if views.len() > MAX_NOTE_VIEWS {
+        return Err(invalid_params(format!("views: at most {MAX_NOTE_VIEWS}")));
+    }
+    if let Some((name, _)) = views.iter().find(|(name, path)| {
+        name.is_empty() || name.len() > MAX_VIEW_NAME || path.len() > MAX_CAPTURE_PATH
+    }) {
+        return Err(invalid_params(format!(
+            "views: {name:?}: a name of 1–{MAX_VIEW_NAME} bytes and a path of at most \
+             {MAX_CAPTURE_PATH}"
+        )));
     }
     let entities: Vec<Entity> = entities.into_iter().map(|EntityParam(e)| e).collect();
     if let Some(missing) = entities
@@ -387,7 +425,7 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
         NoteKind::Note,
         text,
         &entities,
-        capture,
+        NoteCaptures { capture, views },
         None,
     );
     Ok(json!({"seq": seq, "frame": frame_now(world), "file": notes_file(world)}))

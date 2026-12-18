@@ -43,6 +43,9 @@ The design history behind these changes lives in
 - Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
   (the physics view stays separate: it builds avian3d into the game).
 - Feature `physics_debug_f64`: the `physics` view for avian3d games on `f64`.
+- A capture's poll and `.json` sidecar name its view (`debug_view`: `plain`, `depth`, …).
+  The overlay labels each view's file (`<ms>-human-depth.png`), and its notes link every
+  view of the Capture (`views`, next to `capture`); `game/note` takes `views`.
 
 ### Fixed
 
