@@ -191,7 +191,7 @@ cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); -
 cargo run -q --example physics_3d --features physics_debug -- --offscreen   # the physics view's fixture
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 cargo test --lib --features overlay,render_debug   # the overlay and record/replay tests (src/overlay/tests.rs, src/record/tests.rs)
-cargo run -q --release --example quest_3d --features overlay,render_debug -- --record   # F4: the playtest overlay, every view; the session under mcp_harness/sessions/
+cargo run -q --release --example quest_3d --features playtest -- --record   # F4: the playtest overlay, every view; the session under mcp_harness/sessions/
 cargo run -q --example menu_ui --features overlay -- --replay mcp_harness/sessions/<ms>   # same build only
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   cargo test --features render_debug,physics_debug --test render -- --ignored   # captures, lavapipe
@@ -292,6 +292,8 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   screenshots convention call the public `isolated_screenshots_dir(base, mcp_port)` to get
   the same rule.
 - `record: RecordMode` (feature `record`): `Off`, `Record { dir }`, `Replay { dir }`.
+- Feature `playtest` = `overlay` (+ `record`) + `render_debug`; not `physics_debug`, which
+  builds avian3d 0.8 (f32) into the game — an avian3d game adds it alongside.
 - `offscreen: OffscreenMode`: `Owned(size)` = the harness owns the full headless stack
   (target + bootstrap UI camera + retarget chain + cursor overlay); `HostManaged(handle)` =
   the host keeps its own target/resource and machinery (for hosts whose headless code also

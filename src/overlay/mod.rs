@@ -906,7 +906,7 @@ fn screen_rect(world: &World, camera_entity: Entity, entity: Entity) -> Option<R
 const MISSING_VIEWS: &str = if cfg!(feature = "render_debug") {
     ""
 } else {
-    " (depth, normals and wireframe need the render_debug feature)"
+    " (depth, normals and wireframe need the render_debug or playtest feature)"
 };
 
 /// The views Capture takes. Motion vectors are left out: the overlay pauses the game, and a

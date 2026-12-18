@@ -40,6 +40,8 @@ The design history behind these changes lives in
   (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
   `wait_for_human`. Every note is appended to `<screenshots_dir>/<ms>-notes.jsonl`,
   recorded or not.
+- Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
+  (`physics_debug` stays separate: it builds avian3d into the game).
 
 ### Fixed
 

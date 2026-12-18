@@ -61,6 +61,11 @@ record = ["serde_json/float_roundtrip"]
 # The in-game playtest overlay (F1) and the agent's panel, built with bevy_markup: `src/overlay/`,
 # ADR 0019. Records sessions too: a note belongs to a frame.
 overlay = ["record", "dep:bevy_markup", "bevy_markup/text-input"]
+# A person's playtest in one flag: the overlay, recording, and the render debug views (depth,
+# normals, wireframe, …) its Capture takes. `physics_debug` stays separate: it builds avian3d
+# 0.8 (f32) into the game, which a game without physics doesn't need and an f64 avian3d game
+# can't compile — an avian3d game adds it next to this one.
+playtest = ["overlay", "render_debug"]
 
 [dependencies]
 # `bevy_remote` only for its reflection helpers (`game/inspect`, `game/set` call its builtin

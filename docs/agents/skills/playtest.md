@@ -861,7 +861,8 @@ reports go in the agent-facing area only. **[p19]** enforces this as
 
 ## 9a. Playing with a person (group `human`)
 
-A game built with the `overlay` feature has a playtest overlay a person opens with **F4**:
+A game built with the `overlay` feature (or `playtest`, which adds the render debug views to
+its Capture) has a playtest overlay a person opens with **F4**:
 it pauses the game, and the person can step frames, select things in the world, capture
 every debug view at once and write you a note. `enable_tools {"groups":["human"]}`:
 
