@@ -50,7 +50,7 @@ rendered host when a check is inherently visual (§6).
 ## 1a. Host configurations — call `game/client_info` first
 
 Every app reports its effective launch configuration via `game/client_info`
-(mode flags, surface ports, `screenshots_dir`, `target_size`, and `harness_version`: the
+(mode flags, surface ports, `run_dir`, `screenshots_dir`, `target_size`, and `harness_version`: the
 crate version for a released harness, `<unreleased>` for code ahead of the last release). **Call it before
 anything else on a fresh session** — it tells you which tools are meaningful
 here, without trusting whatever launch line someone else used.
@@ -60,7 +60,7 @@ here, without trusting whatever launch line someone else used.
 | Rendered headless | `offscreen: OffscreenMode::Owned(size)` | yes, into a shared offscreen texture | ✓ (crop, unchanged-suppression) | All cameras are retargeted into one texture; agent-cursor crosshair overlay is drawn into captures |
 | **Render-less headless** | `no_render: true` (typically with `OffscreenMode::Owned` too) | **no** (no Vulkan needed at all) | ✗ clean error — use `game/ui` + `find_entities`/`inspect` | UI layout, `game/ui`, hover/clicks, input mocking all work; worlds/meshes never render |
 | Windowed | neither (default `McpHarnessConfig`) | real window | ✓ primary window | OS cursor is visible (no crosshair overlay); `game/mouse` targets the window's pixel space |
-| Fleet member | `--mcp-port N` (via `from_env`) | per above | ✓ (isolated `screenshots/client-N/` dir) | Many instances, one machine (§8) |
+| Fleet member | `--mcp-port N` (via `from_env`) | per above | ✓ (each run has its own folder) | Many instances, one machine (§8) |
 
 Particularities worth remembering:
 
@@ -153,7 +153,7 @@ The methods (the host may register more — §11), with the tool that calls each
 |---|---|---|
 | `game/state` | — | The **host-registered** state snapshot (app state, player position/health, whatever the game exposes). Without a hook, a default one: `{states: {Phase: "Playing"}, resources: {Score: 0}}` — every registered `State<T>` and the game's reflected resources (engine types left out, 24 at most, large values elided). Empty when the game reflects nothing — a host-app gap, not a harness bug |
 | `game/logs` (MCP `logs`) | `{"level":"warn"\|"error"\|"info"\|"debug"\|"trace", "contains":"…", "target":"my_game", "since":<seq>, "limit":50}` all optional | The game's log since this client last asked (warn and up by default): `{entries:[{seq, frame, level, target, message}], next, omitted, missed}`. `frame` is the `FrameCount` when it was logged; `missed` counts entries that fell out of the 2000-entry ring before being read; `since` re-reads from a sequence number. Needs the host to pass `bevy_mcp_harness::log_capture_layer` as `LogPlugin::custom_layer` — the error says so otherwise. Read it whenever something looks wrong: a game that `warn!`s explains itself |
-| `game/client_info` | — | This host's effective launch configuration: `no_render`, ports, `screenshots_dir`, `screenshots_available`, offscreen `target_size`. Call first on a fresh session |
+| `game/client_info` | — | This host's effective launch configuration: `no_render`, ports, `run_dir`, `screenshots_dir`, `screenshots_available`, offscreen `target_size`. Call first on a fresh session |
 | `game/cameras` | — | Lists camera entities with their **world** poses, order, and `parent` (a camera attached to a player body: move the parent) — the ids `game/screenshot {"camera": <id>}` accepts |
 | `game/screenshot` | `{"label":"..."}`, `{"crop":[x,y,w,h]}`, `{"camera":<id>}`, `{"max_dimension":640}`, `{"debug_view":"depth"\|"normals"\|"motion_vectors"\|"wireframe"\|...}`, `{"marks":true}` optional | Async capture; the file written into the configured screenshots dir is **always the full-resolution, uncropped frame** (persistent, never consumed — the human-browsable record, and the thing to annotate/embed in reports: coordinate tables map onto it 1:1). `crop` and `max_dimension` shape only the **served view** (`png_base64` — what you look at): `crop` saves only that sub-rect — same pixel space as `game/ui` rects — and `max_dimension` downscales the view's long edge (aspect preserved) — ~640 for overview checks costs ~4× fewer vision tokens; `crop` is applied before the resize so a cropped region keeps full effective resolution. `debug_view` renders debug overlays into the capture: `depth` / `normals` / `motion_vectors` / `wireframe` / `deferred*` / `depth_pyramid` (the `render_debug` feature), `physics` (Avian3D collider wireframes; the `physics_debug` feature) — the overlay + its prepass pipelines are applied deferred (a few warm-up frames) so the debug view appears on the FIRST capture; the camera restores after. `marks: true` numbers the on-screen entities (nearest first) and the clickable UI nodes on the served view — a coloured box per element with its number tagged above it — and the poll answers a `marks` table `[{mark, kind: "entity"\|"ui", entity, name/text, center, rect}]` (60 at most): point at "mark 4" instead of estimating coordinates, then `click_entity`/`click_node` it by `entity`. The file on disk stays unmarked |
 | `game/screenshot/get` | `{"path":"<from game/screenshot>"}`, `{"refresh":true}` optional | `{"ready":true,"png_base64":...,"path":...,"state":{...game/state...},"entities":[...],"alignment":{...}}` for the capture named by `path` (default: the most recent request's capture — pass `path` so a poll can never be answered with the previous capture while the new one encodes; `ready:false` until that file exists). The `state` is sampled at poll time, so every capture arrives with its ground truth attached — never OCR the HUD. `entities` is the per-frame entity-projection table (same as `game/entities_on_screen`, but for the captured frame). `alignment` says how the coordinate tables map onto the file (`png_size` — always the full-res capture, 1:1) and onto the served view (`view.coordinate_scale`, `view.crop`, `view.size`). The same payload is written to a `<capture>.json` sidecar next to the PNG, so the record is self-contained for post-hoc annotation. If the served view (after crop/downscale) is byte-identical to the last image served in full, responds `{"ready":true,"unchanged":true,"path","state","entities","alignment"}` WITHOUT `png_base64` — don't re-request; read the state (`refresh:true` forces the image). A crop or downscale of an unchanged frame is a new view and is served. The MCP `screenshot` tool returns all of this as a JSON text block followed by the image (text only when `unchanged`) |
@@ -772,10 +772,9 @@ BEVY_MCP_HARNESS_TOKEN=$TOKEN <app-binary> --mcp-port 1700$N
 # connect an MCP client to http://127.0.0.1:1700$N/mcp with the token
 ```
 
-A non-default port also isolates captures into a per-instance
-`screenshots/client-<port>/` dir (a shared dir would make one instance's
-`game/screenshot/get` return another's capture) and the generated token into
-`mcp_token-<port>`.
+Every run captures into its own folder (`mcp_harness/runs/<ms>-<port>/captures/`), so
+one instance's `game/screenshot/get` never returns another's capture; a non-default port
+also keeps the generated token in `mcp_token-<port>`.
 
 A common fleet shape: one rendered host (the fleet's *eye* — screenshots on
 demand, including `{"camera": id}` captures) serving vision for many render-less
@@ -875,7 +874,7 @@ in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
   opened the overlay since), `{"clear":true}` removes it.
 - `wait_for_human {"timeout_ms":120000}` blocks until the person sends a note or presses a
   button; `read_notes` answers what this session hasn't read (`from`: `human`, `agent`,
-  `all`). Every note is also in `<screenshots_dir>/<ms>-notes.jsonl` (`read_notes` answers
+  `all`). Every note is also in the run folder's `notes.jsonl` (`read_notes` answers
   its path as `file`), so a person's notes survive the game. A note carries its frame, the selected entities' components, the capture's
   path (`capture`, the plain view) and `views`: every view the person's Capture took at that
   moment, by name (`plain`, `depth`, `normals`, `wireframe`, `physics`), each a PNG named
@@ -883,9 +882,13 @@ in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
   frame — `annotate` it for a report.
 - While the overlay is open your input tools still run, but the game sees none of the
   person's input; it resumes when they close it (F4 or Close).
-- With `--record`, the whole session — their input, yours, every tool call and note — is
-  written under `mcp_harness/sessions/`; `--replay <dir>` plays it back in the same build.
-  Cite the session directory and frame in a report.
+- Everything a run produced is in its folder, `run_dir` in `client_info`
+  (`mcp_harness/runs/<ms>-<port>/`, `runs/latest` is the newest): `run.json` (what ran and
+  how it ended), `log.txt` (the whole log, uncut — `logs` serves only the last 2000 lines
+  and skips the harness's network lines), `captures/`, `notes.jsonl`. With `--record`, the
+  whole session — their input, yours, every tool call and note — is in its `recording/`;
+  `--replay <dir>` plays it back in the same build. Cite the run folder and frame in a
+  report.
 
 ## 10. Practical flow summary
 

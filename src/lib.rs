@@ -137,6 +137,7 @@ mod mcp;
 mod overlay;
 #[cfg(feature = "record")]
 mod record;
+mod run;
 mod woff2;
 
 pub use dispatch::{MethodError, MethodResult};
@@ -199,8 +200,8 @@ pub type PreconditionFn =
     Arc<dyn Fn(&World, Option<&serde_json::Value>) -> Result<(), String> + Send + Sync>;
 
 /// Harness configuration, inserted as a resource at plugin build. `Default` is the plain
-/// windowed setup (tool surfaces on the default ports, screenshots into
-/// `<cwd>/mcp_harness/screenshots/`); [`McpHarnessConfig::from_env`] applies the same CLI flags
+/// windowed setup (tool surfaces on the default ports, this run's files in a new folder under
+/// `<cwd>/mcp_harness/runs/`); [`McpHarnessConfig::from_env`] applies the same CLI flags
 /// the prototype used (`--mcp-port N`, `--no-render`).
 #[derive(Resource, Clone)]
 pub struct McpHarnessConfig {
@@ -214,11 +215,18 @@ pub struct McpHarnessConfig {
     pub mcp_listener: bool,
     /// Who may call the MCP surface (see [`McpAuth`]; default a bearer token).
     pub auth: McpAuth,
+    /// This run's folder: `run.json`, `log.txt`, `captures/`, `notes.jsonl`, `recording/`.
+    /// `None` (the default) = a new folder per run, `<cwd>/mcp_harness/runs/<unix ms>-<port>/`
+    /// (no `-<port>` without the listener), with `runs/latest` linking to the newest on Unix.
+    /// A run is one start of the game to its exit; a folder of its own keeps concurrent
+    /// games (a fleet on several ports) apart too. Set it to put the run elsewhere; a folder
+    /// that exists is reused as it is.
+    pub run_dir: Option<PathBuf>,
     /// Where captures land — persistent, NOT consumed on read, so a human can browse
-    /// everything the agent saw. A non-default `mcp_port` should get a per-client subdirectory
-    /// (`Default` does this): a shared directory would cross-contaminate clients — client A's
-    /// `game/screenshot/get` poll would return client B's capture.
-    pub screenshots_dir: PathBuf,
+    /// everything the agent saw. `None` (the default) = the run folder's `captures/`. A
+    /// directory shared by concurrent games would cross-contaminate them — game A's
+    /// `game/screenshot/get` poll would return game B's capture.
+    pub screenshots_dir: Option<PathBuf>,
     /// Headless rendering mode (see [`OffscreenMode`]). `Windowed` = captures come from the
     /// primary window; no camera machinery, no cursor overlay.
     pub offscreen: OffscreenMode,
@@ -318,7 +326,8 @@ impl Default for McpHarnessConfig {
             mcp_port: DEFAULT_MCP_PORT,
             mcp_listener: true,
             auth: McpAuth::default(),
-            screenshots_dir: default_screenshots_dir(DEFAULT_MCP_PORT),
+            run_dir: None,
+            screenshots_dir: None,
             offscreen: OffscreenMode::Windowed,
             no_render: false,
             state_snapshot: None,
@@ -351,9 +360,9 @@ impl McpHarnessConfig {
     /// Reads the CLI flags out of the process args: `--mcp-port N`, `--no-render`,
     /// `--no-listener`, with the client-flavored default port (MCP 15710). Server binaries
     /// with their own port convention use
-    /// [`from_env_with_default_port`](Self::from_env_with_default_port) instead. Fleet
-    /// isolation is preserved: a non-default `mcp_port` captures into a per-client
-    /// `screenshots/client-<port>/` directory.
+    /// [`from_env_with_default_port`](Self::from_env_with_default_port) instead. Each run
+    /// gets its own folder (see [`run_dir`](Self::run_dir)), so games on several ports never
+    /// share files.
     pub fn from_env() -> Self {
         Self::from_env_with_default_port(DEFAULT_MCP_PORT)
     }
@@ -371,7 +380,6 @@ impl McpHarnessConfig {
         Self {
             mcp_port,
             mcp_listener: !args.iter().any(|arg| arg == "--no-listener"),
-            screenshots_dir: default_screenshots_dir(mcp_port),
             no_render: args.iter().any(|arg| arg == "--no-render"),
             #[cfg(feature = "record")]
             record: RecordMode::from_args(args),
@@ -388,10 +396,10 @@ impl McpHarnessConfig {
 }
 
 /// Appends the fleet-testing isolation rule to a screenshots base directory: a non-default
-/// `mcp_port` captures into a per-client `screenshots/client-<port>/` subdirectory instead of
-/// the base (a shared directory would cross-contaminate `game/screenshot/get` polls between
-/// concurrently running clients). Hosts that keep their own screenshots convention use this
-/// with their base directory so they get the isolation rule for free.
+/// `mcp_port` captures into a per-client `client-<port>/` subdirectory of the base (a shared
+/// directory would cross-contaminate `game/screenshot/get` polls between concurrently running
+/// games). For a host that sets [`McpHarnessConfig::screenshots_dir`] to its own convention;
+/// the default, a run folder's `captures/`, is never shared.
 pub fn isolated_screenshots_dir(base: PathBuf, mcp_port: u16) -> PathBuf {
     if mcp_port == DEFAULT_MCP_PORT {
         base
@@ -406,13 +414,6 @@ fn port_flag(args: &[String], flag: &str) -> Option<u16> {
         .position(|arg| arg == flag)
         .and_then(|i| args.get(i + 1))
         .and_then(|value| value.parse().ok())
-}
-
-fn default_screenshots_dir(mcp_port: u16) -> PathBuf {
-    let base = std::env::current_dir()
-        .unwrap_or_else(|_| PathBuf::from("."))
-        .join("mcp_harness/screenshots");
-    isolated_screenshots_dir(base, mcp_port)
 }
 
 /// Registers a custom method (the harness's own `game/*` methods are registered the same
@@ -646,6 +647,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     app.add_systems(Last, brp::plain_capture_runner);
 
     app.insert_resource(config.clone());
+    let run = run::install(app, config);
     app.init_resource::<brp::LastServedCapture>();
     app.init_resource::<brp::LastUiDump>();
     app.init_resource::<brp::GamePreconditions>();
@@ -710,7 +712,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
         );
 
     #[cfg(feature = "record")]
-    record::install(app, &config.record, &config.resolved_app_name());
+    record::install(app, &config.record, &config.resolved_app_name(), &run);
     #[cfg(feature = "overlay")]
     overlay::install(app, config.overlay_scale);
 }
@@ -737,17 +739,13 @@ mod config_tests {
             (set.mcp_port, set.no_render, set.mcp_listener),
             (16010, true, false)
         );
-        // A non-default port captures into its own directory (fleet isolation).
-        assert!(
-            set.screenshots_dir
-                .ends_with("mcp_harness/screenshots/client-16010")
-        );
         let default = config(&["game"]);
         assert_eq!(
             (default.mcp_port, default.no_render, default.mcp_listener),
             (15710, false, true)
         );
-        assert!(default.screenshots_dir.ends_with("mcp_harness/screenshots"));
+        // The run folder is chosen at install, with the port the run really uses.
+        assert_eq!((default.run_dir, default.screenshots_dir), (None, None));
     }
 
     #[cfg(feature = "overlay")]

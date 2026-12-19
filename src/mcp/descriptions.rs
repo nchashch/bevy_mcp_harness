@@ -49,7 +49,8 @@ pub(super) const ENTITIES_ON_SCREEN: &str = "\
 
 /// `client_info`.
 pub(super) const CLIENT_INFO: &str = "\
-    The harness's configuration: no_render (no screenshots), ports, screenshots_dir, the \
+    The harness's configuration: no_render (no screenshots), ports, run_dir (this run's \
+    folder: run.json, the whole log in log.txt, captures, notes), screenshots_dir, the \
     offscreen target size, harness_version (the release, or <unreleased> for code ahead of \
     it), app_name (the game, as annotate stamps name it). Call it first: it says which tools \
     mean anything on this host.";

@@ -193,8 +193,8 @@ cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); -
 cargo run -q --example physics_3d --features physics_debug -- --offscreen   # the physics view's fixture
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 cargo test --lib --features overlay,render_debug   # the overlay and record/replay tests (src/overlay/tests.rs, src/record/tests.rs)
-cargo run -q --release --example quest_3d --features playtest -- --record   # F4: the playtest overlay, every view; the session under mcp_harness/sessions/
-cargo run -q --example menu_ui --features overlay -- --replay mcp_harness/sessions/<ms>   # same build only
+cargo run -q --release --example quest_3d --features playtest -- --record   # F4: the playtest overlay, every view; the run under mcp_harness/runs/latest/
+cargo run -q --example menu_ui --features overlay -- --replay mcp_harness/runs/<run>/recording   # same build only
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   cargo test --features render_debug,physics_debug --test render -- --ignored   # captures, lavapipe
 scripts/fuzz-<libfuzzer|honggfuzz|fuzzcheck|test-fuzz>.sh <brp|pure|mcp> [seconds]   # nightly + the driver
@@ -289,11 +289,26 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   local page can call it).
 - `--mcp-port` / `--no-render` / `--no-listener` (and, with `record`, `--record` /
   `--replay <dir>`; with `overlay`, `--overlay-scale <factor>`) are read by `McpHarnessConfig::from_env` /
-  `from_env_with_default_port(mcp)` (servers with their own conventions). Fleet isolation: a
-  non-default `mcp_port` captures into `screenshots/client-<port>/` — hosts with their own
-  screenshots convention call the public `isolated_screenshots_dir(base, mcp_port)` to get
-  the same rule.
-- `record: RecordMode` (feature `record`): `Off`, `Record { dir }`, `Replay { dir }`.
+  `from_env_with_default_port(mcp)` (servers with their own conventions).
+- **`run_dir: Option<PathBuf>`: one folder per run** (`src/run.rs`; a run is one start of
+  the game to its exit). `None` = a new `<cwd>/mcp_harness/runs/<unix ms>-<port>/` (no
+  `-<port>` without the listener; `-2`, `-3`… if it exists — `create_dir` fails on an
+  existing folder, so two games never share one), and `runs/latest` is re-pointed at it
+  (Unix: a symlink made beside it and renamed over it). In it: `run.json` (app, harness
+  version, executable, args, cwd, pid, port, start; written at install and again when
+  `RunRecord` is dropped — a clean exit drops the app — with `ended_utc`, `frames` and
+  `exit`: `success`, `error <code>` (bevy's Ctrl+C handler exits with 130), `panicked`
+  (dropped while unwinding), `dropped without AppExit`; `ended_unix_ms: null` means a hard
+  crash), `log.txt`, `captures/`, `notes.jsonl`, `recording/`. The paths are the
+  `RunPaths` resource, which every writer reads; tests give each app a temp `run_dir`
+  (`brp::tests::test_run_dir`), or it would write into the working directory. A folder that
+  can't be created is a warning, not fatal.
+- `screenshots_dir: Option<PathBuf>`: `None` = the run's `captures/`; set it to keep a
+  host's own convention (a directory shared by concurrent games would serve one game's
+  capture to another's poll — such a host calls the public
+  `isolated_screenshots_dir(base, mcp_port)` for a `client-<port>/` subdirectory).
+- `record: RecordMode` (feature `record`): `Off`, `Record { dir }` (`None` = the run's
+  `recording/`), `Replay { dir }`.
 - `overlay_scale: f32` (feature `overlay`, default 1, clamped 0.5–4): the playtest
   overlay's size, on top of the window's scale factor.
 - Feature `playtest` = `overlay` (+ `record`) + `render_debug`; not the physics view, which
@@ -320,7 +335,12 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   `key=value`, messages cut at 2000 chars); the harness's own transport targets (`rmcp`,
   `hyper`, `h2`, `reqwest`, `axum`, `tower`, `bevy_mcp_harness::mcp`) are not captured,
   or reading the log would fill it. Without the layer `game/logs` errors with the line
-  to add.
+  to add. **The same layer writes the run's `log.txt`**: every event past the filter,
+  those targets included, uncut, `<UTC ms> <LEVEL> frame=<n> <target>: <message>`. Events
+  before the file opens (`PreStartup`, so a `LogPlugin` added after the harness works too)
+  are held, at most 20 000, and written first; a writer thread writes (a slow disk never
+  stalls the logging thread), and `RunRecord`'s drop closes it after the final `run.json`,
+  joining the thread so the last lines reach the disk.
 - `disabled_tools` hides meaningless built-ins from `tools/list` and rejects calls.
 - `extra_tools` + `register_game_method(app, "game/x", system)` for game-specific MCP tools
   and methods.
@@ -635,8 +655,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   60.
 - **Notes** (`game/note`, `game/notes`) are kept in a ring of 256 with a per-client read
   cursor, recorded or not, and each is appended as a JSON line to
-  `<screenshots_dir>/<ms>-notes.jsonl` (one file per run, created at its first note; both
-  methods answer its path as `file`) — without `--record` a person's notes were lost when the
+  the run folder's `notes.jsonl` (created at the first note; both methods answer its path
+  as `file`) — without `--record` a person's notes were lost when the
   game exited; a note snapshots its entities (reflected components, the game's
   `describe_entity`). The overlay's are author `human`, presses on the agent's panel
   `kind: press` with the button's `data-with` — clicks and submits only; the panel's

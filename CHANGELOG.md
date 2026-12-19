@@ -23,8 +23,14 @@ The design history behind these changes lives in
 - **The MCP server requires a bearer token** (`McpHarnessConfig::auth`, `McpAuth`): from
   `BEVY_MCP_HARNESS_TOKEN`, or generated and written 0600 to `mcp_harness/mcp_token`;
   `McpAuth::None` turns it off. Clients send `Authorization: Bearer <token>`.
-- `isolated_screenshots_dir` keys on the MCP port; `client_info` reports `mcp_port` and
-  `mcp_listener` instead of `brp_port`.
+- `client_info` reports `mcp_port` and `mcp_listener` instead of `brp_port`.
+- **Each run of the game has a folder of its own**, `mcp_harness/runs/<ms>-<port>/` (with
+  `runs/latest` linking to the newest on Unix): `run.json`, `log.txt`, `captures/`,
+  `notes.jsonl` and, with `--record`, `recording/`. Captures went to one
+  `mcp_harness/screenshots/` shared by every run, and recordings to `mcp_harness/sessions/`.
+  `McpHarnessConfig::screenshots_dir` is an `Option` (`None`: the run's `captures/`;
+  `isolated_screenshots_dir` remains for a host's own directory); `RecordMode::Record`
+  takes `dir: Option<PathBuf>` (`None`: the run's `recording/`).
 
 ### Added
 
@@ -38,13 +44,21 @@ The design history behind these changes lives in
 - Feature `overlay` (experimental, needs bevy_markup): the F4 playtest overlay — pause,
   step, select, capture every debug view, a note for the agent — and the agent's panel
   (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
-  `wait_for_human`. Every note is appended to `<screenshots_dir>/<ms>-notes.jsonl`,
-  recorded or not. The note box is multi-line: Enter starts a new line, Ctrl+Enter
+  `wait_for_human`. Every note is appended to the run folder's `notes.jsonl`, recorded or
+  not. The note box is multi-line: Enter starts a new line, Ctrl+Enter
   (Cmd+Enter) or the button sends, Esc leaves it. `overlay_scale` (`--overlay-scale
   <factor>`) sizes the overlay, for high-DPI monitors.
 - Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
   (the physics view stays separate: it builds avian3d into the game).
 - Feature `physics_debug_f64`: the `physics` view for avian3d games on `f64`.
+- `McpHarnessConfig::run_dir`: where this run's folder is (default a new one per run).
+  `run.json` says what ran (app, harness version, executable, arguments, pid, port) and
+  when, and at exit how it ended (`exit`, `frames`, `ended_utc`; still `null` after a hard
+  crash). `client_info` reports `run_dir`.
+- With `log_capture_layer`, the whole log of the run is written to its `log.txt`: every
+  line that passes `LogPlugin`'s filter, uncut, with time and frame, including the lines
+  logged before the harness started and the harness's own network targets that the `logs`
+  tool leaves out.
 - A capture's poll and `.json` sidecar name its view (`debug_view`: `plain`, `depth`, …).
   The overlay labels each view's file (`<ms>-human-depth.png`), and its notes link every
   view of the Capture (`views`, next to `capture`); `game/note` takes `views`.

@@ -543,6 +543,21 @@ pub(crate) fn no_render_app() -> App {
     no_render_app_with(|_| {})
 }
 
+/// A fresh run folder for a test app, under the temp dir (an app without one would make a
+/// run folder in the working directory).
+pub(crate) fn test_run_dir() -> std::path::PathBuf {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir()
+        .join("bevy_mcp_harness_tests")
+        .join(format!(
+            "run-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+    let _ = std::fs::remove_dir_all(&dir);
+    dir
+}
+
 /// [`no_render_app`] with the harness config adjusted first.
 pub(crate) fn no_render_app_with(edit: impl FnOnce(&mut crate::McpHarnessConfig)) -> App {
     let mut config = crate::McpHarnessConfig {
@@ -550,7 +565,7 @@ pub(crate) fn no_render_app_with(edit: impl FnOnce(&mut crate::McpHarnessConfig)
         no_render: true,
         // In-process only: no port to fight over between parallel tests.
         mcp_listener: false,
-        screenshots_dir: std::env::temp_dir().join("bevy_mcp_harness_tests"),
+        run_dir: Some(test_run_dir()),
         ..Default::default()
     };
     edit(&mut config);
@@ -881,7 +896,7 @@ fn dump_serves_the_clickable_hook() {
                 no_render: true,
                 // In-process only: no port to fight over between parallel tests.
                 mcp_listener: false,
-                screenshots_dir: std::env::temp_dir().join("bevy_mcp_harness_tests"),
+                run_dir: Some(test_run_dir()),
                 // A host convention without `Interaction`: the widget button.
                 clickable: Some(std::sync::Arc::new(|world, entity| {
                     world.get::<bevy::ui_widgets::Button>(entity).is_some()
@@ -1318,9 +1333,10 @@ fn capture_world(name: &str) -> (World, std::path::PathBuf) {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut world = World::new();
-    world.insert_resource(crate::McpHarnessConfig {
-        screenshots_dir: dir.clone(),
-        ..Default::default()
+    world.insert_resource(crate::McpHarnessConfig::default());
+    world.insert_resource(crate::run::RunPaths {
+        dir: dir.clone(),
+        captures: dir.clone(),
     });
     world.init_resource::<super::LastServedCapture>();
     (world, dir)
@@ -2200,11 +2216,7 @@ fn the_screenshot_sidecar_carries_the_ui_and_marks_tables_for_anchors() {
     for _ in 0..3 {
         app.update();
     }
-    let dir = app
-        .world()
-        .resource::<crate::McpHarnessConfig>()
-        .screenshots_dir
-        .clone();
+    let dir = super::screenshots_dir(app.world()).unwrap();
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("9{}-sidecar.png", std::process::id()));
     std::fs::write(&path, tiny_png(16, 16)).unwrap();

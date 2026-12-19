@@ -394,8 +394,8 @@ All features are off by default.
 | `render_debug` | Debug views in screenshots: depth, normals, motion vectors, wireframe, and the deferred buffers (`debug_view` / `debug_views`). Pulls in `bevy_dev_tools` and `bevy_pbr`. |
 | `physics_debug` | The `physics` debug view: a screenshot with Avian3D's collider gizmos (the outline of every collider's shape) drawn over the scene. Your game needs avian3d 0.8 on f32 (the default; `physics_debug_f64` for f64) and adds avian's `PhysicsDebugPlugin` itself; the harness turns its gizmos on for the one capture and back off. Without the plugin the view says what to add. |
 | `physics_debug_f64` | The same `physics` view for a game on avian3d's `f64` precision (`parry-f64`). Use it instead of `physics_debug`, never with it. |
-| `record` | Session recording and replay: `--record` writes every frame's input, frame time, pause, tool calls and notes to `mcp_harness/sessions/<ms>/`; `--replay <dir>` plays it back in the same build and stops at the first frame where your game's digest (`record_digest`) differs. Notes from a person or an agent (`game/note`, the `read_notes` tool). |
-| `overlay` | The playtest overlay, for a person playing alongside an agent (or alone): **F4** pauses the game and opens a panel to step, select things in the world, capture every debug view at once and write a note for the agent (multi-line; Ctrl+Enter sends, Esc leaves the box); `--overlay-scale 1.5` (or `overlay_scale` in the config) makes it larger on a high-DPI monitor; the agent can post a panel of its own (HTML or Markdown, with buttons) with `post_instructions` and wait for the answer with `wait_for_human`. Built with [bevy_markup](https://github.com/nchashch/bevy_markup); implies `record`. Every note is also kept in `<screenshots_dir>/<ms>-notes.jsonl`. Capture takes the plain view, plus depth, normals and wireframe with `render_debug` and the collider view with `physics_debug`: try `cargo run --release --example quest_3d --features playtest -- --record`. Experimental. |
+| `record` | Session recording and replay: `--record` writes every frame's input, frame time, pause, tool calls and notes to the run folder's `recording/`; `--replay <dir>` plays it back in the same build and stops at the first frame where your game's digest (`record_digest`) differs. Notes from a person or an agent (`game/note`, the `read_notes` tool). |
+| `overlay` | The playtest overlay, for a person playing alongside an agent (or alone): **F4** pauses the game and opens a panel to step, select things in the world, capture every debug view at once and write a note for the agent (multi-line; Ctrl+Enter sends, Esc leaves the box); `--overlay-scale 1.5` (or `overlay_scale` in the config) makes it larger on a high-DPI monitor; the agent can post a panel of its own (HTML or Markdown, with buttons) with `post_instructions` and wait for the answer with `wait_for_human`. Built with [bevy_markup](https://github.com/nchashch/bevy_markup); implies `record`. Every note is also kept in the run folder's `notes.jsonl`. Capture takes the plain view, plus depth, normals and wireframe with `render_debug` and the collider view with `physics_debug`: try `cargo run --release --example quest_3d --features playtest -- --record`. Experimental. |
 | `playtest` | Everything for a person's playtest in one flag: `overlay` (with `record`) and `render_debug`. An avian3d game adds the physics view too: `--features playtest,physics_debug` (or `physics_debug_f64`). |
 | `fuzzing` | The crate's own test and fuzzing helpers. Games don't need this. |
 
@@ -421,8 +421,7 @@ Bevy; no audio is ever started.
 - **MCP:** 15710, the harness's only port. Change it with `--mcp-port N`. It must never be
   15703, which Bevy's render sub-app uses for BRP in a game that adds `bevy_remote`.
 - **Several game instances on one machine:** give each one its own port. A non-default port
-  also gets its own screenshot folder (`screenshots/client-<port>/`) and token file
-  (`mcp_token-<port>`).
+  also gets its own token file (`mcp_token-<port>`); every run has its own folder anyway.
 
 ## Security
 

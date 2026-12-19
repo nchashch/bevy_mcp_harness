@@ -1,0 +1,420 @@
+//! The run folder: everything one run of the game (start-up to exit) produced, in one place.
+//!
+//! ```text
+//! mcp_harness/runs/
+//! ├── latest -> 1797…-15710     the newest run (a symlink, Unix only)
+//! └── <unix ms>-<port>/         `-<port>` only with the MCP listener on
+//!     ├── run.json              what ran, when, and how it ended
+//!     ├── log.txt               the whole log (with `log_capture_layer`)
+//!     ├── captures/             screenshots, sidecars, annotated copies
+//!     ├── notes.jsonl           every note, at the first one
+//!     └── recording/            with `--record`
+//! ```
+//!
+//! Captures and notes went to one `screenshots/` directory shared by every run, and a
+//! recording to `sessions/`: telling one playtest's files from another's took timestamps, and
+//! nothing could be handed over or deleted as one piece.
+//!
+//! `run.json` is written when the harness is installed and again when the app is dropped,
+//! with the end time, the frame count and how the run ended. A run that crashed hard (killed,
+//! aborted) keeps `ended_unix_ms: null`, which says so. On a clean exit bevy drops the app,
+//! and with it [`RunRecord`]; a panic unwinding out of the app drops it too, and is recorded
+//! as `"exit": "panicked"`.
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bevy::app::AppExit;
+use bevy::diagnostic::FrameCount;
+use bevy::prelude::*;
+use serde_json::{Value, json};
+
+use crate::McpHarnessConfig;
+use crate::logs::LogBuffer;
+
+/// Where this run's files go. Inserted at install; everything that writes a file reads it.
+#[derive(Resource, Clone, Debug)]
+pub(crate) struct RunPaths {
+    /// The run folder.
+    pub(crate) dir: PathBuf,
+    /// Captures: [`McpHarnessConfig::screenshots_dir`], else `<dir>/captures`.
+    pub(crate) captures: PathBuf,
+}
+
+impl RunPaths {
+    /// The notes file (`game/note` appends to it).
+    pub(crate) fn notes(&self) -> PathBuf {
+        self.dir.join("notes.jsonl")
+    }
+
+    /// The recording's directory (`--record`).
+    #[cfg_attr(not(feature = "record"), allow(dead_code))]
+    pub(crate) fn recording(&self) -> PathBuf {
+        self.dir.join("recording")
+    }
+
+    /// The log file.
+    pub(crate) fn log(&self) -> PathBuf {
+        self.dir.join("log.txt")
+    }
+}
+
+/// `run.json`, kept to be written again when the app is dropped.
+#[derive(Resource)]
+pub(crate) struct RunRecord {
+    path: PathBuf,
+    record: Value,
+    /// How the app said it ends (`AppExit`), once it did.
+    exit: Option<String>,
+    frames: u32,
+    /// The log, once its file is open: closed after the final `run.json`, so the log's last
+    /// line is written before the process exits.
+    log: Option<LogBuffer>,
+}
+
+impl Drop for RunRecord {
+    fn drop(&mut self) {
+        let ended = unix_ms();
+        let exit = if std::thread::panicking() {
+            "panicked".to_owned()
+        } else {
+            self.exit
+                .clone()
+                .unwrap_or_else(|| "dropped without AppExit".to_owned())
+        };
+        self.record["ended_unix_ms"] = json!(ended);
+        self.record["ended_utc"] = json!(iso_utc(ended));
+        self.record["frames"] = json!(self.frames);
+        self.record["exit"] = json!(exit);
+        if let Err(error) = write_json(&self.path, &self.record) {
+            eprintln!("bevy_mcp_harness: {}: {error}", self.path.display());
+        }
+        if let Some(log) = self.log.take() {
+            log.close_file();
+        }
+    }
+}
+
+/// Creates this run's folder and its `run.json`, and adds the systems that keep the record
+/// and open the log file. A folder that can't be created is logged, not fatal: the game still
+/// runs, and whatever writes into the folder reports its own failure.
+pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
+    let started = unix_ms();
+    let dir = match create_run_dir(config, started) {
+        Ok(dir) => dir,
+        Err((dir, error)) => {
+            warn!("run folder {}: {error}", dir.display());
+            dir
+        }
+    };
+    let paths = RunPaths {
+        captures: config
+            .screenshots_dir
+            .clone()
+            .unwrap_or_else(|| dir.join("captures")),
+        dir,
+    };
+    let record = json!({
+        "app_name": config.resolved_app_name(),
+        "harness_version": crate::HARNESS_VERSION,
+        "executable": std::env::current_exe().ok().map(|exe| exe.display().to_string()),
+        "args": std::env::args().skip(1).collect::<Vec<_>>(),
+        "cwd": std::env::current_dir().ok().map(|cwd| cwd.display().to_string()),
+        "pid": std::process::id(),
+        "mcp_port": config.mcp_listener.then_some(config.mcp_port),
+        "started_unix_ms": started,
+        "started_utc": iso_utc(started),
+        "ended_unix_ms": null,
+        "ended_utc": null,
+        "frames": null,
+        "exit": null,
+    });
+    let path = paths.dir.join("run.json");
+    if let Err(error) = write_json(&path, &record) {
+        warn!("{}: {error}", path.display());
+    }
+    info!("this run's files: {}", paths.dir.display());
+    app.insert_resource(paths.clone())
+        .insert_resource(RunRecord {
+            path,
+            record,
+            exit: None,
+            frames: 0,
+            log: None,
+        })
+        // PreStartup, not here: the host may add `LogPlugin` (and so the log buffer) after
+        // this plugin. What was logged before is held and written first.
+        .add_systems(PreStartup, open_log_file)
+        .add_systems(Last, track_run);
+    paths
+}
+
+fn open_log_file(
+    buffer: Option<Res<LogBuffer>>,
+    paths: Res<RunPaths>,
+    mut record: ResMut<RunRecord>,
+) {
+    let Some(buffer) = buffer else {
+        return;
+    };
+    match buffer.open_file(&paths.log()) {
+        Ok(()) => record.log = Some(buffer.clone()),
+        Err(error) => warn!("{}: {error}", paths.log().display()),
+    }
+}
+
+/// Keeps the frame count, and how the app said it ends (read in `Last`: `App` checks for
+/// `AppExit` after the frame).
+fn track_run(
+    frame: Option<Res<FrameCount>>,
+    mut exits: MessageReader<AppExit>,
+    mut record: ResMut<RunRecord>,
+) {
+    if let Some(frame) = frame {
+        record.frames = frame.0;
+    }
+    if let Some(exit) = exits.read().last() {
+        record.exit = Some(match exit {
+            AppExit::Success => "success".to_owned(),
+            AppExit::Error(code) => format!("error {code}"),
+        });
+    }
+}
+
+/// [`McpHarnessConfig::run_dir`] (created if missing), or a new folder under
+/// `<cwd>/mcp_harness/runs/`: `<ms>-<port>`, with `-2`, `-3`… when that exists (two games
+/// started in the same millisecond). `create_dir` fails on an existing folder, so two
+/// processes never share one.
+fn create_run_dir(
+    config: &McpHarnessConfig,
+    started: u64,
+) -> Result<PathBuf, (PathBuf, std::io::Error)> {
+    if let Some(dir) = &config.run_dir {
+        return std::fs::create_dir_all(dir)
+            .map(|()| dir.clone())
+            .map_err(|error| (dir.clone(), error));
+    }
+    let runs = std::env::current_dir()
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("mcp_harness/runs");
+    create_run_dir_in(&runs, config, started)
+}
+
+/// [`create_run_dir`]'s new folder, under `runs`.
+fn create_run_dir_in(
+    runs: &Path,
+    config: &McpHarnessConfig,
+    started: u64,
+) -> Result<PathBuf, (PathBuf, std::io::Error)> {
+    let stem = if config.mcp_listener {
+        format!("{started}-{}", config.mcp_port)
+    } else {
+        started.to_string()
+    };
+    std::fs::create_dir_all(runs).map_err(|error| (runs.join(&stem), error))?;
+    let mut name = stem.clone();
+    for n in 2.. {
+        match std::fs::create_dir(runs.join(&name)) {
+            Ok(()) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && n < 1000 => {
+                name = format!("{stem}-{n}");
+            }
+            Err(error) => return Err((runs.join(&name), error)),
+        }
+    }
+    link_latest(runs, &name);
+    Ok(runs.join(name))
+}
+
+/// Points `runs/latest` at the new run: a symlink made beside it and renamed over it, so a
+/// reader never finds it missing. Unix only; a failure is not worth a warning.
+fn link_latest(runs: &Path, name: &str) {
+    #[cfg(unix)]
+    {
+        let temp = runs.join(format!(".latest-{}", std::process::id()));
+        let _ = std::fs::remove_file(&temp);
+        if std::os::unix::fs::symlink(name, &temp).is_ok()
+            && std::fs::rename(&temp, runs.join("latest")).is_err()
+        {
+            let _ = std::fs::remove_file(&temp);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (runs, name);
+}
+
+/// Writes `value` pretty-printed through a `.tmp` and a rename, so a reader never sees half
+/// of it.
+fn write_json(path: &Path, value: &Value) -> std::io::Result<()> {
+    let temp = path.with_extension("json.tmp");
+    std::fs::write(&temp, serde_json::to_vec_pretty(value)?)?;
+    std::fs::rename(&temp, path)
+}
+
+pub(crate) fn unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// `2026-12-19T14:05:03.123Z`.
+pub(crate) fn iso_utc(unix_ms: u64) -> String {
+    let [year, month, day, hour, minute, second] = crate::annotate::utc_parts(unix_ms / 1000);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{:03}Z",
+        unix_ms % 1000
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy::log::tracing;
+    use bevy::log::tracing_subscriber::{self, layer::SubscriberExt};
+    use serde_json::json;
+
+    use super::*;
+    use crate::brp::tests::{no_render_app_with, test_run_dir};
+
+    fn read_json(path: &Path) -> Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// One run, one folder: `run.json` from the start, the whole log (lines from before the
+    /// file opened, the harness's network targets the `logs` tool skips, a message longer
+    /// than the tool keeps), the notes, the captures directory, and at exit the end.
+    #[test]
+    fn a_run_keeps_its_record_log_and_notes_in_its_folder() {
+        let dir = test_run_dir();
+        let mut app = no_render_app_with(|config| config.run_dir = Some(dir.clone()));
+        let layer = crate::log_capture_layer(&mut app).unwrap();
+        let subscriber = tracing_subscriber::registry().with(layer);
+        let long = "x".repeat(3000);
+        tracing::subscriber::with_default(subscriber, || {
+            info!("before the file opened");
+            let record = read_json(&dir.join("run.json"));
+            assert_eq!(record["pid"], json!(std::process::id()));
+            assert_eq!(record["mcp_port"], json!(null), "no listener");
+            assert_eq!(record["ended_unix_ms"], json!(null));
+            assert!(record["started_utc"].as_str().unwrap().ends_with('Z'));
+
+            for _ in 0..3 {
+                app.update();
+            }
+            info!(target: "rmcp::service", "a tool call");
+            warn!("{long}");
+            #[cfg(feature = "record")]
+            {
+                let note = crate::dispatch::run(
+                    app.world_mut(),
+                    "game/note",
+                    Some(json!({"text": "the crate floats"})),
+                )
+                .unwrap();
+                assert_eq!(
+                    note["file"],
+                    json!(dir.join("notes.jsonl").display().to_string())
+                );
+            }
+            let info = crate::dispatch::run(app.world_mut(), "game/client_info", None).unwrap();
+            assert_eq!(info["run_dir"], json!(dir.display().to_string()));
+            assert_eq!(
+                info["screenshots_dir"],
+                json!(dir.join("captures").display().to_string())
+            );
+            app.world_mut().write_message(AppExit::Success);
+            app.update();
+            drop(app);
+        });
+
+        let record = read_json(&dir.join("run.json"));
+        assert_eq!(record["exit"], json!("success"));
+        assert!(record["frames"].as_u64().unwrap() >= 3, "{record}");
+        assert!(record["ended_unix_ms"].as_u64() >= record["started_unix_ms"].as_u64());
+        let log = std::fs::read_to_string(dir.join("log.txt")).unwrap();
+        let lines: Vec<&str> = log.lines().collect();
+        assert!(
+            lines[0].ends_with("INFO frame=0 bevy_mcp_harness::run::tests: before the file opened"),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.ends_with("rmcp::service: a tool call"))
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains(" WARN frame=") && line.ends_with(&long)),
+            "the log file keeps a message whole"
+        );
+        #[cfg(feature = "record")]
+        assert_eq!(
+            std::fs::read_to_string(dir.join("notes.jsonl"))
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Without `run_dir`, each run gets a new folder under `mcp_harness/runs/`, named for the
+    /// start and the port, never shared, and `latest` names the newest.
+    #[test]
+    fn default_run_folders_are_new_per_run() {
+        let cwd =
+            std::env::temp_dir().join(format!("bevy_mcp_harness_runs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&cwd);
+        std::fs::create_dir_all(&cwd).unwrap();
+        // `create_run_dir` resolves against the working directory; tests share one process,
+        // so this test names the folder through the same function with an explicit base.
+        let config = McpHarnessConfig::default();
+        let runs = cwd.join("mcp_harness/runs");
+        let first = create_run_dir_in(&runs, &config, 1_000).unwrap();
+        let second = create_run_dir_in(&runs, &config, 1_000).unwrap();
+        assert_eq!(first, runs.join("1000-15710"));
+        assert_eq!(
+            second,
+            runs.join("1000-15710-2"),
+            "same millisecond, same port"
+        );
+        let quiet = McpHarnessConfig {
+            mcp_listener: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            create_run_dir_in(&runs, &quiet, 2_000).unwrap(),
+            runs.join("2000")
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::read_link(runs.join("latest")).unwrap(),
+            Path::new("2000")
+        );
+        let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    /// A panic out of the app still finishes `run.json`, and says so.
+    #[test]
+    fn a_panicking_run_is_recorded_as_panicked() {
+        let dir = test_run_dir();
+        let mut app = no_render_app_with(|config| config.run_dir = Some(dir.clone()));
+        app.update();
+        app.add_systems(Update, || panic!("the game broke"));
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let mut app = app;
+            app.update();
+        }));
+        assert!(result.is_err());
+        let record = read_json(&dir.join("run.json"));
+        assert_eq!(record["exit"], json!("panicked"));
+        assert!(record["ended_unix_ms"].is_u64());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn iso_utc_has_milliseconds() {
+        assert_eq!(iso_utc(0), "1970-01-01T00:00:00.000Z");
+        assert_eq!(iso_utc(1_797_350_859_675), "2026-12-15T16:07:39.675Z");
+    }
+}

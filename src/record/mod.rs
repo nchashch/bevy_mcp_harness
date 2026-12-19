@@ -12,9 +12,9 @@
 //! Notes (`game/note`) are what a person or an agent says about the game at a frame, with
 //! snapshots of the entities they are about. They are kept for `game/notes` (the agent's
 //! `read_notes`) whether or not a session is being recorded, and written to the session when
-//! one is. Every note is also appended, as one JSON line, to `<screenshots_dir>/<ms>-notes.jsonl`
-//! (one file per run, created at its first note, beside the captures notes name): a person's
-//! notes outlive the game without `--record`.
+//! one is. Every note is also appended, as one JSON line, to the run folder's `notes.jsonl`
+//! (`crate::run`; created at the first note, beside the run's captures): a person's notes
+//! outlive the game without `--record`.
 //!
 //! Frame order while recording:
 //! - `First`: the overlay rewrites its own keys (feature `overlay`), then
@@ -45,17 +45,18 @@ use crate::brp::{EntityParam, PerClient, client_key, invalid_params, parse_param
 use crate::dispatch::MethodResult;
 
 /// Whether this run records a session, replays one, or neither — see
-/// [`crate::McpHarnessConfig::record`]. `from_env` reads `--record` (a new session under
-/// `mcp_harness/sessions/`) and `--replay <dir>`.
+/// [`crate::McpHarnessConfig::record`]. `from_env` reads `--record` (into the run folder's
+/// `recording/`) and `--replay <dir>`.
 #[derive(Clone, Debug, Default)]
 pub enum RecordMode {
     /// Neither (notes are still kept for `read_notes`).
     #[default]
     Off,
-    /// Record a session into this directory (created; a new one per run is the convention).
+    /// Record a session into this directory (created), or, with `None`, into the run
+    /// folder's `recording/`.
     Record {
-        /// The session directory.
-        dir: PathBuf,
+        /// The session directory; `None` = `<run folder>/recording`.
+        dir: Option<PathBuf>,
     },
     /// Replay the session in this directory. The build must be the one that recorded it.
     Replay {
@@ -77,12 +78,7 @@ impl RecordMode {
             };
         }
         if args.iter().any(|arg| arg == "--record") {
-            return Self::Record {
-                dir: std::env::current_dir()
-                    .unwrap_or_else(|_| PathBuf::from("."))
-                    .join("mcp_harness/sessions")
-                    .join(recorder::unix_ms().to_string()),
-            };
+            return Self::Record { dir: None };
         }
         Self::Off
     }
@@ -462,15 +458,12 @@ pub(crate) fn notes_method(params: In<Option<Value>>, world: &mut World) -> Meth
 /// short line, written when a person or an agent sends one, not every frame. A failure is
 /// logged once and never fails the note.
 fn persist(world: &mut World, note: &Note) {
-    let Some(dir) = crate::brp::screenshots_dir(world) else {
+    let Some(run) = world.get_resource::<crate::run::RunPaths>() else {
         return;
     };
+    let (dir, path) = (run.dir.clone(), run.notes());
     let mut notes = world.resource_mut::<Notes>();
-    let first = notes.file.is_none();
-    let path = notes
-        .file
-        .get_or_insert_with(|| dir.join(format!("{}-notes.jsonl", recorder::unix_ms())))
-        .clone();
+    let first = notes.file.replace(path.clone()).is_none();
     match append_line(&dir, &path, note) {
         Ok(()) if first => info!("notes are written to {}", path.display()),
         Ok(()) => {}
@@ -503,7 +496,12 @@ fn notes_file(world: &World) -> Value {
 }
 
 /// Adds notes, the two note methods, and the recorder or the replay per `mode`.
-pub(crate) fn install(app: &mut App, mode: &RecordMode, app_name: &str) {
+pub(crate) fn install(
+    app: &mut App,
+    mode: &RecordMode,
+    app_name: &str,
+    run: &crate::run::RunPaths,
+) {
     app.init_resource::<Notes>()
         .init_resource::<FrameLog>()
         .init_resource::<OverlayHasInput>();
@@ -514,7 +512,11 @@ pub(crate) fn install(app: &mut App, mode: &RecordMode, app_name: &str) {
             app.insert_resource(Phase::Off)
                 .insert_resource(RecordSeed(recorder::unix_ms() ^ recorder::SEED_MIX));
         }
-        RecordMode::Record { dir } => recorder::install(app, dir, app_name),
+        RecordMode::Record { dir } => recorder::install(
+            app,
+            &dir.clone().unwrap_or_else(|| run.recording()),
+            app_name,
+        ),
         RecordMode::Replay { dir } => replay::install(app, dir),
     }
 }

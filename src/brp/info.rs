@@ -50,7 +50,10 @@ pub(crate) fn client_info_method(
         "no_render": config.no_render,
         "mcp_port": config.mcp_port,
         "mcp_listener": config.mcp_listener,
-        "screenshots_dir": config.screenshots_dir.display().to_string(),
+        "run_dir": world
+            .get_resource::<crate::run::RunPaths>()
+            .map(|paths| paths.dir.display().to_string()),
+        "screenshots_dir": crate::brp::screenshots_dir(world).map(|dir| dir.display().to_string()),
         "screenshots_available": !config.no_render,
         "rendering": !config.no_render,
         "target_size": world

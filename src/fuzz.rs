@@ -148,7 +148,9 @@ fn harness_config(screenshots_dir: &std::path::Path) -> McpHarnessConfig {
     McpHarnessConfig {
         offscreen: OffscreenMode::Owned(crate::DEFAULT_OFFSCREEN_SIZE),
         no_render: true,
-        screenshots_dir: screenshots_dir.to_owned(),
+        // The run's files beside the seeded capture, which is served from the same directory.
+        run_dir: Some(screenshots_dir.to_owned()),
+        screenshots_dir: Some(screenshots_dir.to_owned()),
         ..Default::default()
     }
 }

@@ -42,6 +42,9 @@ public fn the host can call instead of re-owning it.
 ## 3. Screenshots-dir isolation logic is private ⚠️ open
 
 **Status: FIXED — `isolated_screenshots_dir(base, brp_port)` is public; `default_screenshots_dir` uses it. p19 calls it with its `docs/agents/playtests/dist/screenshots` base.**
+(Since then it keys on `mcp_port`, and the default no longer uses it: each run captures into
+its own folder, `mcp_harness/runs/<ms>-<port>/captures/`. A host with its own base, like p19,
+sets `screenshots_dir: Some(isolated_screenshots_dir(base, port))`.)
 
 `default_screenshots_dir` (base dir + per-client `client-<port>` isolation
 under fleet testing) is private. p19 had to reimplement it to keep its own

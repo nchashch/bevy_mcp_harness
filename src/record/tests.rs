@@ -51,7 +51,7 @@ fn session_dir(name: &str) -> PathBuf {
 fn record(dir: &Path) -> f32 {
     let mut app = game(
         RecordMode::Record {
-            dir: dir.to_path_buf(),
+            dir: Some(dir.to_path_buf()),
         },
         3.0,
     );
@@ -141,13 +141,13 @@ fn a_changed_game_diverges_at_the_first_differing_digest() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Notes outlive the game without a recording: each is a line in the run's notes file, beside
-/// the captures, and the note methods name the file.
+/// Notes outlive the game without a recording: each is a line in the run folder's notes file,
+/// and the note methods name the file.
 #[test]
 fn notes_are_written_to_a_file_without_recording() {
     let dir = session_dir("notes_file");
     let mut app = crate::brp::tests::no_render_app_with(|config| {
-        config.screenshots_dir = dir.clone();
+        config.run_dir = Some(dir.clone());
     });
     let notes = run(app.world_mut(), "game/notes", Some(json!({"from": "all"}))).unwrap();
     assert_eq!(notes["file"], json!(null), "no file before a note");
@@ -171,8 +171,7 @@ fn notes_are_written_to_a_file_without_recording() {
     .unwrap();
     let file = PathBuf::from(first["file"].as_str().expect("a file"));
     assert_eq!(second["file"], first["file"], "one file per run");
-    assert_eq!(file.parent(), Some(dir.as_path()), "beside the captures");
-    assert!(file.to_string_lossy().ends_with("-notes.jsonl"));
+    assert_eq!(file, dir.join("notes.jsonl"), "in the run folder");
 
     let lines: Vec<serde_json::Value> = std::fs::read_to_string(&file)
         .unwrap()
@@ -194,7 +193,7 @@ fn notes_are_written_to_a_file_without_recording() {
 fn a_note_names_every_view_of_its_capture() {
     let dir = session_dir("note_views");
     let mut app = crate::brp::tests::no_render_app_with(|config| {
-        config.screenshots_dir = dir.clone();
+        config.run_dir = Some(dir.clone());
     });
     app.update();
     let views = json!({"plain": "/c/1-human-plain.png", "depth": "/c/2-human-depth.png"});

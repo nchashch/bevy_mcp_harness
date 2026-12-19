@@ -301,11 +301,12 @@ pub(crate) fn screenshot_precondition(
     Ok(())
 }
 
-/// This session's capture directory: the configured [`McpHarnessConfig::screenshots_dir`].
+/// This run's capture directory: [`McpHarnessConfig::screenshots_dir`], else the run
+/// folder's `captures/` (`crate::run`).
 pub(crate) fn screenshots_dir(world: &World) -> Option<PathBuf> {
     world
-        .get_resource::<McpHarnessConfig>()
-        .map(|config| config.screenshots_dir.clone())
+        .get_resource::<crate::run::RunPaths>()
+        .map(|paths| paths.captures.clone())
 }
 
 /// A new unique capture path: `<utc-millis>-<label>.png`, millisecond-resolution so names sort

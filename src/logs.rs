@@ -16,10 +16,22 @@
 //!
 //! The buffer sees what passes `LogPlugin`'s filter (by default `info` and up, `wgpu` at
 //! `error`). Each entry carries the frame it was logged in.
+//!
+//! The same layer writes the whole log to the run folder's `log.txt` (`crate::run`): every
+//! event that passes the filter, the harness's own network stack included, uncut, one line
+//! each — `2026-12-19T14:05:03.123Z  INFO frame=42 target: message key=value`. The ring keeps
+//! the last [`LOG_CAPACITY`] events for an agent; the file keeps the run. Events logged before
+//! the harness opens the file (`PreStartup`: `LogPlugin` builds before the game's plugins) are
+//! held, at most [`MAX_PENDING_LINES`], and written first. A writer thread does the writing, so
+//! a slow disk never stalls whoever logged.
 
 use std::collections::VecDeque;
+use std::io::Write;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use bevy::log::BoxedLayer;
 use bevy::log::tracing::{self, Level};
@@ -30,10 +42,15 @@ use bevy::prelude::*;
 pub const LOG_CAPACITY: usize = 2000;
 /// The longest message kept, in characters (longer ones are cut, with a marker).
 const MAX_MESSAGE_CHARS: usize = 2000;
+/// Log lines held for the file before it is open; later ones are counted, not kept (a layer
+/// used without the harness would otherwise hold every line forever).
+pub(crate) const MAX_PENDING_LINES: usize = 20_000;
 
 /// Log targets not captured: the harness's own network stack (the MCP server, its HTTP
 /// client and server). Every tool call logged a few `rmcp` lines, so an agent reading the
 /// game's log at `info` read mostly about its own requests.
+///
+/// The log file keeps them: it isn't read through the harness, and it is the whole run.
 const IGNORED_TARGETS: &[&str] = &[
     "rmcp",
     "hyper",
@@ -67,6 +84,126 @@ pub(crate) struct LogRing {
 pub struct LogBuffer {
     pub(crate) ring: Arc<Mutex<LogRing>>,
     frame: Arc<AtomicU32>,
+    file: Arc<Mutex<FileSink>>,
+}
+
+/// Where the layer sends a line for the log file.
+enum FileSink {
+    /// Not open yet: lines are held (and counted past [`MAX_PENDING_LINES`]).
+    Pending {
+        lines: Vec<String>,
+        dropped: usize,
+    },
+    Open(LineWriter),
+    /// Closed at the end of the run (or never to be opened).
+    Closed,
+}
+
+impl Default for FileSink {
+    fn default() -> Self {
+        Self::Pending {
+            lines: Vec::new(),
+            dropped: 0,
+        }
+    }
+}
+
+/// The log file's writer thread. Dropped, it waits for the thread to write what it was sent.
+struct LineWriter {
+    sender: Option<Sender<String>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for LineWriter {
+    fn drop(&mut self) {
+        drop(self.sender.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+impl LogBuffer {
+    /// Opens the log file at `path` and writes the held lines to it first. Called once.
+    pub(crate) fn open_file(&self, path: &Path) -> std::io::Result<()> {
+        let file = std::fs::File::create(path)?;
+        let (sender, receiver) = channel::<String>();
+        let shown = path.display().to_string();
+        let thread = std::thread::Builder::new()
+            .name("run-log-writer".into())
+            .spawn(move || {
+                let mut out = std::io::BufWriter::new(file);
+                // Never logs (it would write to itself): a failure goes to stderr, once.
+                while let Ok(line) = receiver.recv() {
+                    let written = writeln!(out, "{line}")
+                        .and_then(|()| {
+                            receiver
+                                .try_iter()
+                                .try_for_each(|line| writeln!(out, "{line}"))
+                        })
+                        .and_then(|()| out.flush());
+                    if let Err(error) = written {
+                        eprintln!("bevy_mcp_harness: writing {shown}: {error}; log file stopped");
+                        return;
+                    }
+                }
+            })?;
+        let mut sink = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let FileSink::Pending { lines, dropped } = &mut *sink {
+            for line in lines.drain(..) {
+                let _ = sender.send(line);
+            }
+            if *dropped > 0 {
+                let _ = sender.send(format!(
+                    "[bevy_mcp_harness: {dropped} lines logged before this file opened were not kept]"
+                ));
+            }
+        }
+        *sink = FileSink::Open(LineWriter {
+            sender: Some(sender),
+            thread: Some(thread),
+        });
+        Ok(())
+    }
+
+    /// Closes the log file, after the writer wrote everything sent to it. Lines logged later
+    /// are dropped.
+    pub(crate) fn close_file(&self) {
+        let previous = std::mem::replace(
+            &mut *self
+                .file
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            FileSink::Closed,
+        );
+        // Joins the writer outside the lock: a line logged meanwhile must not wait on it.
+        drop(previous);
+    }
+
+    fn write_line(&self, line: String) {
+        let mut sink = self
+            .file
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match &mut *sink {
+            FileSink::Pending { lines, dropped } => {
+                if lines.len() < MAX_PENDING_LINES {
+                    lines.push(line);
+                } else {
+                    *dropped += 1;
+                }
+            }
+            FileSink::Open(writer) => {
+                if let Some(sender) = &writer.sender {
+                    let _ = sender.send(line);
+                }
+            }
+            FileSink::Closed => {}
+        }
+    }
 }
 
 /// Captures the game's log for the `logs` tool — pass it as `LogPlugin::custom_layer` (bevy
@@ -97,14 +234,8 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
         event: &tracing::Event<'_>,
         _context: tracing_subscriber::layer::Context<'_, S>,
     ) {
-        let target = event.metadata().target();
-        if IGNORED_TARGETS.iter().any(|ignored| {
-            target
-                .strip_prefix(ignored)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
-        }) {
-            return;
-        }
+        let metadata = event.metadata();
+        let target = metadata.target();
         let mut message = MessageVisitor::default();
         event.record(&mut message);
         let mut text = message.message;
@@ -114,11 +245,22 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
             }
             text.push_str(&message.fields.join(" "));
         }
+        let frame = self.0.frame.load(Ordering::Relaxed);
+        self.0.write_line(format!(
+            "{} {:>5} frame={frame} {target}: {text}",
+            crate::run::iso_utc(crate::run::unix_ms()),
+            metadata.level()
+        ));
+        if IGNORED_TARGETS.iter().any(|ignored| {
+            target
+                .strip_prefix(ignored)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+        }) {
+            return;
+        }
         if text.chars().count() > MAX_MESSAGE_CHARS {
             text = text.chars().take(MAX_MESSAGE_CHARS).collect::<String>() + " …[cut]";
         }
-        let metadata = event.metadata();
-        let frame = self.0.frame.load(Ordering::Relaxed);
         // A poisoned lock means a reader panicked mid-read; the ring itself is still sound.
         let mut ring = self
             .0
