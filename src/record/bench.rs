@@ -1344,6 +1344,14 @@ fn measure(variant: Variant, frames: u64, dir: &Path, verify: bool, keep: bool) 
     }
 }
 
+/// A variant name against one filter entry: a part of the name, or `=name` for exactly it.
+fn matches_filter(name: &str, filter: &str) -> bool {
+    match filter.strip_prefix('=') {
+        Some(exact) => name == exact,
+        None => name.contains(filter),
+    }
+}
+
 /// `10m`, `1h`, `10h`, `90s`.
 fn parse_duration(text: &str) -> u64 {
     let (number, unit) = text.split_at(text.len() - 1);
@@ -1406,7 +1414,7 @@ fn recording_formats() {
         for variant in variants() {
             if filter
                 .as_deref()
-                .is_some_and(|f| !f.split(',').any(|f| variant.name().contains(f)))
+                .is_some_and(|f| !f.split(',').any(|f| matches_filter(&variant.name(), f)))
             {
                 continue;
             }

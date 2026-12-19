@@ -5,6 +5,7 @@
 #   scripts/recording-bench.sh [durations] [formats]
 #   scripts/recording-bench.sh 10m,1h,10h          # the default
 #   scripts/recording-bench.sh 1h jsonl,postcard   # only variants whose name contains these
+#   scripts/recording-bench.sh 10h =jsonl          # exactly this variant
 #
 # RECORDING_BENCH_KEEP=1 keeps the files; RECORDING_BENCH_OUT=<dir> writes them elsewhere.
 set -euo pipefail
