@@ -301,7 +301,12 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   `RunRecord` is dropped — a clean exit drops the app — with `ended_utc`, `frames` and
   `exit`: `success`, `error <code>` (bevy's Ctrl+C handler exits with 130), `panicked`
   (dropped while unwinding), `dropped without AppExit`; `ended_unix_ms: null` means a hard
-  crash), `log.txt`, `captures/`, `notes.jsonl`, `recording/`. The paths are the
+  crash; and `summary` (`src/run/summary.rs`): notes with each one's first line (≤ 50),
+  captures (PNGs with a sidecar), annotated copies (PNGs with an SVG), whether recorded —
+  read from the folder, so a crashed run is summarized the same way by whoever reads it —
+  plus what only the running game knows: tool calls by caller, polls left out like the
+  recording does (`record`), and the log's warning and error counts (with the log layer)),
+  `log.txt`, `captures/`, `notes.jsonl`, `recording/`. The paths are the
   `RunPaths` resource, which every writer reads; tests give each app a temp `run_dir`
   (`brp::tests::test_run_dir`), or it would write into the working directory. A folder that
   can't be created is a warning, not fatal.

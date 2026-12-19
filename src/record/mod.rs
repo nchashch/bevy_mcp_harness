@@ -27,7 +27,7 @@
 #[cfg(test)]
 mod bench;
 mod format;
-mod recorder;
+pub(crate) mod recorder;
 mod replay;
 mod snapshot;
 #[cfg(test)]

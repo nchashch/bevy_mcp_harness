@@ -230,7 +230,7 @@ fn flush_frame(
 }
 
 /// Polls and reads that change nothing in the game.
-fn is_read_only(method: &str) -> bool {
+pub(crate) fn is_read_only(method: &str) -> bool {
     matches!(
         method,
         "game/notes"

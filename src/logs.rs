@@ -28,7 +28,7 @@
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -85,6 +85,9 @@ pub struct LogBuffer {
     pub(crate) ring: Arc<Mutex<LogRing>>,
     frame: Arc<AtomicU32>,
     file: Arc<Mutex<FileSink>>,
+    /// Warnings and errors logged this run (every target), for the run's summary.
+    warnings: Arc<AtomicU64>,
+    errors: Arc<AtomicU64>,
 }
 
 /// Where the layer sends a line for the log file.
@@ -169,6 +172,14 @@ impl LogBuffer {
         Ok(())
     }
 
+    /// Warnings and errors logged so far.
+    pub(crate) fn counts(&self) -> (u64, u64) {
+        (
+            self.warnings.load(Ordering::Relaxed),
+            self.errors.load(Ordering::Relaxed),
+        )
+    }
+
     /// Closes the log file, after the writer wrote everything sent to it. Lines logged later
     /// are dropped.
     pub(crate) fn close_file(&self) {
@@ -246,6 +257,11 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
             text.push_str(&message.fields.join(" "));
         }
         let frame = self.0.frame.load(Ordering::Relaxed);
+        match *metadata.level() {
+            Level::WARN => self.0.warnings.fetch_add(1, Ordering::Relaxed),
+            Level::ERROR => self.0.errors.fetch_add(1, Ordering::Relaxed),
+            _ => 0,
+        };
         self.0.write_line(format!(
             "{} {:>5} frame={frame} {target}: {text}",
             crate::run::iso_utc(crate::run::unix_ms()),

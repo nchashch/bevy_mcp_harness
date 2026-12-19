@@ -35,6 +35,8 @@ use serde_json::{Value, json};
 use crate::McpHarnessConfig;
 use crate::logs::LogBuffer;
 
+pub(crate) mod summary;
+
 /// Where this run's files go. Inserted at install; everything that writes a file reads it.
 #[derive(Resource, Clone, Debug)]
 pub(crate) struct RunPaths {
@@ -74,6 +76,9 @@ pub(crate) struct RunRecord {
     /// The log, once its file is open: closed after the final `run.json`, so the log's last
     /// line is written before the process exits.
     log: Option<LogBuffer>,
+    paths: RunPaths,
+    /// Tool calls by caller (feature `record`, which announces them).
+    tool_calls: Option<std::collections::BTreeMap<String, u64>>,
 }
 
 impl Drop for RunRecord {
@@ -90,6 +95,13 @@ impl Drop for RunRecord {
         self.record["ended_utc"] = json!(iso_utc(ended));
         self.record["frames"] = json!(self.frames);
         self.record["exit"] = json!(exit);
+        let mut summary = summary::summarize(&self.paths.dir, &self.paths.captures);
+        summary.tool_calls = self.tool_calls.take();
+        summary.log = self.log.as_ref().map(|log| {
+            let (warnings, errors) = log.counts();
+            summary::LogCounts { warnings, errors }
+        });
+        self.record["summary"] = serde_json::to_value(&summary).unwrap_or(Value::Null);
         if let Err(error) = write_json(&self.path, &self.record) {
             eprintln!("bevy_mcp_harness: {}: {error}", self.path.display());
         }
@@ -132,6 +144,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
         "ended_utc": null,
         "frames": null,
         "exit": null,
+        "summary": null,
     });
     let path = paths.dir.join("run.json");
     if let Err(error) = write_json(&path, &record) {
@@ -145,12 +158,37 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
             exit: None,
             frames: 0,
             log: None,
+            paths: paths.clone(),
+            tool_calls: cfg!(feature = "record").then(Default::default),
         })
         // PreStartup, not here: the host may add `LogPlugin` (and so the log buffer) after
         // this plugin. What was logged before is held and written first.
         .add_systems(PreStartup, open_log_file)
         .add_systems(Last, track_run);
+    #[cfg(feature = "record")]
+    app.add_systems(
+        crate::dispatch::HarnessDispatch,
+        count_tool_calls.after(crate::dispatch::DispatchRun),
+    );
     paths
+}
+
+/// Counts the frame's tool calls by caller — those the recording lists, not polls.
+#[cfg(feature = "record")]
+fn count_tool_calls(
+    mut requests: MessageReader<crate::dispatch::DispatchedRequest>,
+    mut record: ResMut<RunRecord>,
+) {
+    let Some(counts) = record.tool_calls.as_mut() else {
+        return;
+    };
+    for request in requests.read() {
+        if let Some(by) = request.by
+            && !crate::record::recorder::is_read_only(&request.method)
+        {
+            *counts.entry(by.to_owned()).or_default() += 1;
+        }
+    }
 }
 
 fn open_log_file(
@@ -318,6 +356,14 @@ mod tests {
                     note["file"],
                     json!(dir.join("notes.jsonl").display().to_string())
                 );
+                // A person's call and a poll: only the call is counted.
+                for (method, params) in [
+                    ("game/time", json!({"action": "pause"})),
+                    ("game/notes", json!({})),
+                ] {
+                    crate::dispatch::run_as(app.world_mut(), method, Some(params), Some("human"))
+                        .unwrap();
+                }
             }
             let info = crate::dispatch::run(app.world_mut(), "game/client_info", None).unwrap();
             assert_eq!(info["run_dir"], json!(dir.display().to_string()));
@@ -332,6 +378,15 @@ mod tests {
 
         let record = read_json(&dir.join("run.json"));
         assert_eq!(record["exit"], json!("success"));
+        let summary = &record["summary"];
+        assert_eq!(summary["log"]["warnings"], json!(1), "{summary}");
+        assert_eq!(summary["captures"], json!(0));
+        #[cfg(feature = "record")]
+        {
+            assert_eq!(summary["notes"], json!(1), "{summary}");
+            assert_eq!(summary["note_lines"][0]["line"], json!("the crate floats"));
+            assert_eq!(summary["tool_calls"], json!({"human": 1}), "{summary}");
+        }
         assert!(record["frames"].as_u64().unwrap() >= 3, "{record}");
         assert!(record["ended_unix_ms"].as_u64() >= record["started_unix_ms"].as_u64());
         let log = std::fs::read_to_string(dir.join("log.txt")).unwrap();
@@ -396,6 +451,51 @@ mod tests {
             Path::new("2000")
         );
         let _ = std::fs::remove_dir_all(&cwd);
+    }
+
+    /// A run that never wrote its summary (it crashed) is summarized from its files the same
+    /// way: notes with their first lines, captures (a sidecar beside), annotated copies (an
+    /// SVG beside), the recording.
+    #[test]
+    fn a_folder_is_summarized_from_its_files() {
+        let dir = test_run_dir();
+        let captures = dir.join("captures");
+        std::fs::create_dir_all(captures.join("..").join("recording")).unwrap();
+        std::fs::create_dir_all(&captures).unwrap();
+        std::fs::write(dir.join("recording/session.json"), "{}").unwrap();
+        for name in [
+            "1-a.png",
+            "1-a.json",
+            "2-b.png",
+            "2-b.json",
+            "2-b-route.png",
+            "2-b-route.svg",
+        ] {
+            std::fs::write(captures.join(name), "").unwrap();
+        }
+        let long = "y".repeat(300);
+        std::fs::write(
+            dir.join("notes.jsonl"),
+            format!(
+                "{}\n{}\nnot json\n",
+                json!({"frame": 7, "author": "human", "kind": "note", "text": "\n  the gate opens early\nmore"}),
+                json!({"frame": 9, "author": "human", "kind": "press", "text": long}),
+            ),
+        )
+        .unwrap();
+        let summary = summary::summarize(&dir, &captures);
+        assert_eq!(
+            (summary.notes, summary.captures, summary.annotations),
+            (2, 2, 1)
+        );
+        assert!(summary.recorded);
+        assert_eq!(summary.note_lines[0].line, "the gate opens early");
+        assert_eq!(summary.note_lines[0].frame, 7);
+        assert_eq!(summary.note_lines[1].kind, "press");
+        assert_eq!(summary.note_lines[1].line.chars().count(), 120);
+        assert!(summary.note_lines[1].line.ends_with('…'));
+        assert_eq!(summary.tool_calls, None, "counted only while running");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A panic out of the app still finishes `run.json`, and says so.

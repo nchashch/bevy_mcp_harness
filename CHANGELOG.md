@@ -54,7 +54,9 @@ The design history behind these changes lives in
 - `McpHarnessConfig::run_dir`: where this run's folder is (default a new one per run).
   `run.json` says what ran (app, harness version, executable, arguments, pid, port) and
   when, and at exit how it ended (`exit`, `frames`, `ended_utc`; still `null` after a hard
-  crash). `client_info` reports `run_dir`.
+  crash) and a `summary`: notes and their first lines, captures, annotated copies, whether
+  recorded, tool calls by caller, the log's warnings and errors. `client_info` reports
+  `run_dir`.
 - `scripts/pack-run.sh`: a finished run folder as one `<run>.tar.zst` (zstd -19), for
   keeping or sending — a run writes uncompressed while the game plays. 10 hours of recording,
   278 MB, pack to 28 MB in 13 s on 16 cores. `scripts/recording-bench.sh` measures the
