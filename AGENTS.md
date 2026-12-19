@@ -98,7 +98,7 @@ Two layers, in one process, and no BRP (ADR 0020):
    with feature `record`, `game/note` + `game/notes`; with `overlay`, `game/panel`.
    `game/note`, `game/run_name` and `game/capture_name` have no MCP tool: the overlay calls
    them in-process. One module per surface (`info`, `screenshot` + `marks` +
-   `render_debug`, `annotate`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all
+   `render_debug` + `ids_view`, `annotate`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all
    re-exported at `crate::brp` (the directory keeps its old name); `brp/mod.rs` keeps the
    shared helpers. A method is a one-shot system `In<Option<Value>> -> MethodResult`
    registered by name in `HarnessMethods`; callers send `Request`s over an `async_channel`
@@ -222,7 +222,8 @@ over MCP, render-less, checking every action against the game — the examples' 
 are its script; `cargo test --all-targets` alone would leave a stale example binary; a demo
 is stopped with SIGINT, so an instrumented run writes its coverage), `render` (`#[ignore]`d:
 the `headless --render` and `physics_3d --offscreen` examples on a Vulkan device, their
-captures checked by pixel — the start-up capture, `depth`/`normals`/`wireframe`, a camera
+captures checked by pixel — the start-up capture, `depth`/`normals`/`wireframe`, the `ids`
+view (the red cube's centre names the red cube, nothing unidentified, the game put back), a camera
 capture putting the cameras back, marks on the view only, the physics view for one capture).
 Fuzz targets (`src/fuzz.rs`, run by four drivers under `testing/fuzz/` — libFuzzer,
 honggfuzz, fuzzcheck, test-fuzz/AFL++; ADR 0017; excluded from the package): `brp` (method
@@ -485,6 +486,33 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   and a missing one would fail validation, which panics the game. Verified live on
   `physics_3d --offscreen`: physics captures carry the collider gizmos (1117 orange px), and the
   plain capture after them has none.
+- **The `ids` view never touches the game's camera** (`brp/ids_view.rs`, `crate::ids`;
+  feature `render_debug`). Bevy 0.20 has no entity-id pass (picking casts CPU rays; only
+  meshlets have a visibility buffer), so for one capture every reflected
+  `MeshMaterial3d<M>` on a mesh entity is taken off (`ReflectComponent::take`; a game's own
+  material types are found by their registration, which `MaterialPlugin` makes) and an
+  `IdsMaterial` put on: an unlit flat colour, red/green the row's bytes, blue a check byte,
+  written as `srgb_to_linear(byte)` so the sRGB target stores the byte (a standard
+  material's cut-out kept; blended surfaces cut at half alpha). It is drawn by a harness copy
+  of the scene camera (`IdsCamera` + `headless::HarnessCaptureCamera`, which
+  `keep_ui_camera_drawn_last` skips — it handed the copy the game's clear colour): cleared
+  black, MSAA, tonemapping and deband dither off, none of the game camera's post passes;
+  the other cameras on the target inactive; a windowed game without `IsDefaultUiCamera`
+  gets one on bevy_ui's choice, or the UI moved to the copy; gizmo groups off (without
+  change detection). **Set up in `Update`** (`prepare`): a camera spawned after `PostUpdate`
+  has no directional-light cascades, and bevy_pbr's render unwraps them — the first try
+  panicked the render thread. The copy follows the game camera in `PostUpdate` between
+  propagation and `UpdateFrusta`; the runner (`Last`) swaps meshes that appeared, waits out
+  the warm-up and spawns the capture with its own encoder (`spawn_capture_with`): colours
+  to rows (a colour that doesn't check is `UNIDENTIFIED` 65535, never guessed), the UI
+  painted from the capture's `ui` rects (rows with text, a name or a role, under 90 % of the
+  frame), a 16-bit grey PNG. The frame record gets `ids: {rows, meshes}`
+  (`extend_capture_record`); the first poll adds each row's `pixels` and `box` from the
+  file (`ids_table_with_coverage`; a row with none is `null`, its index kept by place) and
+  `unidentified_pixels`, and serves false colour. Everything is restored on
+  `ScreenshotCaptured`, and by the runner if the capture stopped blocking without one.
+  Checked live: 127 meshes of `quest_3d`, 0 unidentified; the plain capture after it is
+  byte-identical to the one before.
 - **Set-of-marks** (`brp/marks.rs`): marks are collected when the capture is *requested*
   (the frame being captured), stored in `LastCaptureParams`, and drawn on the served view
   after crop/downscale (scaled by the view's `coordinate_scale`, offset by the crop) —
@@ -714,7 +742,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   output uses only the allowed tags.
 - **The overlay calls methods, never reaches around them**: pause/resume/step are
   `game/time`, Capture is `game/screenshot` once per view this build has (plain, then
-  `depth`/`normals`/`wireframe` with `render_debug` — the status says so without it —,
+  `ids` — right after plain, when the game has a 3D camera and `PbrPlugin`, else the status
+  says why not — and `depth`/`normals`/`wireframe` with `render_debug` — the status says so
+  without it —,
   `physics` when available; not motion vectors, all zero in the paused frame the overlay
   shows; a build with the physics view in a game without avian3d's `PhysicsDebugPlugin`
   says after the capture why there is no physics one), one at a
@@ -812,9 +842,15 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   seemed missing in the modal). A click on the image **picks** from
   the sidecar (`candidates`): UI rows with text or a name, then entity boxes, each
   smallest first, boxes over 90 % of the capture left out; again at the same spot (≤ 4
-  capture px) takes the next, Shift+click adds or removes. Picks are outlined yellow and
+  capture px) takes the next, Shift+click adds or removes. **With an ids view** of the same
+  Capture (the opened capture if it is one, else an `ids` capture among the next ones before
+  a plain one, `ids_for`) the pixel under the click comes first (`picks_at`): what is drawn
+  there, then the boxes behind it; nothing where nothing is drawn; the boxes alone on an
+  unidentified pixel. Picks are outlined yellow and
   entities other notes on the capture are about blue — children of the image placed in
-  percent, so nothing is measured; a clicked entity link in a note picks its entity (Clear picks drops it). The panel's
+  percent, so nothing is measured; with an ids view, what has pixels is outlined along its
+  shape instead (`ids::outlines`, an RGBA image over the capture, scanning only the marked
+  rows' box) and a single pick says how many pixels of it are in view; a clicked entity link in a note picks its entity (Clear picks drops it). The panel's
   "n of m things here" line is always there: when it appeared after the first pick, the
   image shrank and the second click missed. Write a note… opens the editor on the picks;
   its Add is `game/note` with `capture`, `picked` and `at`. Previous/Next go through the
@@ -870,10 +906,16 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the module, not the game's `MeshPickingPlugin`); a sprite needs the game's sprite picking.
   In a window the overlay vanishes for the frames a capture takes. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.
-  Picking in a capture's modal works on the sidecar's boxes, not its pixels: a box is the
-  screen bounds of a shape, so the smallest box under the click is a guess at what is in
-  front (a pixel-exact entity-id view is planned), and an entity without a `Name` —
-  most children, like a gate's bars — is listed as `entity <id>`.
+  Picking in a capture's modal is pixel-exact only with an ids view of the same Capture
+  (3D meshes; a 2D game, or a capture taken without `render_debug`, picks by the sidecar's
+  boxes, the smallest under the click — a guess at what is in front), and an entity without
+  a `Name` — most children, like a gate's bars — is listed as `entity <id>`.
+- The `ids` view swaps materials: vertex shaders that move vertices (a material's own
+  `vertex_shader`) are drawn unmoved; sprites, `Mesh2d`, particles and custom render passes
+  are not swapped and show as unidentified; other material types than the standard one are
+  drawn opaque (their cut-outs are lost). It matches the plain capture exactly only while
+  the game is paused; in a window the flat colours show for the frames it takes; the game
+  sees its material components removed and re-added.
 - Replay reproduces input, frame times, pauses and speed, not `game/set` writes or anything
   outside the frame loop; a game with gameplay outside `FixedUpdate`-style determinism (an
   unseeded RNG — use `RecordSeed` — or wall-clock reads) diverges, and the digest says where.

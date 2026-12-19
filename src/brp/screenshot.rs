@@ -183,14 +183,44 @@ fn record_capture(world: &mut World, path: &Path) {
 /// and UI layout: the render app extracts this frame right after. The caller adds its own
 /// restore observer.
 pub(crate) fn spawn_capture(world: &mut World, path: PathBuf) -> EntityWorldMut<'_> {
+    let encode = save_encoded_to_disk(path.clone());
+    spawn_capture_with(world, path, encode)
+}
+
+/// [`spawn_capture`] with its own encoder in place of the RGB PNG one (the ids view writes
+/// 16-bit rows).
+pub(crate) fn spawn_capture_with<M>(
+    world: &mut World,
+    path: PathBuf,
+    encode: impl bevy::ecs::observer::IntoEntityObserver<M>,
+) -> EntityWorldMut<'_> {
     record_capture(world, &path);
     let capture = capture_screenshot(world);
     let mut entity = world.spawn(capture);
     entity
-        .observe(save_encoded_to_disk(path.clone()))
+        .observe(encode)
         .observe(restore_camera_order)
         .observe(finish_in_flight(path));
     entity
+}
+
+/// Adds `key` to the frame record of the capture at `path` (what only its view knows, such
+/// as the ids view's table), for its polls and sidecar.
+pub(crate) fn extend_capture_record(
+    world: &mut World,
+    path: &Path,
+    key: &str,
+    value: serde_json::Value,
+) {
+    let mut records = world.get_resource_or_init::<CaptureRecords>();
+    if let Some((_, record)) = records
+        .0
+        .iter_mut()
+        .rev()
+        .find(|(recorded, _)| recorded == path)
+    {
+        record[key] = value;
+    }
 }
 
 /// Text every "a capture is already in flight" error starts with; the MCP tool waits and
@@ -414,6 +444,10 @@ pub(crate) fn screenshot_start_method(
         DebugView::Overlay { .. } => {
             render_debug::resolve_camera(world, capture_camera)?;
         }
+        #[cfg(feature = "render_debug")]
+        DebugView::Ids => {
+            ids_view::check_available(world, capture_camera)?;
+        }
         _ => {}
     }
     let Some(dir) = screenshots_dir(world) else {
@@ -500,6 +534,23 @@ pub(crate) fn screenshot_start_method(
             ))
         }
         #[cfg(feature = "render_debug")]
+        DebugView::Ids => {
+            match ids_view::check_available(world, capture_camera) {
+                Ok(camera) => ids_view::begin_capture(world, camera, path),
+                Err(error) => {
+                    abort_request(world);
+                    return Err(error);
+                }
+            }
+            Some((
+                "ids".to_owned(),
+                "every mesh in the flat colour of its row in the poll's `ids` table, saved as a \
+                 16-bit grey PNG of the rows (0 nothing, 65535 drawn but not identified) and \
+                 served in false colour — the first game/screenshot/get poll may return \
+                 ready:false while its pipelines compile",
+            ))
+        }
+        #[cfg(feature = "render_debug")]
         DebugView::Overlay { name, mode } => {
             render_debug::begin_overlay_capture(world, mode, capture_camera, path)
                 .inspect_err(|_| abort_request(world))?;
@@ -564,6 +615,9 @@ enum DebugView {
     /// Avian3D's collider gizmos, drawn by the host's `PhysicsDebugPlugin`.
     #[cfg(physics_view)]
     Physics,
+    /// Every mesh in the flat colour of its row, saved as 16-bit rows ([`super::ids_view`]).
+    #[cfg(feature = "render_debug")]
+    Ids,
     /// A bevy_dev_tools F1 overlay (depth / normals / motion vectors / deferred buffers).
     #[cfg(feature = "render_debug")]
     Overlay {
@@ -579,6 +633,8 @@ impl DebugView {
             Self::Plain => "plain".to_owned(),
             #[cfg(feature = "render_debug")]
             Self::Wireframe => "wireframe".to_owned(),
+            #[cfg(feature = "render_debug")]
+            Self::Ids => "ids".to_owned(),
             #[cfg(physics_view)]
             Self::Physics => "physics".to_owned(),
             #[cfg(feature = "render_debug")]
@@ -606,6 +662,7 @@ impl DebugView {
     fn parse_render_debug(name: &str) -> Result<Self, MethodError> {
         Ok(match name {
             "wireframe" => Self::Wireframe,
+            "ids" => Self::Ids,
             other => Self::Overlay {
                 name: other.to_owned(),
                 mode: render_debug::parse_mode(other)?,
@@ -1059,6 +1116,25 @@ pub(crate) fn screenshot_get_method(
                 "ui": sidecar_ui_table(world),
             })
         });
+    // An ids capture: each row's pixels, counted once from the file (the encoder writes
+    // the rows off the main thread; the record has the table), and a false-colour view.
+    let ids_view = record["debug_view"] == "ids";
+    let mut record = record;
+    if ids_view
+        && record["ids"]["unidentified_pixels"].is_null()
+        && record["ids"].is_object()
+        && let Some(ids) = ids_table_with_coverage(&record["ids"], &bytes)
+    {
+        record["ids"] = ids.clone();
+        extend_capture_record(world, &path, "ids", ids);
+    }
+    let shown;
+    let bytes: &[u8] = if ids_view {
+        shown = crate::ids::false_colour_png(&bytes);
+        shown.as_deref().unwrap_or(&bytes)
+    } else {
+        &bytes
+    };
     let state = record["state"].clone();
     let entities = record["entities"].clone();
 
@@ -1082,12 +1158,12 @@ pub(crate) fn screenshot_get_method(
         })
         .unwrap_or_default();
     let (crop, max_dimension, marks, marks_table) = view;
-    let (view_bytes, view_size) = served_view(&bytes, crop, max_dimension, &marks);
+    let (view_bytes, view_size) = served_view(bytes, crop, max_dimension, &marks);
     // Coordinate alignment (see [`screenshot_get_alignment`]): the file on disk is always the
     // full-resolution capture (tables map onto it 1:1); the served view may be a
     // cropped/downscaled rendering of it. Without this block a post-hoc annotator silently
     // draws at the wrong scale.
-    let alignment = screenshot_get_alignment(world, &bytes, view_size, crop, max_dimension);
+    let alignment = screenshot_get_alignment(world, bytes, view_size, crop, max_dimension);
     if !path.with_extension("json").exists() {
         write_sidecar(&path, &record, &alignment, marks_table.as_ref());
     }
@@ -1114,6 +1190,9 @@ pub(crate) fn screenshot_get_method(
         "entities": entities,
         "alignment": alignment,
     });
+    if ids_view {
+        response["ids"] = record["ids"].clone();
+    }
     if let Some(table) = marks_table {
         response["marks"] = table;
     }
@@ -1181,7 +1260,7 @@ fn served_view(
 /// The sidecar's `ui` table: every visible UI row with a rect, compacted to what an anchor
 /// needs (`game/annotate`'s `ui:` anchors resolve against it) — `{entity, rect, name?, text?,
 /// role?}`. Read with the same snapshot `game/ui` uses, without its suppression bookkeeping.
-fn sidecar_ui_table(world: &mut World) -> serde_json::Value {
+pub(crate) fn sidecar_ui_table(world: &mut World) -> serde_json::Value {
     let dump = ui_dump_snapshot(world, &UiFilter::default());
     let rows: Vec<serde_json::Value> = dump["nodes"]
         .as_array()
@@ -1229,9 +1308,44 @@ fn write_sidecar(
     if let Some(marks) = marks {
         record["marks"] = marks.clone();
     }
+    if frame_record["ids"].is_object() {
+        record["ids"] = frame_record["ids"].clone();
+    }
     if let Ok(text) = serde_json::to_string_pretty(&record) {
         let _ = std::fs::write(&sidecar, text);
     }
+}
+
+/// An ids capture's table (`{rows, meshes}` from its frame record) with what each row covers in
+/// the file `png` — `pixels` and `box`, a row nothing of shows as `null` (its index is kept by
+/// its place) — and the `unidentified_pixels` count. `None` when `png` isn't a 16-bit ids file.
+pub(crate) fn ids_table_with_coverage(
+    ids: &serde_json::Value,
+    png: &[u8],
+) -> Option<serde_json::Value> {
+    let rows = ids["rows"].as_array()?;
+    let (values, [width, _]) = crate::ids::decode_png(png)?;
+    let (coverage, unidentified) = crate::ids::coverage(&values, width, rows.len());
+    let rows: Vec<serde_json::Value> = rows
+        .iter()
+        .zip(coverage)
+        .map(|(row, covered)| {
+            if covered.pixels == 0 {
+                return serde_json::Value::Null;
+            }
+            let mut row = row.clone();
+            row["pixels"] = json!(covered.pixels);
+            row["box"] = json!(covered.rect);
+            row
+        })
+        .collect();
+    Some(json!({
+        "encoding": "16-bit grey PNG: pixel value v is rows[v - 1]; 0 nothing drawn, 65535 \
+                     drawn but not identified (a sprite, a gizmo, a custom pass)",
+        "rows": rows,
+        "meshes": ids["meshes"],
+        "unidentified_pixels": unidentified,
+    }))
 }
 
 /// A PNG's `[width, height]` from its IHDR header (8-byte signature + 4-byte length + "IHDR";

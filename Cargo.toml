@@ -18,6 +18,8 @@ categories = ["game-development", "development-tools::testing"]
 # below are dropped from the published manifest (their files aren't packaged).
 include = [
     "/src/**/*.rs",
+    # The ids view's shader (`embedded_asset!`, feature `render_debug`).
+    "/src/**/*.wesl",
     "!/src/brp/tests.rs",
     "!/src/brp/proptests.rs",
     "/build.rs",
@@ -46,6 +48,8 @@ render_debug = [
     "bevy/bevy_dev_tools",
     "bevy/bevy_core_pipeline",
     "bevy/bevy_pbr",
+    # The ids view turns the game's gizmos off for its frame (`GizmoConfigStore`).
+    "bevy/bevy_gizmos",
 ]
 # Exposes `bevy_mcp_harness::fuzz` (`#[doc(hidden)]`, not covered by semver): the in-process
 # method harness, fuzz entry points and wrappers over the internal parsers, for `testing/fuzz/`

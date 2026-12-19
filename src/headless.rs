@@ -177,6 +177,13 @@ pub fn retarget_cameras_to_offscreen(
     }
 }
 
+/// A camera the harness spawns for one capture (the ids view's copy of the game camera): it
+/// keeps its own order and clear colour, so [`keep_ui_camera_drawn_last`] leaves it out — it
+/// would otherwise hand the copy the game's clear colour, and the ids view's background must
+/// be black.
+#[derive(Component)]
+pub(crate) struct HarnessCaptureCamera;
+
 /// Marks headless mode's `Startup`-spawned UI camera specifically, distinguishing it from the
 /// app's own content cameras (which may also carry `IsDefaultUiCamera`) so
 /// `maintain_default_ui_camera` can hand the marker between holders.
@@ -219,7 +226,10 @@ pub fn maintain_default_ui_camera(
 /// dereference for write even when the assigned value doesn't change, and this runs every tick.
 pub fn keep_ui_camera_drawn_last(
     offscreen: Option<Res<OffscreenRenderTarget>>,
-    mut cameras: Query<(Entity, &RenderTarget, &mut Camera, Has<IsDefaultUiCamera>)>,
+    mut cameras: Query<
+        (Entity, &RenderTarget, &mut Camera, Has<IsDefaultUiCamera>),
+        Without<HarnessCaptureCamera>,
+    >,
 ) {
     let Some(offscreen) = offscreen else {
         return;

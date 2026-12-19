@@ -32,7 +32,9 @@ pub(super) const SCREENSHOT: &str = "\
     text, center) — act on a mark's center instead of estimating pixels. Headless, a crosshair \
     shows your cursor (red idle, yellow hovering, white pressed). `unchanged: true` = no image: \
     identical to the last one you were served (refresh:true forces it). `debug_views` \
-    (render_debug builds): depth, normals, wireframe, …; physics (physics_debug builds): \
+    (render_debug builds): depth, normals, wireframe, …; ids: every 3D mesh in a flat false \
+    colour, with an `ids` table (row → entity, its pixels in view and their box) — which \
+    entity is at a pixel and how much of it shows, exactly; physics (physics_debug builds): \
     Avian3D collider gizmos (every collider's shape outlined) over the scene. One image each.";
 
 /// `cameras`.

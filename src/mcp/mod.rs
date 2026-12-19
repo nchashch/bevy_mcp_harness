@@ -1380,8 +1380,8 @@ pub struct ScreenshotParams {
     pub crop: Option<Vec<f64>>,
     /// Downscale the served image to fit this many pixels on its long edge (64..=4096).
     pub max_dimension: Option<u32>,
-    /// render_debug builds: `depth`, `normals`, `motion_vectors`, `wireframe`, `deferred`,
-    /// `deferred_base_color`, `deferred_emissive`, `deferred_metallic_roughness`,
+    /// render_debug builds: `depth`, `normals`, `motion_vectors`, `wireframe`, `ids`,
+    /// `deferred`, `deferred_base_color`, `deferred_emissive`, `deferred_metallic_roughness`,
     /// `depth_pyramid` — one image each.
     pub debug_views: Option<Vec<String>>,
     /// Return the image even if identical to the last one you were served.

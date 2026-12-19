@@ -1217,32 +1217,48 @@ fn screen_rect(world: &World, camera_entity: Entity, entity: Entity) -> Option<R
 const MISSING_VIEWS: &str = if cfg!(feature = "render_debug") {
     ""
 } else {
-    " (depth, normals and wireframe need the render_debug or playtest feature)"
+    " (ids, depth, normals and wireframe need the render_debug or playtest feature)"
 };
 
-/// The views Capture takes. Motion vectors are left out: the overlay pauses the game, and a
-/// paused frame's are all zero. The deferred buffers need a deferred camera, which most games
-/// don't use.
+/// The views Capture takes. `ids` comes right after `plain`, so the two show the same paused
+/// frame and the capture modal finds it (it looks among the captures after a plain one).
+/// Motion vectors are left out: the overlay pauses the game, and a paused frame's are all
+/// zero. The deferred buffers need a deferred camera, which most games don't use.
 ///
 /// A build with the physics view whose game doesn't run avian3d with its `PhysicsDebugPlugin`
 /// (every demo but `physics_3d`) takes no physics capture, and the second value says so —
 /// otherwise the view went missing without a word.
-fn capture_views(world: &World) -> (VecDeque<&'static str>, Option<String>) {
+fn capture_views(world: &mut World) -> (VecDeque<&'static str>, Option<String>) {
     #[cfg_attr(not(any(feature = "render_debug", physics_view)), allow(unused_mut))]
     let mut views = VecDeque::from(["plain"]);
-    #[cfg_attr(not(physics_view), allow(unused_mut))]
-    let mut skipped = None;
+    #[cfg_attr(not(any(feature = "render_debug", physics_view)), allow(unused_mut))]
+    let mut skipped: Option<String> = None;
     #[cfg(feature = "render_debug")]
-    views.extend(["depth", "normals", "wireframe"]);
+    {
+        match crate::brp::ids_view::check_available(world, None) {
+            Ok(_) => views.push_back("ids"),
+            Err(error) => {
+                info!("playtest overlay: no ids capture: {}", error.message);
+                skipped = Some(
+                    "no ids view (picking in this capture goes by boxes): the game has no 3D \
+                     camera or no PbrPlugin"
+                        .to_owned(),
+                );
+            }
+        }
+        views.extend(["depth", "normals", "wireframe"]);
+    }
     #[cfg(physics_view)]
     match crate::brp::physics_debug::check_available(world) {
         Ok(()) => views.push_back("physics"),
         Err(error) => {
             info!("playtest overlay: no physics capture: {}", error.message);
-            skipped = Some(
-                "no physics view: the game doesn't run avian3d with its PhysicsDebugPlugin"
-                    .to_owned(),
-            );
+            let physics =
+                "no physics view: the game doesn't run avian3d with its PhysicsDebugPlugin";
+            skipped = Some(match skipped {
+                Some(ids) => format!("{ids}; {physics}"),
+                None => physics.to_owned(),
+            });
         }
     }
     let _ = world;

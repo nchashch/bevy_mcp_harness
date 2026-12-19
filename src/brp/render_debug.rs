@@ -28,7 +28,7 @@ pub(crate) fn parse_mode(name: &str) -> Result<RenderDebugMode, MethodError> {
         "depth_pyramid" => RenderDebugMode::DepthPyramid { mip_level: 0 },
         other => {
             return Err(invalid_params(format!(
-                "unknown debug_view {other:?} (expected depth | normals | motion_vectors | \
+                "unknown debug_view {other:?} (expected depth | normals | motion_vectors | wireframe | ids | \
                  deferred | deferred_base_color | deferred_emissive | \
                  deferred_metallic_roughness | depth_pyramid)"
             )));

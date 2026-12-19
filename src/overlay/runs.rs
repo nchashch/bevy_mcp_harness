@@ -628,10 +628,10 @@ fn sidecar_name(capture: &Path) -> Option<String> {
     value["name"].as_str().map(str::to_owned)
 }
 
-/// A capture decoded and scaled to `width` (never up), as PNG bytes; `None` if it can't be
-/// read.
+/// A capture decoded and scaled to `width` (never up), as PNG bytes (an ids capture in false
+/// colour); `None` if it can't be read.
 fn scaled_png(path: &Path, width: u32) -> Option<Vec<u8>> {
-    let image = image::open(path).ok()?;
+    let image = crate::ids::open_for_display(path)?;
     let width = width.min(image.width()).max(1);
     let height =
         ((image.height() as u64 * width as u64) / image.width().max(1) as u64).max(1) as u32;

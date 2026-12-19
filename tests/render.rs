@@ -296,6 +296,85 @@ fn the_capture_path_draws_the_scene() {
     assert!(colours(&marked.disk) > 1000);
 }
 
+/// The ids view on the canonical example: every pixel names what is drawn there — the red
+/// cube's centre names the red cube, nothing is unidentified, each row's pixels sit in its
+/// box — the file is 16-bit rows and the agent is served false colour; and the game is put
+/// back: the cameras as they were, the next plain capture the same scene as before.
+#[test]
+#[ignore = "needs a Vulkan device (lavapipe in CI)"]
+fn the_ids_view_names_every_pixel() {
+    let game = launch("headless", "--render");
+    // Sorted: the listing follows the query, whose order changes with archetypes.
+    let cameras = |game: &Game| {
+        let mut rows = game.ok("cameras", json!({}))["cameras"]
+            .as_array()
+            .unwrap()
+            .clone();
+        rows.sort_by_key(|row| row["entity"].as_u64());
+        rows
+    };
+    let cameras_before = cameras(&game);
+    let plain = game.capture(json!({}));
+    let ids = game.capture(json!({"debug_views": ["ids"]}));
+    assert_eq!(ids.poll["debug_view"], json!("ids"), "{}", ids.poll);
+    let table = &ids.poll["ids"];
+    assert_eq!(table["unidentified_pixels"], json!(0), "{table}");
+    let rows = table["rows"].as_array().expect("the rows");
+    let png = std::fs::read(ids.poll["path"].as_str().unwrap()).unwrap();
+    let grey = image::load_from_memory(&png).unwrap();
+    let image::DynamicImage::ImageLuma16(grey) = grey else {
+        panic!("the file is 16-bit grey: {:?}", grey.color());
+    };
+    let entities = plain.poll["entities"].as_array().unwrap();
+    for name in ["red_cube", "metal_sphere", "green_torus"] {
+        let row = entities
+            .iter()
+            .find(|row| row["name"] == json!(name))
+            .unwrap_or_else(|| panic!("{name} in {entities:?}"));
+        let [x, y] = [0, 1].map(|i| row["center"][i].as_u64().unwrap() as u32);
+        let v = grey.get_pixel(x, y).0[0];
+        assert!(v > 0 && usize::from(v) <= rows.len(), "{name}: row {v}");
+        let named = &rows[usize::from(v) - 1];
+        assert_eq!(
+            named["entity"], row["entity"],
+            "{name} at its centre: {named}"
+        );
+        // Its pixels in its projected box.
+        let bound: Vec<i64> = (0..4)
+            .map(|i| row["bounding_box"][i].as_i64().unwrap())
+            .collect();
+        let tight: Vec<i64> = (0..4).map(|i| named["box"][i].as_i64().unwrap()).collect();
+        assert!(
+            tight[0] >= bound[0] - 2
+                && tight[1] >= bound[1] - 2
+                && tight[0] + tight[2] <= bound[0] + bound[2] + 2
+                && tight[1] + tight[3] <= bound[1] + bound[3] + 2,
+            "{name}: pixels {tight:?} in its box {bound:?}"
+        );
+    }
+    assert!(
+        rows.iter().any(|row| row["ui"] == json!(true)),
+        "the example's button, painted from its rect: {rows:?}"
+    );
+    // Served in false colour: the rows' colours, not near-black grey.
+    assert!(colours(&ids.view) >= 6, "false colour");
+    assert_ne!(ids.view, ids.disk);
+
+    // The game as it was.
+    assert_eq!(cameras(&game), cameras_before);
+    let after = game.capture(json!({}));
+    let differ = plain
+        .view
+        .pixels()
+        .zip(after.view.pixels())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        differ * 1000 < (plain.view.width() * plain.view.height()) as usize,
+        "the materials are back: {differ} pixels differ from the capture before"
+    );
+}
+
 /// The physics view on a real Avian3D game: the collider gizmos are in the physics capture
 /// (the game's cyan), and gone from the plain capture after it.
 #[test]

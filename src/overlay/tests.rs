@@ -28,11 +28,20 @@ fn press_key(app: &mut App, key: &str) {
     app.update();
 }
 
-/// Waits (a frame at a time) until `ready` holds.
+/// Waits (a frame at a time) until `ready` holds: 300 frames, and past them up to 20 s of
+/// real time — thumbnails and captures decode on the async pool, which the whole suite
+/// running at once kept busy for longer than 300 frames take.
 fn until(app: &mut App, what: &str, mut ready: impl FnMut(&mut App) -> bool) {
-    for _ in 0..300 {
+    let start = std::time::Instant::now();
+    for frame in 0.. {
         if ready(app) {
             return;
+        }
+        if frame >= 300 {
+            if start.elapsed() > std::time::Duration::from_secs(20) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         app.update();
     }
@@ -1218,14 +1227,185 @@ fn the_runs_list_scrolls_with_a_scrollbar() {
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
 
+/// A capture taken with an ids view picks what is drawn under the click, not the smallest
+/// box there: the barrel's box covers a spot where the ids file says the wall shows, a click
+/// there picks the wall (again: the barrel, behind), a click on nothing drawn picks nothing,
+/// and the pick is outlined along its shape, with its pixel count.
+#[test]
+fn an_ids_view_makes_picking_pixel_exact() {
+    let runs = crate::brp::tests::test_run_dir().join("runs");
+    let old = runs.join("1000-15710");
+    std::fs::create_dir_all(old.join("captures")).unwrap();
+    std::fs::write(
+        old.join("run.json"),
+        json!({"app_name": "quest", "started_unix_ms": 1000, "ended_unix_ms": 61_000,
+               "frames": 3600, "exit": "success"})
+        .to_string(),
+    )
+    .unwrap();
+    let (width, height) = (640u32, 360u32);
+    image::RgbaImage::from_pixel(width, height, image::Rgba([10, 200, 10, 255]))
+        .save(old.join("captures/1500-human-plain.png"))
+        .unwrap();
+    let frame = json!({
+        "alignment": {"capture_size": [width, height]},
+        "entities": [
+            {"entity": 42, "name": "barrel", "bounding_box": [100, 100, 80, 60]},
+            {"entity": 43, "name": "wall", "bounding_box": [50, 50, 300, 200]},
+        ],
+        "ui": [],
+    });
+    let mut plain_sidecar = frame.clone();
+    plain_sidecar["debug_view"] = json!("plain");
+    std::fs::write(
+        old.join("captures/1500-human-plain.json"),
+        plain_sidecar.to_string(),
+    )
+    .unwrap();
+    // The ids frame: the wall is the top of its box (its box is a bound, not its shape), the
+    // barrel the left half of its own.
+    let mut values = vec![0u16; (width * height) as usize];
+    crate::ids::paint_rects(
+        &mut values,
+        [width, height],
+        &[([50, 50, 300, 150], 1), ([100, 100, 40, 60], 2)],
+    );
+    let png = crate::ids::encode_png(values.clone(), [width, height]).unwrap();
+    std::fs::write(old.join("captures/1501-human-ids.png"), png).unwrap();
+    let (coverage, _) = crate::ids::coverage(&values, width, 2);
+    let mut ids_sidecar = frame;
+    ids_sidecar["debug_view"] = json!("ids");
+    ids_sidecar["ids"] = json!({"rows": [
+        {"entity": 43, "pixels": coverage[0].pixels},
+        {"entity": 42, "pixels": coverage[1].pixels},
+    ]});
+    std::fs::write(
+        old.join("captures/1501-human-ids.json"),
+        ids_sidecar.to_string(),
+    )
+    .unwrap();
+
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(runs.join("9999999999999-1"));
+    });
+    app.register_asset_loader(bevy::image::ImageLoader::new(
+        bevy::image::CompressedImageFormats::NONE,
+    ));
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the Runs button", |app| {
+        element_center(app, "runs").is_some()
+    });
+    click(&mut app, "runs");
+    until(&mut app, "the finished run's row", |app| {
+        element_center(app, "run-1").is_some()
+    });
+    click(&mut app, "run-1");
+    until(&mut app, "the thumbnails", |app| {
+        element_center(app, "thumb-1").is_some()
+    });
+    click(&mut app, "thumb-0");
+    let image_rect = |app: &mut App| -> Option<Rect> {
+        let world = app.world_mut();
+        let mut images = world.query_filtered::<
+            (&ComputedNode, &bevy::ui::UiGlobalTransform),
+            With<super::runs::CaptureImage>,
+        >();
+        let (node, transform) = images.iter(world).next()?;
+        (node.size().x > 0.0).then(|| Rect::from_center_size(transform.translation, node.size()))
+    };
+    until(&mut app, "the capture in the modal", |app| {
+        image_rect(app).is_some()
+    });
+    frames(&mut app, 3);
+    let image = image_rect(&mut app).unwrap();
+    let on_capture =
+        |x: f32, y: f32| image.min + Vec2::new(x / width as f32, y / height as f32) * image.size();
+    let state = |app: &mut App| super::runs::modal_state(app.world_mut()).unwrap();
+    assert!(
+        state(&mut app)["note"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("exactly what is drawn"),
+        "{}",
+        state(&mut app)
+    );
+
+    // Inside the barrel's box, where the wall shows.
+    let spot = on_capture(170.0, 130.0);
+    press_at(&mut app, spot.x, spot.y);
+    assert_eq!(state(&mut app)["picked"], json!(["wall"]));
+    press_at(&mut app, spot.x, spot.y);
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!(["barrel"]),
+        "again: the one behind"
+    );
+    // On the barrel itself: the barrel, with its pixels.
+    let barrel = on_capture(110.0, 130.0);
+    press_at(&mut app, barrel.x, barrel.y);
+    let now = state(&mut app);
+    assert_eq!(now["picked"], json!(["barrel"]));
+    assert_eq!(
+        plain(&now["note"]["about"]),
+        format!("Picked: barrel ({} px in view)", 40 * 60),
+        "{now}"
+    );
+    // Outlined along its shape: an image over the capture, its border yellow.
+    frames(&mut app, 2);
+    {
+        let world = app.world_mut();
+        let mut outlines =
+            world.query_filtered::<(&ImageNode, &ChildOf), Without<super::runs::CaptureImage>>();
+        let capture = world
+            .query_filtered::<Entity, With<super::runs::CaptureImage>>()
+            .single(world)
+            .unwrap();
+        let handle = outlines
+            .iter(world)
+            .find(|(_, parent)| parent.parent() == capture)
+            .map(|(node, _)| node.image.clone())
+            .expect("an outline image over the capture");
+        let outline = world.resource::<Assets<Image>>().get(&handle).unwrap();
+        let shown = (outline.width(), outline.height());
+        let at = |x: u32, y: u32| {
+            let i = ((y * shown.0 + x) * 4) as usize;
+            outline.data.as_ref().unwrap()[i..i + 4].to_vec()
+        };
+        let sx = |x: u32| x * shown.0 / width;
+        let sy = |y: u32| y * shown.1 / height;
+        assert_eq!(
+            at(sx(100), sy(130)),
+            [255, 217, 26, 255],
+            "the barrel's left edge"
+        );
+        assert_eq!(at(sx(120), sy(130)), [0, 0, 0, 0], "not its inside");
+        assert_eq!(at(sx(60), sy(60)), [0, 0, 0, 0], "not the wall");
+    }
+    // Inside the wall's box, where nothing is drawn: nothing, where the boxes picked the wall.
+    let empty = on_capture(300.0, 230.0);
+    press_at(&mut app, empty.x, empty.y);
+    assert_eq!(state(&mut app)["picked"], json!([]));
+    let _ = std::fs::remove_dir_all(runs.parent().unwrap());
+}
+
 /// A build with the physics view, in a game without avian3d: Capture takes the other views
 /// and says why there is no physics one.
 #[cfg(physics_view)]
 #[test]
 fn capture_says_why_there_is_no_physics_view() {
-    let world = World::new();
-    let (views, skipped) = super::capture_views(&world);
+    let mut world = World::new();
+    let (views, skipped) = super::capture_views(&mut world);
     assert!(!views.contains(&"physics"), "{views:?}");
+    // Nor an ids one: no PbrPlugin, no 3D camera.
+    #[cfg(feature = "render_debug")]
+    assert!(
+        !views.contains(&"ids")
+            && skipped
+                .as_deref()
+                .is_some_and(|why| why.contains("no ids view")),
+        "{views:?} {skipped:?}"
+    );
     assert!(
         skipped
             .as_deref()

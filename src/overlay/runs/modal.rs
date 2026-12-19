@@ -18,6 +18,15 @@
 //! The editor's Link… hands the clicks to link mode: what is picked there becomes
 //! `[label](entity:<id>)` links in the note. A click beside the image, Close or Esc closes
 //! the modal.
+//!
+//! **Pixel-exact picking.** A Capture taken with an ids view (`human-ids`, `crate::ids`) gives
+//! every pixel's entity: the modal looks for one among the captures taken right after the
+//! opened one (up to the next plain capture), or uses the opened capture if it is one. A
+//! click then picks what is drawn under the pointer first — the box candidates follow, for
+//! what is behind it — a click on nothing drawn picks nothing, and an unidentified pixel
+//! falls back to the boxes. Picks with pixels are outlined along their shape (an RGBA image
+//! over the capture, [`crate::ids::outlines`]), not their box, and a single pick says how many
+//! pixels of it the capture shows.
 
 use std::path::{Path, PathBuf};
 
@@ -66,12 +75,92 @@ struct Decoded {
     image: Image,
     capture_size: UVec2,
     sidecar: Option<Value>,
+    ids: Option<IdsMap>,
 }
 
 struct Loaded {
     /// The capture's own size in pixels (the sidecar's space).
     capture_size: UVec2,
+    /// The decoded image's size (the outlines are drawn at it).
+    shown: UVec2,
     sidecar: Option<Value>,
+    ids: Option<IdsMap>,
+}
+
+/// The rows of the ids capture taken with the opened one, and its table.
+struct IdsMap {
+    values: Vec<u16>,
+    size: UVec2,
+    /// Row `v - 1`: `(entity, pixels)`; `None` for a row nothing of is drawn.
+    rows: Vec<Option<(u64, u64)>>,
+}
+
+impl IdsMap {
+    /// The ids capture at `path`, with its sidecar's `ids` table.
+    fn load(path: &Path, sidecar: &Value) -> Option<Self> {
+        let (values, [width, height]) = crate::ids::decode_png(&std::fs::read(path).ok()?)?;
+        let rows = sidecar["ids"]["rows"]
+            .as_array()?
+            .iter()
+            .map(|row| Some((row["entity"].as_u64()?, row["pixels"].as_u64().unwrap_or(0))))
+            .collect();
+        Some(Self {
+            values,
+            size: UVec2::new(width, height),
+            rows,
+        })
+    }
+
+    /// The row index under `at` (capture pixels of a `capture`-sized capture).
+    fn at(&self, at: Vec2, capture: UVec2) -> Option<u16> {
+        let p = (at / capture.max(UVec2::ONE).as_vec2() * self.size.as_vec2()).floor();
+        if p.x < 0.0 || p.y < 0.0 || p.x >= self.size.x as f32 || p.y >= self.size.y as f32 {
+            return None;
+        }
+        self.values
+            .get(p.y as usize * self.size.x as usize + p.x as usize)
+            .copied()
+    }
+
+    fn entity(&self, index: u16) -> Option<u64> {
+        let row = self.rows.get(usize::from(index).checked_sub(1)?)?;
+        row.map(|(entity, _)| entity)
+    }
+
+    fn index_of(&self, entity: u64) -> Option<u16> {
+        let i = self
+            .rows
+            .iter()
+            .position(|row| row.is_some_and(|(e, _)| e == entity))?;
+        u16::try_from(i + 1).ok()
+    }
+
+    fn pixels(&self, entity: u64) -> Option<u64> {
+        self.rows
+            .iter()
+            .flatten()
+            .find(|(e, _)| *e == entity)
+            .map(|(_, n)| *n)
+    }
+}
+
+/// The ids capture of the same Capture as `path`: `path` itself if it is one, else the first
+/// ids capture among `following` (the captures taken after it) before the next plain one.
+fn ids_for(path: &Path, sidecar: Option<&Value>, following: &[PathBuf]) -> Option<IdsMap> {
+    if let Some(sidecar) = sidecar
+        && sidecar["debug_view"] == "ids"
+    {
+        return IdsMap::load(path, sidecar);
+    }
+    for next in following {
+        let sidecar = read_sidecar(next)?;
+        match sidecar["debug_view"].as_str()? {
+            "ids" => return IdsMap::load(next, &sidecar),
+            "plain" => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// A UI node or an entity in the capture, from its sidecar.
@@ -117,9 +206,10 @@ enum Mark {
     Link,
 }
 
-/// The marks drawn on the image: (box in percent of it, kind).
+/// The marks drawn on the image: boxes (in percent of it) and, with an ids view, shapes by
+/// row index.
 #[derive(Component, Default, PartialEq)]
-struct Marks(Vec<(Rect, Mark)>);
+struct Marks(Vec<(Rect, Mark)>, Vec<(u16, Mark)>);
 
 /// The side panel's width, before the overlay's scale.
 const SIDE_WIDTH: f32 = 380.0;
@@ -140,9 +230,10 @@ pub(super) fn install(app: &mut App) {
         .add_observer(press_capture);
 }
 
-/// A capture decoded and scaled to `width` (never up), its own size, and its sidecar.
-fn decode(path: &Path, width: u32) -> Option<Decoded> {
-    let image = image::open(path).ok()?;
+/// A capture decoded and scaled to `width` (never up), its own size, its sidecar and the ids
+/// view of its Capture (see [`ids_for`]).
+fn decode(path: &Path, width: u32, following: &[PathBuf]) -> Option<Decoded> {
+    let image = crate::ids::open_for_display(path)?;
     let own = UVec2::new(image.width(), image.height());
     let width = width.min(own.x).max(1);
     let height = ((own.y as u64 * width as u64) / own.x.max(1) as u64).max(1) as u32;
@@ -159,10 +250,12 @@ fn decode(path: &Path, width: u32) -> Option<Decoded> {
         })
         .filter(|size| size.x > 0 && size.y > 0)
         .unwrap_or(own);
+    let ids = ids_for(path, sidecar.as_ref(), following);
     Some(Decoded {
         image: Image::from_dynamic(scaled, true, RenderAssetUsages::default()),
         capture_size,
         sidecar,
+        ids,
     })
 }
 
@@ -236,6 +329,43 @@ pub(super) fn candidates(sidecar: &Value, capture_size: UVec2, at: Vec2) -> Vec<
     out
 }
 
+/// What a click at `at` picks from: with an ids view, what is drawn there first, then the box
+/// candidates behind it — nothing where nothing is drawn, the boxes alone on an unidentified
+/// pixel; without one, the boxes ([`candidates`]).
+fn picks_at(loaded: &Loaded, at: Vec2) -> Vec<Pick> {
+    let Some(sidecar) = &loaded.sidecar else {
+        return Vec::new();
+    };
+    let boxes = candidates(sidecar, loaded.capture_size, at);
+    let Some(ids) = &loaded.ids else {
+        return boxes;
+    };
+    match ids.at(at, loaded.capture_size) {
+        None | Some(crate::ids::UNIDENTIFIED) => boxes,
+        Some(0) => Vec::new(),
+        Some(index) => {
+            let Some(entity) = ids.entity(index) else {
+                return boxes;
+            };
+            let row = crate::record::sidecar_row(sidecar, entity);
+            let rect = row
+                .as_ref()
+                .and_then(|row| rect_of(&row["bounding_box"]).or_else(|| rect_of(&row["rect"])))
+                .unwrap_or(Rect::from_center_size(at, Vec2::ONE));
+            let first = Pick {
+                entity,
+                label: row
+                    .as_ref()
+                    .map_or_else(|| format!("entity {entity}"), label_of),
+                rect,
+            };
+            std::iter::once(first.clone())
+                .chain(boxes.into_iter().filter(|pick| pick.entity != first.entity))
+                .collect()
+        }
+    }
+}
+
 /// Opens capture `index` of the selected run in the modal (spawning it if it isn't open).
 pub(super) fn enlarge(world: &mut World, index: usize) {
     let width = world
@@ -249,10 +379,20 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             return;
         };
         let file = capture.path.clone();
+        // The rest of its Capture, if it was taken with others (oldest first).
+        let following: Vec<PathBuf> = view
+            .captures
+            .iter()
+            .skip(index + 1)
+            .take(8)
+            .map(|capture| capture.path.clone())
+            .collect();
         view.enlarged = Some(Enlarged {
             index,
             loaded: None,
-            task: Some(AsyncComputeTaskPool::get().spawn(async move { decode(&file, width) })),
+            task: Some(
+                AsyncComputeTaskPool::get().spawn(async move { decode(&file, width, &following) }),
+            ),
             picked: Vec::new(),
             linking: false,
             links: Vec::new(),
@@ -424,6 +564,7 @@ fn poll_modal(
     let (Some(decoded), Some(images), Ok(area)) = (decoded, images.as_mut(), areas.single()) else {
         return;
     };
+    let shown = decoded.image.size();
     let handle = images.add(decoded.image);
     commands.entity(area).with_child((
         CaptureImage,
@@ -440,7 +581,9 @@ fn poll_modal(
     ));
     enlarged.loaded = Some(Loaded {
         capture_size: decoded.capture_size,
+        shown,
         sidecar: decoded.sidecar,
+        ids: decoded.ids,
     });
 }
 
@@ -539,10 +682,10 @@ fn press_capture(
         return;
     }
     let at = (press.pointer.position - min) / size * loaded.capture_size.as_vec2();
-    let Some(sidecar) = &loaded.sidecar else {
+    if loaded.sidecar.is_none() {
         return;
-    };
-    let here = candidates(sidecar, loaded.capture_size, at);
+    }
+    let here = picks_at(loaded, at);
     let again = enlarged
         .at
         .is_some_and(|last| last.distance(at) <= SAME_SPOT);
@@ -626,10 +769,14 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         })
         .collect();
     let sidecar = enlarged.loaded.as_ref().map(|l| l.sidecar.is_some());
-    let about = if enlarged.picked.is_empty() {
-        "Picked: nothing — a note is on the whole capture".to_owned()
-    } else {
-        format!("Picked: {}", names(&enlarged.picked))
+    let ids = enlarged.loaded.as_ref().and_then(|l| l.ids.as_ref());
+    let about = match enlarged.picked.as_slice() {
+        [] => "Picked: nothing — a note is on the whole capture".to_owned(),
+        [one] => match ids.and_then(|ids| ids.pixels(one.entity)) {
+            Some(pixels) => format!("Picked: {} ({pixels} px in view)", one.label),
+            None => format!("Picked: {}", one.label),
+        },
+        picked => format!("Picked: {}", names(picked)),
     };
     let here = (enlarged.here > 1).then(|| {
         format!(
@@ -638,8 +785,12 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
             enlarged.here
         )
     });
-    let hint = match sidecar {
-        Some(false) => "This capture has no sidecar: notes are on the whole capture.",
+    let hint = match (sidecar, ids.is_some()) {
+        (Some(false), _) => "This capture has no sidecar: notes are on the whole capture.",
+        (_, true) => {
+            "Click something to pick exactly what is drawn there (again: what is behind it), \
+             Shift+click for more."
+        }
         _ => "Click something to pick it (again: the one behind), Shift+click for more.",
     };
     let note = json!({
@@ -687,6 +838,7 @@ fn update_marks(
     view: Res<RunsView>,
     scale: Res<OverlayScale>,
     mut images: Query<(Entity, &mut Marks), With<CaptureImage>>,
+    mut assets: Option<ResMut<Assets<Image>>>,
 ) {
     let Ok((image, mut drawn)) = images.single_mut() else {
         return;
@@ -701,33 +853,84 @@ fn update_marks(
     let percent = |rect: Rect| Rect::from_corners(rect.min / size * 100.0, rect.max / size * 100.0);
     let file = file_of(&view, enlarged.index).unwrap_or_default();
     let row_rect = |row: &Value| rect_of(&row["bounding_box"]).or_else(|| rect_of(&row["rect"]));
+    // With an ids view, what has pixels is outlined along its shape, the rest by its box.
+    let shape = |entity: Option<u64>| {
+        let ids = loaded.ids.as_ref()?;
+        let index = ids.index_of(entity?)?;
+        (ids.pixels(entity?)? > 0).then_some(index)
+    };
     let mut marks: Vec<(Rect, Mark)> = Vec::new();
-    for note in notes_on(&view, &file) {
-        for row in note["entities"].as_array().into_iter().flatten() {
-            if let Some(rect) = row_rect(row) {
-                marks.push((percent(rect), Mark::Noted));
+    let mut shapes: Vec<(u16, Mark)> = Vec::new();
+    let mut mark = |entity: Option<u64>, rect: Option<Rect>, kind: Mark| match shape(entity) {
+        Some(index) => {
+            shapes.retain(|(i, _)| *i != index);
+            shapes.push((index, kind));
+        }
+        None => {
+            if let Some(rect) = rect {
+                marks.push((percent(rect), kind));
             }
         }
-    }
-    let picks = if enlarged.linking {
-        enlarged
-            .links
-            .iter()
-            .map(|pick| (percent(pick.rect), Mark::Link))
-            .collect::<Vec<_>>()
-    } else {
-        enlarged
-            .picked
-            .iter()
-            .map(|pick| (percent(pick.rect), Mark::Picked))
-            .collect()
     };
-    marks.extend(picks);
-    if drawn.0 == marks {
+    for note in notes_on(&view, &file) {
+        for row in note["entities"].as_array().into_iter().flatten() {
+            mark(row["entity"].as_u64(), row_rect(row), Mark::Noted);
+        }
+    }
+    let (picks, kind) = if enlarged.linking {
+        (&enlarged.links, Mark::Link)
+    } else {
+        (&enlarged.picked, Mark::Picked)
+    };
+    for pick in picks {
+        mark(Some(pick.entity), Some(pick.rect), kind);
+    }
+    let marks = Marks(marks, shapes);
+    if *drawn == marks {
         return;
     }
     commands.entity(image).despawn_children();
-    for (rect, mark) in &marks {
+    if let (Some(ids), Some(assets), false) = (&loaded.ids, assets.as_mut(), marks.1.is_empty()) {
+        let colours: Vec<(u16, [u8; 4])> = marks
+            .1
+            .iter()
+            .map(|&(index, kind)| (index, rgba(kind)))
+            .collect();
+        let size = loaded.shown.max(UVec2::ONE);
+        let thickness = (2.0 * scale.0).round().max(1.0) as u32;
+        let pixels = crate::ids::outlines(
+            &ids.values,
+            ids.size.into(),
+            size.into(),
+            &colours,
+            thickness,
+        );
+        let outline = Image::new(
+            bevy::render::render_resource::Extent3d {
+                width: size.x,
+                height: size.y,
+                depth_or_array_layers: 1,
+            },
+            bevy::render::render_resource::TextureDimension::D2,
+            pixels,
+            bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        commands.entity(image).with_child((
+            HarnessUi,
+            Pickable::IGNORE,
+            ImageNode::new(assets.add(outline)),
+            Node {
+                position_type: PositionType::Absolute,
+                left: Val::Px(0.0),
+                top: Val::Px(0.0),
+                width: Val::Percent(100.0),
+                height: Val::Percent(100.0),
+                ..default()
+            },
+        ));
+    }
+    for (rect, mark) in &marks.0 {
         let (width, color) = match mark {
             Mark::Picked => (2.0, Color::srgb(1.0, 0.85, 0.1)),
             Mark::Noted => (1.0, Color::srgba(0.5, 0.86, 1.0, 0.8)),
@@ -747,7 +950,16 @@ fn update_marks(
             Outline::new(scale.px(width), Val::ZERO, color),
         ));
     }
-    drawn.0 = marks;
+    *drawn = marks;
+}
+
+/// A mark's colour as RGBA bytes (the outlines'), as its box outline draws it.
+fn rgba(mark: Mark) -> [u8; 4] {
+    match mark {
+        Mark::Picked => [255, 217, 26, 255],
+        Mark::Noted => [128, 219, 255, 204],
+        Mark::Link => [255, 115, 26, 255],
+    }
 }
 
 /// What a note written now would be about, for the editor: the picks in the capture, or

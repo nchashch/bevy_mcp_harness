@@ -1655,6 +1655,25 @@ fn check_png(bytes: &[u8]) -> ArbResult<()> {
                 "served size matches the PNG"
             );
         }
+        // The same bytes as an ids capture (a run folder's file is anyone's): its rows, the
+        // poll's table, the false-colour view and outlines, never a panic.
+        if let Some((values, [iw, ih])) = crate::ids::decode_png(bytes) {
+            assert_eq!(values.len() as u64, u64::from(iw) * u64::from(ih));
+            let rows = usize::from(bytes[bytes.len() / 2] % 8);
+            let (coverage, unidentified) = crate::ids::coverage(&values, iw, rows);
+            let counted: u64 = coverage.iter().map(|c| c.pixels).sum::<u64>() + unidentified;
+            assert!(counted <= values.len() as u64);
+            let table = json!({"rows": vec![json!({"entity": 1}); rows], "meshes": rows});
+            let table = crate::brp::ids_table_with_coverage(&table, bytes).expect("decoded once");
+            assert_eq!(table["rows"].as_array().map(Vec::len), Some(rows));
+            assert!(crate::ids::false_colour_png(bytes).is_some());
+            let marked = [
+                (1u16, [255, 0, 0, 255]),
+                (crate::ids::UNIDENTIFIED, [0, 0, 255, 255]),
+            ];
+            let out = crate::ids::outlines(&values, [iw, ih], [37, 23], &marked, 2);
+            assert_eq!(out.len(), 37 * 23 * 4);
+        }
     }
     Ok(())
 }

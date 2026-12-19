@@ -131,6 +131,7 @@ mod dispatch;
 #[doc(hidden)]
 pub mod fuzz;
 mod headless;
+mod ids;
 mod logs;
 mod mcp;
 #[cfg(feature = "overlay")]
@@ -633,6 +634,17 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
         }
         app.add_systems(Last, brp::render_debug::runner);
         app.add_systems(Last, brp::render_debug::wireframe_runner);
+        // The ids view's material (rendered hosts with `PbrPlugin`); its runner always, so
+        // a capture's restore runs whoever added what.
+        brp::ids_view::install(app);
+        app.add_systems(Update, brp::ids_view::prepare)
+            .add_systems(
+                PostUpdate,
+                brp::ids_view::follow_source
+                    .after(bevy::transform::TransformSystems::Propagate)
+                    .before(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
+            )
+            .add_systems(Last, brp::ids_view::runner);
     }
 
     // The `physics` debug view (`physics_debug` / `physics_debug_f64`) drives the host's own

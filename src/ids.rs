@@ -1,0 +1,477 @@
+//! The ids view's pixels, as pure functions: what `game/screenshot {"debug_view": "ids"}`
+//! renders (`brp::ids_view`), how its frame becomes the file on disk, and how the file is
+//! read back (the poll's table, the served false-colour view, the overlay's pixel-exact
+//! picking and outlines).
+//!
+//! On the GPU every mesh is drawn in one flat colour that encodes its index in the capture's
+//! `ids` table: red the high byte, green the low byte, blue a check byte of both
+//! ([`colour_of`]); the background is cleared to black. A pixel whose blue byte doesn't check
+//! was drawn by something the swap didn't reach (a custom render pass, a gizmo, a particle
+//! system, a sprite) and is [`UNIDENTIFIED`], never guessed. The UI is painted afterwards on
+//! the CPU, from the capture's own `ui` rects ([`paint_rects`]). The file is a 16-bit grey
+//! PNG of the indices: 0 nothing drawn, `v` the table's row `v - 1`, [`UNIDENTIFIED`] drawn
+//! but not identified.
+//!
+//! The colour round trip is exact: the shader writes `srgb_to_linear(byte / 255)` and the
+//! sRGB target encodes it back to the byte (the f16 of an HDR intermediate is off by under
+//! 0.06 of a step), with MSAA, tonemapping and every post pass off on the camera that draws
+//! it. The check byte is there for what that doesn't cover.
+
+use serde_json::Value;
+
+/// A pixel drawn by something the ids view doesn't identify (its colour doesn't check).
+pub(crate) const UNIDENTIFIED: u16 = u16::MAX;
+/// The most rows an ids table has (0 and [`UNIDENTIFIED`] are taken).
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) const MAX_ROWS: usize = (u16::MAX - 1) as usize;
+
+/// The check byte of an index's red and green bytes. Black (index 0) never checks, so the
+/// cleared background is never an index.
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+fn check(red: u8, green: u8) -> u8 {
+    red.wrapping_mul(31)
+        .wrapping_add(green.wrapping_mul(17))
+        .wrapping_add(0x9d)
+}
+
+/// The colour index `index` is drawn in: `[high byte, low byte, check byte]`.
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) fn colour_of(index: u16) -> [u8; 3] {
+    let [red, green] = index.to_be_bytes();
+    [red, green, check(red, green)]
+}
+
+/// The index a rendered pixel holds: 0 for the black background, [`UNIDENTIFIED`] for a
+/// colour that doesn't check or names no row (`rows` rows exist).
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) fn index_of([red, green, blue]: [u8; 3], rows: usize) -> u16 {
+    if [red, green, blue] == [0, 0, 0] {
+        return 0;
+    }
+    let index = u16::from_be_bytes([red, green]);
+    if blue != check(red, green) || index == 0 || usize::from(index) > rows {
+        return UNIDENTIFIED;
+    }
+    index
+}
+
+/// The linear value the shader writes for an sRGB byte, so the sRGB target stores the byte.
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) fn srgb_to_linear(byte: u8) -> f32 {
+    let v = f32::from(byte) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The rendered frame's indices: one per pixel of `rgb` (row-major RGB bytes), `rows` rows.
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) fn indices_of_frame(rgb: &[u8], rows: usize) -> Vec<u16> {
+    let (pixels, _) = rgb.as_chunks::<3>();
+    pixels.iter().map(|&px| index_of(px, rows)).collect()
+}
+
+/// Paints `rects` (`[x, y, w, h]` in pixels, with their index) over `values`, in order — the
+/// UI's render order, so a later row covers an earlier one. Clipped to the frame.
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) fn paint_rects(
+    values: &mut [u16],
+    [width, height]: [u32; 2],
+    rects: &[([i64; 4], u16)],
+) {
+    if values.len() as u64 != u64::from(width) * u64::from(height) {
+        return;
+    }
+    for &([x, y, w, h], index) in rects {
+        let x0 = x.clamp(0, i64::from(width)) as usize;
+        let y0 = y.clamp(0, i64::from(height)) as usize;
+        let x1 = x.saturating_add(w).clamp(0, i64::from(width)) as usize;
+        let y1 = y.saturating_add(h).clamp(0, i64::from(height)) as usize;
+        for row in y0..y1 {
+            let start = row * width as usize;
+            values[start + x0..start + x1.max(x0)].fill(index);
+        }
+    }
+}
+
+/// The UI rows an ids capture paints, from a capture's `ui` table (`{entity, rect, name?,
+/// text?, role?}`, render order): those with text, a name or a role — what a person sees as
+/// a thing — and not covering most of the frame (a named root would cover the scene).
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) fn ui_rows(ui: &Value, [width, height]: [u32; 2]) -> Vec<(Value, [i64; 4])> {
+    let whole = f64::from(width) * f64::from(height);
+    ui.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|row| row["text"].is_string() || row["name"].is_string() || row["role"].is_string())
+        .filter_map(|row| {
+            let rect: Vec<i64> = row["rect"]
+                .as_array()?
+                .iter()
+                .map(Value::as_i64)
+                .collect::<Option<_>>()?;
+            let [x, y, w, h] = rect[..] else { return None };
+            (w > 0 && h > 0 && (w as f64) * (h as f64) < whole * 0.9)
+                .then(|| (row["entity"].clone(), [x, y, w, h]))
+        })
+        .collect()
+}
+
+/// The indices as a 16-bit grey PNG.
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) fn encode_png(values: Vec<u16>, [width, height]: [u32; 2]) -> Result<Vec<u8>, String> {
+    let image = image::ImageBuffer::<image::Luma<u16>, Vec<u16>>::from_raw(width, height, values)
+        .ok_or("the indices don't fill the frame")?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageLuma16(image)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .map_err(|err| err.to_string())?;
+    Ok(out.into_inner())
+}
+
+/// An ids capture's indices and `[width, height]`; `None` for anything but a 16-bit grey PNG
+/// (a plain capture, a truncated file) or one over 64 megapixels.
+pub(crate) fn decode_png(bytes: &[u8]) -> Option<(Vec<u16>, [u32; 2])> {
+    let reader =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
+    let mut decoder = reader.into_decoder().ok()?;
+    let (width, height) = image::ImageDecoder::dimensions(&decoder);
+    if u64::from(width) * u64::from(height) > 64 << 20
+        || image::ImageDecoder::color_type(&decoder) != image::ColorType::L16
+    {
+        return None;
+    }
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(256 << 20);
+    image::ImageDecoder::set_limits(&mut decoder, limits).ok()?;
+    let image = image::DynamicImage::from_decoder(decoder).ok()?;
+    let image::DynamicImage::ImageLuma16(grey) = image else {
+        return None;
+    };
+    Some((grey.into_raw(), [width, height]))
+}
+
+/// What one row of the table covers in the frame: its pixel count and the box around them.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Coverage {
+    pub pixels: u64,
+    /// `[x, y, w, h]`; meaningless while `pixels` is 0.
+    pub rect: [u32; 4],
+}
+
+/// Each row's [`Coverage`] (`rows` rows; index `v` is entry `v - 1`) and the count of
+/// [`UNIDENTIFIED`] pixels. Indices past the table are counted as unidentified.
+pub(crate) fn coverage(values: &[u16], width: u32, rows: usize) -> (Vec<Coverage>, u64) {
+    let width = width.max(1) as usize;
+    let mut bounds: Vec<(u64, [u32; 4])> = vec![(0, [u32::MAX, u32::MAX, 0, 0]); rows];
+    let mut unidentified = 0;
+    for (i, &v) in values.iter().enumerate() {
+        if v == 0 {
+            continue;
+        }
+        let Some((count, [x0, y0, x1, y1])) = bounds.get_mut(usize::from(v) - 1) else {
+            unidentified += 1;
+            continue;
+        };
+        let (x, y) = ((i % width) as u32, (i / width) as u32);
+        *count += 1;
+        *x0 = (*x0).min(x);
+        *y0 = (*y0).min(y);
+        *x1 = (*x1).max(x + 1);
+        *y1 = (*y1).max(y + 1);
+    }
+    let rows = bounds
+        .into_iter()
+        .map(|(pixels, [x0, y0, x1, y1])| Coverage {
+            pixels,
+            rect: if pixels == 0 {
+                [0; 4]
+            } else {
+                [x0, y0, x1 - x0, y1 - y0]
+            },
+        })
+        .collect();
+    (rows, unidentified)
+}
+
+/// The false colour a person or an agent sees for index `v`: black for nothing, white for
+/// [`UNIDENTIFIED`], else a hue that neighbouring indices don't share (golden-ratio steps).
+pub(crate) fn palette(v: u16) -> [u8; 3] {
+    match v {
+        0 => [0, 0, 0],
+        UNIDENTIFIED => [255, 255, 255],
+        v => {
+            let hue = (f32::from(v) * 0.618_034).fract() * 6.0;
+            let light = if v % 2 == 0 { 0.95 } else { 0.75 };
+            let (s, l) = (0.8 * light, light);
+            let x = 1.0 - ((hue % 2.0) - 1.0).abs();
+            let (r, g, b) = match hue as u32 {
+                0 => (1.0, x, 0.0),
+                1 => (x, 1.0, 0.0),
+                2 => (0.0, 1.0, x),
+                3 => (0.0, x, 1.0),
+                4 => (x, 0.0, 1.0),
+                _ => (1.0, 0.0, x),
+            };
+            let mix = |c: f32| ((l - s + s * c) * 255.0).round() as u8;
+            [mix(r), mix(g), mix(b)]
+        }
+    }
+}
+
+/// The indices in false colour ([`palette`]).
+pub(crate) fn false_colour(values: &[u16], [width, height]: [u32; 2]) -> Option<image::RgbImage> {
+    let rgb: Vec<u8> = values.iter().flat_map(|&v| palette(v)).collect();
+    image::RgbImage::from_raw(width, height, rgb)
+}
+
+/// A 16-bit ids capture's bytes as a false-colour PNG; `None` if they aren't one.
+pub(crate) fn false_colour_png(bytes: &[u8]) -> Option<Vec<u8>> {
+    let (values, size) = decode_png(bytes)?;
+    let image = false_colour(&values, size)?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(out.into_inner())
+}
+
+/// A capture file as a person sees it: an ids capture in false colour, any other image as it
+/// is. `None` if it can't be read.
+#[cfg_attr(not(feature = "overlay"), allow(dead_code))]
+pub(crate) fn open_for_display(path: &std::path::Path) -> Option<image::DynamicImage> {
+    let bytes = std::fs::read(path).ok()?;
+    if let Some((values, size)) = decode_png(&bytes) {
+        return false_colour(&values, size).map(image::DynamicImage::ImageRgb8);
+    }
+    image::load_from_memory(&bytes).ok()
+}
+
+/// The outlines of the indices in `marked` (each with its RGBA colour) at `out` size, as RGBA
+/// bytes: a pixel is on an outline when its index is marked and one within `thickness` pixels
+/// (in the output) isn't the same. The indices are sampled nearest-neighbour, so the outline
+/// keeps its width however the capture is scaled. Only the marked indices' boxes are scanned.
+#[cfg_attr(not(feature = "overlay"), allow(dead_code))]
+pub(crate) fn outlines(
+    values: &[u16],
+    [width, height]: [u32; 2],
+    out: [u32; 2],
+    marked: &[(u16, [u8; 4])],
+    thickness: u32,
+) -> Vec<u8> {
+    let [ow, oh] = [out[0].max(1), out[1].max(1)];
+    let mut rgba = vec![0u8; ow as usize * oh as usize * 4];
+    if values.len() as u64 != u64::from(width) * u64::from(height) || marked.is_empty() {
+        return rgba;
+    }
+    let sample = |x: i64, y: i64| -> Option<u16> {
+        if x < 0 || y < 0 || x >= i64::from(ow) || y >= i64::from(oh) {
+            return None;
+        }
+        let sx = (x as u64 * u64::from(width) / u64::from(ow)) as usize;
+        let sy = (y as u64 * u64::from(height) / u64::from(oh)) as usize;
+        values.get(sy * width as usize + sx).copied()
+    };
+    let t = i64::from(thickness.max(1));
+    // The marked indices' box in the source, then in the output (one pixel of slack).
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+    for (i, v) in values.iter().enumerate() {
+        if *v != 0 && marked.iter().any(|(m, _)| m == v) {
+            let (x, y) = ((i % width as usize) as u32, (i / width as usize) as u32);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+        }
+    }
+    if x1 == 0 {
+        return rgba;
+    }
+    let to_out =
+        |v: u32, from: u32, to: u32| (u64::from(v) * u64::from(to) / u64::from(from)) as i64;
+    let (ox0, oy0) = (to_out(x0, width, ow) - 1, to_out(y0, height, oh) - 1);
+    let (ox1, oy1) = (to_out(x1, width, ow) + 1, to_out(y1, height, oh) + 1);
+    for y in oy0.max(0)..oy1.min(i64::from(oh)) {
+        for x in ox0.max(0)..ox1.min(i64::from(ow)) {
+            let Some(v) = sample(x, y) else { continue };
+            let Some(&(_, colour)) = marked.iter().find(|(m, _)| *m == v) else {
+                continue;
+            };
+            let edge = (1..=t).any(|d| {
+                [(d, 0), (-d, 0), (0, d), (0, -d)]
+                    .iter()
+                    .any(|&(dx, dy)| sample(x + dx, y + dy) != Some(v))
+            });
+            if edge {
+                let i = (y as usize * ow as usize + x as usize) * 4;
+                rgba[i..i + 4].copy_from_slice(&colour);
+            }
+        }
+    }
+    rgba
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Every index survives the colour round trip, black is the background, and a colour
+    /// with a wrong check byte or past the table is unidentified.
+    #[test]
+    fn indices_round_trip_through_their_colours() {
+        for index in 1..=MAX_ROWS as u16 {
+            assert_eq!(index_of(colour_of(index), MAX_ROWS), index);
+        }
+        assert_eq!(index_of([0, 0, 0], 10), 0);
+        let [r, g, b] = colour_of(7);
+        assert_eq!(index_of([r, g, b.wrapping_add(1)], 10), UNIDENTIFIED);
+        assert_eq!(index_of(colour_of(11), 10), UNIDENTIFIED);
+        // A lit grey from an unswapped material is not an index.
+        assert_eq!(index_of([128, 128, 128], MAX_ROWS), UNIDENTIFIED);
+    }
+
+    /// The linear value encodes back to the same sRGB byte.
+    #[test]
+    fn linear_values_encode_back_to_their_bytes() {
+        let encode = |linear: f32| {
+            let v = if linear <= 0.003_130_8 {
+                linear * 12.92
+            } else {
+                1.055 * linear.powf(1.0 / 2.4) - 0.055
+            };
+            (v * 255.0).round() as u8
+        };
+        for byte in 0..=255u8 {
+            assert_eq!(encode(srgb_to_linear(byte)), byte);
+        }
+    }
+
+    /// UI rects paint in order, clipped to the frame; the PNG round-trips; coverage counts
+    /// pixels and boxes them.
+    #[test]
+    fn a_frame_paints_encodes_and_counts() {
+        let size = [8, 4];
+        let mut values = vec![0u16; 32];
+        values[0] = 1;
+        values[9] = 1;
+        values[31] = UNIDENTIFIED;
+        paint_rects(&mut values, size, &[([6, 2, 5, 5], 2), ([-3, -3, 4, 4], 3)]);
+        assert_eq!(values[0], 3, "the later rect covers the mesh");
+        assert_eq!(values[9], 1);
+        assert_eq!(values[31], 2, "the UI covers what is under it");
+        let png = encode_png(values.clone(), size).unwrap();
+        assert_eq!(decode_png(&png), Some((values.clone(), size)));
+        let (rows, unidentified) = coverage(&values, 8, 3);
+        assert_eq!(unidentified, 0);
+        assert_eq!(
+            rows[0],
+            Coverage {
+                pixels: 1,
+                rect: [1, 1, 1, 1]
+            }
+        );
+        assert_eq!(
+            rows[1],
+            Coverage {
+                pixels: 4,
+                rect: [6, 2, 2, 2]
+            }
+        );
+        assert_eq!(rows[2].pixels, 1);
+        // Indices past the table count as unidentified.
+        assert_eq!(coverage(&values, 8, 1).1, 5);
+        // A plain RGB PNG, garbage and an empty file are not ids captures.
+        let rgb = image::RgbImage::new(2, 2);
+        let mut plain = std::io::Cursor::new(Vec::new());
+        rgb.write_to(&mut plain, image::ImageFormat::Png).unwrap();
+        assert_eq!(decode_png(plain.get_ref()), None);
+        assert_eq!(decode_png(b"not a png"), None);
+        assert_eq!(decode_png(&png[..png.len() / 2]), None);
+    }
+
+    /// The UI rows painted: things a person sees, not layout containers or a root.
+    #[test]
+    fn ui_rows_are_the_things_on_screen() {
+        let ui = json!([
+            {"entity": 1, "rect": [0, 0, 100, 100], "name": "root"},
+            {"entity": 2, "rect": [10, 10, 20, 20]},
+            {"entity": 3, "rect": [10, 10, 20, 20], "text": "Gold"},
+            {"entity": 4, "rect": [10, 10, 0, 20], "text": "empty"},
+            {"entity": 5, "rect": "nope", "role": "Button"},
+            {"entity": 6, "rect": [50, 50, 10, 10], "role": "Button"},
+        ]);
+        let rows: Vec<Value> = ui_rows(&ui, [100, 100])
+            .into_iter()
+            .map(|(e, _)| e)
+            .collect();
+        assert_eq!(rows, [json!(3), json!(6)]);
+        assert!(ui_rows(&json!(7), [100, 100]).is_empty());
+    }
+
+    /// An outline is drawn on the marked index's border, not inside it or elsewhere, and
+    /// keeps its width when the frame is scaled up.
+    #[test]
+    fn outlines_trace_the_marked_shape() {
+        let mut values = vec![0u16; 100];
+        paint_rects(
+            &mut values,
+            [10, 10],
+            &[([2, 2, 6, 6], 1), ([0, 0, 2, 2], 2)],
+        );
+        let yellow = [255, 217, 26, 255];
+        let rgba = outlines(&values, [10, 10], [20, 20], &[(1, yellow)], 1);
+        let at = |x: usize, y: usize| &rgba[(y * 20 + x) * 4..(y * 20 + x) * 4 + 4];
+        assert_eq!(at(4, 4), yellow, "the shape's corner");
+        assert_eq!(at(4, 10), yellow, "its left edge");
+        assert_eq!(at(10, 10), [0, 0, 0, 0], "not its inside");
+        assert_eq!(at(1, 1), [0, 0, 0, 0], "not another shape");
+        assert_eq!(at(5, 10), [0, 0, 0, 0], "one output pixel wide");
+        assert!(
+            outlines(&values, [10, 10], [20, 20], &[], 1)
+                .iter()
+                .all(|&b| b == 0)
+        );
+        assert!(
+            outlines(&values[..5], [10, 10], [4, 4], &[(1, yellow)], 1)
+                .iter()
+                .all(|&b| b == 0)
+        );
+    }
+
+    proptest::proptest! {
+        /// Any rows survive the PNG, and coverage agrees with counting each pixel.
+        #[test]
+        fn rows_round_trip_and_coverage_counts_them(
+            width in 1u32..24,
+            seed in proptest::collection::vec(0u16..6, 1..600),
+            rows in 0usize..6,
+        ) {
+            let height = (seed.len() as u32).div_ceil(width);
+            let mut values: Vec<u16> = seed.iter().copied().cycle().take((width * height) as usize).collect();
+            if let Some(last) = values.last_mut() { *last = UNIDENTIFIED; }
+            let png = encode_png(values.clone(), [width, height]).unwrap();
+            proptest::prop_assert_eq!(decode_png(&png), Some((values.clone(), [width, height])));
+            let (coverage, unidentified) = coverage(&values, width, rows);
+            for (i, row) in coverage.iter().enumerate() {
+                let mine: Vec<usize> = (0..values.len()).filter(|&p| usize::from(values[p]) == i + 1).collect();
+                proptest::prop_assert_eq!(row.pixels, mine.len() as u64);
+                for p in mine {
+                    let (x, y) = ((p as u32) % width, (p as u32) / width);
+                    let [bx, by, bw, bh] = row.rect;
+                    proptest::prop_assert!(x >= bx && x < bx + bw && y >= by && y < by + bh);
+                }
+            }
+            let outside = values.iter().filter(|&&v| v != 0 && usize::from(v) > rows).count();
+            proptest::prop_assert_eq!(unidentified, outside as u64);
+        }
+    }
+
+    /// The palette tells neighbours apart and keeps the two special values.
+    #[test]
+    fn the_palette_tells_neighbours_apart() {
+        assert_eq!(palette(0), [0, 0, 0]);
+        assert_eq!(palette(UNIDENTIFIED), [255, 255, 255]);
+        for v in 1..200u16 {
+            assert_ne!(palette(v), palette(v + 1));
+            assert_ne!(palette(v), [0, 0, 0]);
+        }
+    }
+}
