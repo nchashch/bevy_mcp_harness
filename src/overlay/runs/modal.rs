@@ -3,16 +3,21 @@
 //!
 //! The capture is decoded off the main thread at the window's width, with its sidecar (the
 //! capture's own frame record: `entities` with their screen boxes and depths, `ui` rects).
-//! It is drawn as an `ImageNode` the harness sizes ([`fit`]), between two templates: the bar
-//! (`capture.html`: label, Previous / Next, Close) and the note box (`capture_note.html`).
-//! A click on the image picks from the sidecar ([`candidates`]): the UI nodes and entities
-//! whose box holds the point, UI first (it is drawn on top), each smallest first — a box is
-//! the screen bounds of a shape, so a barrel's box sits inside the wall's behind it. A click
-//! again at the same spot takes the next one; Shift+click adds or removes. The picks are
-//! outlined in yellow, entities other notes are about in blue: marks are children of the
-//! image placed in percent of it, so they need no measuring. The note (`game/note` with
-//! `capture`, `picked` and `at`) goes to that run's notes file. A click beside the image,
-//! Close or Esc closes it.
+//! It is drawn as an `ImageNode` the harness sizes ([`fit`]) under the bar (`capture.html`:
+//! its name, Name…/Rename…, Previous / Next, Close), beside the side panel
+//! (`capture_note.html`: what is picked, Write a note…, and the capture's notes, rendered,
+//! scrolling) — under the capture in a portrait window. A click on the image picks from the
+//! sidecar ([`candidates`]): the UI nodes and entities whose box holds the point, UI first
+//! (it is drawn on top), each smallest first — a box is the screen bounds of a shape, so a
+//! barrel's box sits inside the wall's behind it. A click again at the same spot takes the
+//! next one; Shift+click adds or removes. The picks are outlined in yellow, entities other
+//! notes on the capture are about in blue, links being picked and an entity whose link was
+//! clicked in a note in orange: marks are children of the image placed in percent of it, so
+//! they need no measuring. Write a note… opens the note editor (`super::super::dialogs`);
+//! the note (`game/note` with `capture`, `picked` and `at`) goes to that run's notes file.
+//! The editor's Link… hands the clicks to link mode: what is picked there becomes
+//! `[label](entity:<id>)` links in the note. A click beside the image, Close or Esc closes
+//! the modal.
 
 use std::path::{Path, PathBuf};
 
@@ -46,8 +51,13 @@ pub(super) struct Enlarged {
     pub(super) index: usize,
     loaded: Option<Loaded>,
     task: Option<Task<Option<Decoded>>>,
-    /// What the person picked, in order.
+    /// What the person picked, in order: what the next note is about.
     pub(super) picked: Vec<Pick>,
+    /// Link mode (the editor's Link…): clicks pick what to link instead.
+    linking: bool,
+    links: Vec<Pick>,
+    /// The entity whose link was clicked in a note.
+    shown: Option<u64>,
     /// The last click, in capture pixels, and how many candidates it had.
     at: Option<Vec2>,
     here: usize,
@@ -91,16 +101,37 @@ pub(in crate::overlay) struct ModalNote;
 #[derive(Component)]
 struct CaptureArea;
 
+/// The row of the capture's area and the side panel (a column in a portrait window).
+#[derive(Component)]
+struct ModalBody;
+
 /// The capture itself; its children are the marks.
 #[derive(Component)]
 pub(in crate::overlay) struct CaptureImage;
 
-/// The marks drawn on the image: (box in percent of it, picked).
+/// How a mark is drawn.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Mark {
+    /// What another note on the capture is about.
+    Noted,
+    Picked,
+    /// Being picked to link, or shown from a link in a note.
+    Link,
+}
+
+/// The marks drawn on the image: (box in percent of it, kind).
 #[derive(Component, Default, PartialEq)]
-struct Marks(Vec<(Rect, bool)>);
+struct Marks(Vec<(Rect, Mark)>);
+
+/// The side panel's width, before the overlay's scale.
+const SIDE_WIDTH: f32 = 380.0;
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Update, (poll_modal, escape_closes_the_modal))
+        .add_systems(
+            PostUpdate,
+            lay_out_modal.before(bevy::ui::UiSystems::Layout),
+        )
         .add_systems(
             PostUpdate,
             (
@@ -225,6 +256,9 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             loaded: None,
             task: Some(AsyncComputeTaskPool::get().spawn(async move { decode(&file, width) })),
             picked: Vec::new(),
+            linking: false,
+            links: Vec::new(),
+            shown: None,
             at: None,
             here: 0,
             cycle: 0,
@@ -251,18 +285,19 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
 fn spawn_modal(world: &mut World) {
     let assets = world.resource::<AssetServer>().clone();
     let scale = *world.resource::<OverlayScale>();
-    let template = |path: &str| {
+    let template = |path: &str, node: Node| {
         (
             HarnessUi,
             HtmlUi::new(assets.load(format!("embedded://bevy_mcp_harness/overlay/{path}"))),
             HtmlStylesheet(assets.load(STYLESHEET)),
             TemplateContext::new(),
-            Node {
-                flex_direction: FlexDirection::Column,
-                flex_shrink: 0.0,
-                ..default()
-            },
+            node,
         )
+    };
+    let column = Node {
+        flex_direction: FlexDirection::Column,
+        flex_shrink: 0.0,
+        ..default()
     };
     world
         .spawn((
@@ -284,23 +319,53 @@ fn spawn_modal(world: &mut World) {
             },
         ))
         .with_children(|root| {
-            root.spawn((ModalBar, template("capture.html")));
-            // The room the capture gets: what the bar and the note box leave.
+            root.spawn((ModalBar, template("capture.html", column.clone())));
             root.spawn((
-                CaptureArea,
+                ModalBody,
                 HarnessUi,
                 Node {
+                    flex_direction: FlexDirection::Row,
                     flex_grow: 1.0,
                     flex_shrink: 1.0,
                     flex_basis: Val::Px(0.0),
                     min_height: Val::Px(0.0),
-                    justify_content: JustifyContent::Center,
-                    align_items: AlignItems::Center,
-                    overflow: Overflow::clip(),
+                    column_gap: scale.px(12.0),
+                    row_gap: scale.px(8.0),
                     ..default()
                 },
-            ));
-            root.spawn((ModalNote, template("capture_note.html")));
+            ))
+            .with_children(|body| {
+                // The room the capture gets: what the bar and the side panel leave.
+                body.spawn((
+                    CaptureArea,
+                    HarnessUi,
+                    Node {
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        flex_basis: Val::Px(0.0),
+                        min_height: Val::Px(0.0),
+                        min_width: Val::Px(0.0),
+                        justify_content: JustifyContent::Center,
+                        align_items: AlignItems::Center,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                ));
+                // Sized by `lay_out_modal`: beside the capture, or under it.
+                body.spawn((
+                    ModalNote,
+                    template(
+                        "capture_note.html",
+                        Node {
+                            flex_direction: FlexDirection::Column,
+                            width: scale.px(SIDE_WIDTH),
+                            min_height: Val::Px(0.0),
+                            flex_shrink: 0.0,
+                            ..default()
+                        },
+                    ),
+                ));
+            });
         });
 }
 
@@ -316,16 +381,18 @@ pub(super) fn shut_modal(world: &mut World) {
     }
 }
 
-/// Esc closes the modal (the overlay's input isolation empties `ButtonInput`, not messages).
+/// Esc closes the modal (the overlay's input isolation empties `ButtonInput`, not messages)
+/// — unless a dialog is open over it: Esc is the dialog's.
 fn escape_closes_the_modal(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
     view: Res<RunsView>,
+    dialogs: Res<crate::overlay::dialogs::Dialogs>,
     mut overlay: ResMut<crate::overlay::Overlay>,
 ) {
     let escape = keys.read().any(|key| {
         key.key_code == KeyCode::Escape && key.state == bevy::input::ButtonState::Pressed
     });
-    if escape && view.enlarged.is_some() {
+    if escape && view.enlarged.is_some() && !dialogs.any_open() {
         overlay
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::Shut));
@@ -378,6 +445,40 @@ fn poll_modal(
         capture_size: decoded.capture_size,
         sidecar: decoded.sidecar,
     });
+}
+
+/// The side panel beside the capture, or under it when the window is taller than wide or
+/// beside it would leave the capture less than the panel's own width (a portrait window
+/// left the capture a sliver; at 640 px and scale 2 the panel alone was wider than the
+/// window).
+fn lay_out_modal(
+    scale: Res<OverlayScale>,
+    viewport: crate::overlay::OverlayViewport,
+    mut bodies: Query<&mut Node, (With<ModalBody>, Without<ModalNote>)>,
+    mut sides: Query<&mut Node, (With<ModalNote>, Without<ModalBody>)>,
+) {
+    let (Ok(mut body), Ok(mut side)) = (bodies.single_mut(), sides.single_mut()) else {
+        return;
+    };
+    // The UI camera's logical viewport, as the panels use: an offscreen game's `Window`
+    // isn't the size of its target.
+    let Some(viewport) = viewport.size() else {
+        return;
+    };
+    let side_px = SIDE_WIDTH * scale.0;
+    let under = viewport.y > viewport.x || viewport.x < side_px * 2.0;
+    let (direction, width, height) = if under {
+        (FlexDirection::Column, Val::Auto, Val::Percent(50.0))
+    } else {
+        (FlexDirection::Row, scale.px(SIDE_WIDTH), Val::Auto)
+    };
+    if body.flex_direction != direction {
+        body.flex_direction = direction;
+    }
+    if side.width != width || side.height != height {
+        side.width = width;
+        side.height = height;
+    }
 }
 
 /// Fits the image to the room its area had at the last layout — measured, not estimated: an
@@ -451,20 +552,25 @@ fn press_capture(
     enlarged.cycle = if again { enlarged.cycle + 1 } else { 0 };
     enlarged.at = Some(at);
     enlarged.here = here.len();
+    let list = if enlarged.linking {
+        &mut enlarged.links
+    } else {
+        &mut enlarged.picked
+    };
     let Some(pick) = here.get(enlarged.cycle % here.len().max(1)).cloned() else {
         if !keys.pressed(Key::Shift) {
-            enlarged.picked.clear();
+            list.clear();
         }
         return;
     };
     if keys.pressed(Key::Shift) {
-        if let Some(i) = enlarged.picked.iter().position(|p| p.entity == pick.entity) {
-            enlarged.picked.remove(i);
+        if let Some(i) = list.iter().position(|p| p.entity == pick.entity) {
+            list.remove(i);
         } else {
-            enlarged.picked.push(pick);
+            list.push(pick);
         }
     } else {
-        enlarged.picked = vec![pick];
+        *list = vec![pick];
     }
 }
 
@@ -499,9 +605,12 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
     let label = view
         .captures
         .get(enlarged.index)
-        .map(|capture| breakable(&capture.label));
+        .map(|capture| breakable(capture.label()));
+    let capture = view.captures.get(enlarged.index);
     let bar = json!({
         "label": label,
+        "stem": capture.map(|c| breakable(&c.stem)),
+        "named": capture.is_some_and(|c| c.name.is_some()),
         "position": enlarged.index + 1,
         "count": view.captures.len(),
         "more": view.captures.len() > 1,
@@ -514,13 +623,16 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         .rev()
         .take(MAX_LISTED)
         .rev()
-        .map(|note| json!({"on": note["on"], "who": note["author"], "text": note["text"]}))
+        .map(|note| {
+            json!({"on": note["on"], "who": note["author"], "text": note["text"],
+                   "html": note["html"], "when": note["when"], "later": note["later"]})
+        })
         .collect();
     let sidecar = enlarged.loaded.as_ref().map(|l| l.sidecar.is_some());
     let about = if enlarged.picked.is_empty() {
-        "Note on this capture".to_owned()
+        "Picked: nothing — a note is on the whole capture".to_owned()
     } else {
-        format!("Note on {} in this capture", names(&enlarged.picked))
+        format!("Picked: {}", names(&enlarged.picked))
     };
     let here = (enlarged.here > 1).then(|| {
         format!(
@@ -536,8 +648,12 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
     let note = json!({
         "about": breakable(&about),
         "here": here,
+        "picked": !enlarged.picked.is_empty(),
+        "linking": enlarged.linking,
+        "links": (!enlarged.links.is_empty()).then(|| breakable(&names(&enlarged.links))),
         "notes": listed,
-        "more": notes.len().saturating_sub(MAX_LISTED),
+        "count": notes.len(),
+        "message": view.message.as_deref().map(breakable),
         "hint": hint,
     });
     Some((bar, note))
@@ -545,12 +661,16 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
 
 fn update_contexts(
     view: Res<RunsView>,
+    scrollbars: Res<crate::overlay::scroll::Scrollbars>,
     mut bars: Query<&mut TemplateContext, (With<ModalBar>, Without<ModalNote>)>,
     mut notes: Query<&mut TemplateContext, (With<ModalNote>, Without<ModalBar>)>,
 ) {
-    let Some((bar, note)) = contexts(&view) else {
+    let Some((bar, mut note)) = contexts(&view) else {
         return;
     };
+    note["scroll"] = json!({
+        "capture-notes": scrollbars.states.get("capture-notes").copied().unwrap_or_default(),
+    });
     for (mut context, value) in bars
         .iter_mut()
         .map(|c| (c, &bar))
@@ -583,29 +703,47 @@ fn update_marks(
     let size = loaded.capture_size.as_vec2();
     let percent = |rect: Rect| Rect::from_corners(rect.min / size * 100.0, rect.max / size * 100.0);
     let file = file_of(&view, enlarged.index).unwrap_or_default();
-    let mut marks: Vec<(Rect, bool)> = Vec::new();
+    let row_rect = |row: &Value| rect_of(&row["bounding_box"]).or_else(|| rect_of(&row["rect"]));
+    let mut marks: Vec<(Rect, Mark)> = Vec::new();
     for note in notes_on(&view, &file) {
         for row in note["entities"].as_array().into_iter().flatten() {
-            if let Some(rect) = rect_of(&row["bounding_box"]).or_else(|| rect_of(&row["rect"])) {
-                marks.push((percent(rect), false));
+            if let Some(rect) = row_rect(row) {
+                marks.push((percent(rect), Mark::Noted));
             }
         }
     }
-    marks.extend(
+    let picks = if enlarged.linking {
+        enlarged
+            .links
+            .iter()
+            .map(|pick| (percent(pick.rect), Mark::Link))
+            .collect::<Vec<_>>()
+    } else {
         enlarged
             .picked
             .iter()
-            .map(|pick| (percent(pick.rect), true)),
-    );
+            .map(|pick| (percent(pick.rect), Mark::Picked))
+            .collect()
+    };
+    marks.extend(picks);
+    if let Some(shown) = enlarged.shown
+        && let Some(rect) = loaded
+            .sidecar
+            .as_ref()
+            .and_then(|sidecar| crate::record::sidecar_row(sidecar, shown))
+            .and_then(|row| row_rect(&row))
+    {
+        marks.push((percent(rect), Mark::Link));
+    }
     if drawn.0 == marks {
         return;
     }
     commands.entity(image).despawn_children();
-    for (rect, picked) in &marks {
-        let (width, color) = if *picked {
-            (2.0, Color::srgb(1.0, 0.85, 0.1))
-        } else {
-            (1.0, Color::srgba(0.5, 0.86, 1.0, 0.8))
+    for (rect, mark) in &marks {
+        let (width, color) = match mark {
+            Mark::Picked => (2.0, Color::srgb(1.0, 0.85, 0.1)),
+            Mark::Noted => (1.0, Color::srgba(0.5, 0.86, 1.0, 0.8)),
+            Mark::Link => (3.0, Color::srgb(1.0, 0.45, 0.1)),
         };
         commands.entity(image).with_child((
             HarnessUi,
@@ -624,17 +762,27 @@ fn update_marks(
     drawn.0 = marks;
 }
 
-/// The note written in the modal: about the capture, or the picks in it, at the last click.
-/// `game/note`'s answer, if it took it.
-pub(super) fn annotate(world: &mut World, text: String) -> Option<Value> {
-    let (path, picked, at) = {
-        let view = world.resource::<RunsView>();
-        let enlarged = view.enlarged.as_ref()?;
-        let path = view.captures.get(enlarged.index)?.path.clone();
-        let picked: Vec<u64> = enlarged.picked.iter().map(|p| p.entity).collect();
-        let at = enlarged.at.filter(|_| !picked.is_empty());
-        (path, picked, at)
-    };
+/// What a note written now would be about, for the editor: the picks in the capture, or
+/// the capture.
+pub(super) fn about(world: &World) -> Option<String> {
+    let view = world.resource::<RunsView>();
+    let enlarged = view.enlarged.as_ref()?;
+    let capture = view.captures.get(enlarged.index)?.label().to_owned();
+    Some(if enlarged.picked.is_empty() {
+        format!("the capture {capture}")
+    } else {
+        format!("{} in the capture {capture}", names(&enlarged.picked))
+    })
+}
+
+/// The `game/note` call for a note on the capture in the modal, or the picks in it, at the
+/// last click.
+pub(super) fn note_params(world: &World, text: String) -> Option<(&'static str, Value)> {
+    let view = world.resource::<RunsView>();
+    let enlarged = view.enlarged.as_ref()?;
+    let path = view.captures.get(enlarged.index)?.path.clone();
+    let picked: Vec<u64> = enlarged.picked.iter().map(|p| p.entity).collect();
+    let at = enlarged.at.filter(|_| !picked.is_empty());
     let mut params = json!({"text": text, "capture": path.display().to_string(),
                             "client": "human"});
     if !picked.is_empty() {
@@ -643,12 +791,58 @@ pub(super) fn annotate(world: &mut World, text: String) -> Option<Value> {
     if let Some(at) = at {
         params["at"] = json!([at.x, at.y]);
     }
-    let answer = super::call(world, "game/note", params)?;
+    Some(("game/note", params))
+}
+
+/// A note on the capture was added: the picks it was about are dropped.
+pub(super) fn noted(world: &mut World) {
     if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
         enlarged.picked.clear();
         enlarged.here = 0;
     }
-    Some(answer)
+}
+
+/// Link mode on or off: clicks pick what to link, kept apart from what the note is about.
+pub(super) fn set_linking(world: &mut World, linking: bool) {
+    if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
+        enlarged.linking = linking;
+        enlarged.links.clear();
+        enlarged.here = 0;
+        enlarged.at = None;
+    }
+}
+
+/// What was picked to link, as Markdown links; link mode ends.
+pub(super) fn take_links(world: &mut World) -> Vec<String> {
+    let links = world
+        .resource::<RunsView>()
+        .enlarged
+        .as_ref()
+        .map(|e| {
+            e.links
+                .iter()
+                .map(|pick| crate::overlay::markdown::entity_link(&pick.label, pick.entity))
+                .collect()
+        })
+        .unwrap_or_default();
+    set_linking(world, false);
+    if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
+        enlarged.linking = false;
+    }
+    links
+}
+
+/// An entity link in a note was clicked: the entity is marked in the open capture.
+pub(super) fn show_entity(world: &mut World, entity: u64) {
+    let mut view = world.resource_mut::<RunsView>();
+    match view.enlarged.as_mut() {
+        Some(enlarged) => enlarged.shown = Some(entity),
+        None => {
+            view.message = Some(format!(
+                "entity:{entity} is a live entity of that run: it is in no capture to show."
+            ))
+        }
+    }
 }
 
 /// The image's handle, the picks' labels and both templates' values (for tests).

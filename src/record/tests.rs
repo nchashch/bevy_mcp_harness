@@ -457,3 +457,138 @@ fn runs_get_names_that_last() {
     assert_eq!(record(&this)["exit"], json!("success"));
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// Entity links in a note's text (`[label](entity:<id>)`) are resolved like `picked`: in a
+/// capture, to its sidecar rows; in this run with no capture, to live entities. A link that
+/// resolves to nothing is refused; a link in a code span is text. Every note has its time.
+#[test]
+fn entity_links_in_notes_resolve_to_what_they_name() {
+    let base = crate::brp::tests::test_run_dir();
+    let runs = base.join("runs");
+    let this = runs.join("9999-1");
+    let past = past_run(&runs, "1000-15710");
+    let mut app =
+        crate::brp::tests::no_render_app_with(|config| config.run_dir = Some(this.clone()));
+    app.update();
+    let world = app.world_mut();
+    let capture = past
+        .join("captures/1500-human-plain.png")
+        .display()
+        .to_string();
+    run(
+        world,
+        "game/note",
+        Some(
+            json!({"text": "[the barrel](entity:42) under [gold](entity:7), not `[x](entity:1)`",
+                    "capture": capture}),
+        ),
+    )
+    .unwrap();
+    let notes = read_lines(&past.join("notes.jsonl"));
+    let links = notes[0]["links"].as_array().unwrap();
+    assert_eq!(links.len(), 2, "{links:?}");
+    assert_eq!(links[0]["label"], json!("the barrel"));
+    assert_eq!(links[0]["name"], json!("barrel"));
+    assert_eq!(links[0]["table"], json!("entities"));
+    assert_eq!(links[1]["text"], json!("Gold 3"));
+    assert!(notes[0]["utc_ms"].as_u64().unwrap() > 1_700_000_000_000);
+
+    let live = world.spawn(Name::new("crate")).id().to_bits();
+    run(
+        world,
+        "game/note",
+        Some(json!({"text": format!("look at [it](entity:{live})")})),
+    )
+    .unwrap();
+    let mine = read_lines(&this.join("notes.jsonl"));
+    assert_eq!(
+        mine[0]["links"],
+        json!([{"entity": live, "name": "crate", "label": "it"}])
+    );
+    // Without links, no `links` key.
+    run(world, "game/note", Some(json!({"text": "plain"}))).unwrap();
+    assert!(
+        read_lines(&this.join("notes.jsonl"))[1]
+            .get("links")
+            .is_none()
+    );
+
+    let gone = world.spawn_empty().id();
+    world.despawn(gone);
+    let gone = gone.to_bits();
+    for (params, needle) in [
+        (
+            json!({"text": "[x](entity:99)", "capture": capture}),
+            "entity:99".to_owned(),
+        ),
+        (
+            json!({"text": format!("[x](entity:{gone})")}),
+            format!("entity:{gone}"),
+        ),
+        (
+            json!({"text": "[x](entity:1)", "run": "1000-15710"}),
+            "entity:1".to_owned(),
+        ),
+    ] {
+        let error = run(world, "game/note", Some(params.clone())).unwrap_err();
+        assert_eq!(error.code, crate::dispatch::MethodError::INVALID_PARAMS);
+        assert!(
+            error.message.contains(&needle),
+            "{params}: {}",
+            error.message
+        );
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// A person names a capture: the name goes into its sidecar (the rest kept) and an empty
+/// name removes it; a capture with no sidecar, or outside the runs, is refused.
+#[test]
+fn captures_get_names_in_their_sidecars() {
+    let base = crate::brp::tests::test_run_dir();
+    let runs = base.join("runs");
+    let this = runs.join("9999-1");
+    let past = past_run(&runs, "1000-15710");
+    let mut app =
+        crate::brp::tests::no_render_app_with(|config| config.run_dir = Some(this.clone()));
+    app.update();
+    let world = app.world_mut();
+    let capture = past.join("captures/1500-human-plain.png");
+    let answer = run(
+        world,
+        "game/capture_name",
+        Some(json!({"capture": capture.display().to_string(), "name": " the dark gate "})),
+    )
+    .unwrap();
+    assert_eq!(answer["name"], json!("the dark gate"));
+    assert_eq!(answer["run"], json!("1000-15710"));
+    let sidecar = || -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(past.join("captures/1500-human-plain.json")).unwrap())
+            .unwrap()
+    };
+    assert_eq!(sidecar()["name"], json!("the dark gate"));
+    assert_eq!(sidecar()["frame"], json!(77), "the rest is kept");
+    run(
+        world,
+        "game/capture_name",
+        Some(json!({"capture": capture.display().to_string(), "name": ""})),
+    )
+    .unwrap();
+    assert!(sidecar().get("name").is_none());
+    std::fs::write(past.join("captures/2-bare.png"), b"png").unwrap();
+    for params in [
+        json!({"capture": past.join("captures/2-bare.png").display().to_string(), "name": "x"}),
+        json!({"capture": "/etc/passwd", "name": "x"}),
+        json!({"capture": capture.display().to_string(), "name": "two\nlines"}),
+    ] {
+        let error = run(world, "game/capture_name", Some(params.clone())).unwrap_err();
+        assert_eq!(
+            error.code,
+            crate::dispatch::MethodError::INVALID_PARAMS,
+            "{params}"
+        );
+    }
+    drop(app);
+    let _ = std::fs::remove_dir_all(base);
+}

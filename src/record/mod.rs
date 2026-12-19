@@ -238,6 +238,14 @@ pub(crate) struct Note {
     /// Runs view of another run, to a run's capture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from_run: Option<String>,
+    /// When it was written (Unix ms; lines from before it have none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_ms: Option<u64>,
+    /// The entities its text links to, `[label](entity:<id>)` in its Markdown: each one's
+    /// sidecar row from [`About::capture`] (as in [`About::entities`]) with `label`, the
+    /// link's text, or `{entity, name, label}` for a live entity of a note on this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<Value>,
 }
 
 /// What a note is attached to. No capture: the run. A capture and no entities: the capture.
@@ -304,7 +312,7 @@ fn read_sidecar(capture: &Path) -> Option<Value> {
 
 /// The sidecar row of `entity`: from its `entities` table (3D, 2D), else its `ui` rows,
 /// with `table` saying which.
-fn sidecar_row(sidecar: &Value, entity: u64) -> Option<Value> {
+pub(crate) fn sidecar_row(sidecar: &Value, entity: u64) -> Option<Value> {
     ["entities", "ui"].into_iter().find_map(|table| {
         let mut row = sidecar[table]
             .as_array()?
@@ -316,8 +324,83 @@ fn sidecar_row(sidecar: &Value, entity: u64) -> Option<Value> {
     })
 }
 
+/// The most entity links one note keeps.
+const MAX_NOTE_LINKS: usize = 32;
+/// The scheme of an entity link in a note's Markdown: `[barrel](entity:4294966645)`.
+pub(crate) const ENTITY_LINK: &str = "entity:";
+
+/// The entity links of a note's Markdown, in order: each link's text and the id in its
+/// `entity:<id>` destination. Links in code are text, as Markdown says; a destination
+/// that isn't `entity:` and a decimal id is no entity link.
+pub(crate) fn entity_links(text: &str) -> Vec<(String, u64)> {
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+    let mut links = Vec::new();
+    let mut open: Option<(String, u64)> = None;
+    for event in Parser::new(text) {
+        match event {
+            Event::Start(Tag::Link { dest_url, .. }) => {
+                open = dest_url
+                    .strip_prefix(ENTITY_LINK)
+                    .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                    .and_then(|id| id.parse().ok())
+                    .map(|id| (String::new(), id));
+            }
+            Event::Text(part) | Event::Code(part) => {
+                if let Some((label, _)) = open.as_mut() {
+                    label.push_str(&part);
+                }
+            }
+            Event::End(TagEnd::Link) => links.extend(open.take()),
+            _ => {}
+        }
+    }
+    links
+}
+
+/// The rows of a note's entity links: from the capture's sidecar, or, for a note on this
+/// run without a capture, the live entity's name. A link to an entity in neither is a
+/// mistake, named.
+fn resolve_links(
+    world: &World,
+    text: &str,
+    about: &About,
+    sidecar: Option<&Value>,
+) -> Result<Vec<Value>, crate::dispatch::MethodError> {
+    let links = entity_links(text);
+    if links.len() > MAX_NOTE_LINKS {
+        return Err(invalid_params(format!(
+            "text: at most {MAX_NOTE_LINKS} entity links"
+        )));
+    }
+    let current = crate::run::folder_name(&world.resource::<crate::run::RunPaths>().dir);
+    let mut rows = Vec::with_capacity(links.len());
+    for (label, id) in links {
+        let mut row = if let Some(sidecar) = sidecar {
+            sidecar_row(sidecar, id).ok_or_else(|| {
+                invalid_params(format!(
+                    "text: the link to entity:{id} names nothing in the capture's sidecar"
+                ))
+            })?
+        } else if about.capture.is_none() && about.run == current {
+            let entity = Entity::try_from_bits(id)
+                .filter(|&entity| world.get_entity(entity).is_ok())
+                .ok_or_else(|| {
+                    invalid_params(format!("text: the link to entity:{id}: no such entity"))
+                })?;
+            json!({"entity": id, "name": world.get::<Name>(entity).map(|name| name.as_str())})
+        } else {
+            return Err(invalid_params(format!(
+                "text: the link to entity:{id} needs a capture with a sidecar to point into"
+            )));
+        };
+        row["label"] = json!(label);
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 /// What a note is about, from `game/note`'s `run`, `capture`, `picked` and `at`, and the
-/// live entities it snapshots. Also the folder the note goes to.
+/// live entities it snapshots. Also the folder the note goes to and the capture's sidecar.
 fn resolve_about(
     world: &World,
     run: Option<&str>,
@@ -325,7 +408,7 @@ fn resolve_about(
     picked: &[u64],
     at: Option<[f32; 2]>,
     live: &[EntitySnapshot],
-) -> Result<(About, PathBuf), crate::dispatch::MethodError> {
+) -> Result<(About, PathBuf, Option<Value>), crate::dispatch::MethodError> {
     let paths = world.resource::<crate::run::RunPaths>();
     let current = crate::run::folder_name(&paths.dir);
     let named = run
@@ -342,7 +425,7 @@ fn resolve_about(
             run: crate::run::folder_name(&dir),
             ..default()
         };
-        return Ok((about, dir));
+        return Ok((about, dir, None));
     };
     let located = crate::run::locate_capture(paths, capture);
     let (dir, name, sidecar) = match &located {
@@ -401,7 +484,7 @@ fn resolve_about(
         entities,
         at,
     };
-    Ok((about, dir))
+    Ok((about, dir, sidecar))
 }
 
 /// Notes, and how far each reader has read.
@@ -471,7 +554,16 @@ pub(crate) fn add_note(
         ..default()
     };
     add_note_about(
-        world, author, kind, text, snapshots, captures, data, about, &dir,
+        world,
+        author,
+        kind,
+        text,
+        snapshots,
+        captures,
+        data,
+        about,
+        Vec::new(),
+        &dir,
     )
 }
 
@@ -486,6 +578,7 @@ fn add_note_about(
     captures: NoteCaptures,
     data: Option<Value>,
     about: About,
+    links: Vec<Value>,
     dir: &Path,
 ) -> u64 {
     let current = crate::run::folder_name(&world.resource::<crate::run::RunPaths>().dir);
@@ -502,6 +595,8 @@ fn add_note_about(
         data,
         about,
         from_run,
+        utc_ms: Some(crate::run::unix_ms()),
+        links,
     };
     let seq = world.resource_mut::<Notes>().add(note.clone());
     note.seq = seq;
@@ -613,7 +708,7 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
         .iter()
         .filter_map(|&entity| snapshot::entity(world, entity))
         .collect();
-    let (about, dir) = resolve_about(
+    let (about, dir, sidecar) = resolve_about(
         world,
         run.as_deref(),
         capture.as_deref(),
@@ -621,6 +716,7 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
         at,
         &snapshots,
     )?;
+    let links = resolve_links(world, &text, &about, sidecar.as_ref())?;
     let author = if client == "human" { "human" } else { "agent" };
     let seq = add_note_about(
         world,
@@ -631,6 +727,7 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
         NoteCaptures { capture, views },
         None,
         about,
+        links,
         &dir,
     );
     let file = dir.join(crate::run::NOTES_FILE);

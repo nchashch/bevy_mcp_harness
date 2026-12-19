@@ -530,6 +530,8 @@ impl Playtest {
                 // The mirror types carry no `about`: the generated notes leave it empty.
                 about: Default::default(),
                 from_run: None,
+                utc_ms: None,
+                links: Vec::new(),
             })));
         }
         if self.rng.chance(1.0 / 3000.0) {
@@ -1034,6 +1036,8 @@ mod binary {
                             data: note.data.as_deref().map(value),
                             about: Default::default(),
                             from_run: None,
+                            utc_ms: None,
+                            links: Vec::new(),
                         })),
                         BEntry::Overlay { open } => Entry::Overlay { open },
                     })

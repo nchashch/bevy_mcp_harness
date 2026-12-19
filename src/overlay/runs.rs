@@ -30,7 +30,6 @@ use crate::run::list::{RunEntry, duration_text, list_runs, read_run, started_tex
 use crate::run::pack::PackJob;
 
 mod modal;
-use modal::ModalNote;
 #[cfg(test)]
 pub(super) use modal::{CaptureImage, CaptureModal, modal_state};
 
@@ -55,16 +54,17 @@ pub(super) enum RunsAction {
     Shut,
     Previous,
     Next,
-    /// A note in the modal, about its capture or the picks in it.
-    Annotate(String),
+    /// The note editor, for a note on the capture in the modal or the picks in it.
+    WriteCaptureNote,
     /// Clear the modal's picks.
     Unpick,
-    /// A note about the selected run.
-    RunNote(String),
-    /// The selected run's name.
-    Name(String),
-    /// Remove the selected run's name.
-    Unname,
+    /// The note editor, for a note on the selected run.
+    WriteRunNote,
+    /// The rename box, for the selected run or the capture in the modal.
+    RenameRun,
+    RenameCapture,
+    /// An entity link in a note was clicked: show the entity.
+    ShowEntity(u64),
 }
 
 impl RunsAction {
@@ -76,21 +76,13 @@ impl RunsAction {
                 .and_then(Value::as_u64)
                 .map(|i| i as usize)
         };
-        let text = |field: &str| {
-            payload
-                .get(field)
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        };
         Some(match name {
             "harness:runs" => Self::Toggle,
-            "harness:runs-annotate" => Self::Annotate(text("text")),
+            "harness:runs-write-capture-note" => Self::WriteCaptureNote,
             "harness:runs-unpick" => Self::Unpick,
-            "harness:runs-run-note" => Self::RunNote(text("text")),
-            "harness:runs-name" => Self::Name(text("name")),
-            "harness:runs-unname" => Self::Unname,
+            "harness:runs-write-run-note" => Self::WriteRunNote,
+            "harness:runs-rename-run" => Self::RenameRun,
+            "harness:runs-rename-capture" => Self::RenameCapture,
             "harness:runs-close" => Self::Close,
             "harness:runs-refresh" => Self::Refresh,
             "harness:runs-select" => Self::Select(index()?),
@@ -113,13 +105,31 @@ pub(super) struct RunsRoot;
 #[derive(Component)]
 struct RunsUi;
 
-type ImageTask = Task<Option<Vec<u8>>>;
+/// A thumbnail (PNG bytes) and the capture's name from its sidecar.
+type ImageTask = Task<(Option<Vec<u8>>, Option<String>)>;
 
 struct CaptureView {
     path: PathBuf,
-    label: String,
+    /// The file's stem: what notes and the folder call it.
+    stem: String,
+    /// The name a person gave it (`game/capture_name`, in its sidecar), once read.
+    name: Option<String>,
     thumb: Option<String>,
     task: Option<ImageTask>,
+}
+
+impl CaptureView {
+    /// Its name, else its stem.
+    fn label(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.stem)
+    }
+
+    fn file(&self) -> String {
+        self.path
+            .file_name()
+            .map(|f| f.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Resource, Default)]
@@ -157,7 +167,7 @@ impl RunsView {
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<RunsView>()
-        .add_systems(Update, (poll_runs, add_on_ctrl_enter))
+        .add_systems(Update, poll_runs)
         .add_systems(
             PostUpdate,
             // After the scrollbars are measured: in either order the template was a frame
@@ -185,26 +195,45 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
                 enlarged.picked.clear();
             }
         }
-        RunsAction::Annotate(text) => {
-            if text.is_empty() {
-                world.resource_mut::<RunsView>().message = Some("Type a note first.".into());
-            } else if modal::annotate(world, text).is_some() {
-                noted(world, "Note added to the capture.");
-                clear_field::<ModalNote>(world, "capture-note");
+        RunsAction::WriteCaptureNote => {
+            if let Some(about) = modal::about(world) {
+                super::dialogs::open_editor(world, super::dialogs::Subject::Capture, about);
             }
         }
-        RunsAction::RunNote(text) => run_note(world, text),
-        RunsAction::Name(name) if name.is_empty() => {
-            world.resource_mut::<RunsView>().message = Some("Type a name first.".into());
-        }
-        RunsAction::Name(name) => {
-            if name_run(world, &name) {
-                clear_field::<RunsUi>(world, "run-name");
+        RunsAction::WriteRunNote => {
+            if let Some(entry) = selected_entry(world) {
+                let about = format!("the run {}", run_title(&entry));
+                super::dialogs::open_editor(world, super::dialogs::Subject::Run, about);
             }
         }
-        RunsAction::Unname => {
-            name_run(world, "");
+        RunsAction::RenameRun => {
+            if let Some(entry) = selected_entry(world) {
+                super::dialogs::open_rename(
+                    world,
+                    super::dialogs::RenameTarget::Run(crate::run::folder_name(&entry.dir)),
+                    format!("Name the run {}", crate::run::folder_name(&entry.dir)),
+                    entry.name().unwrap_or_default().to_owned(),
+                );
+            }
         }
+        RunsAction::RenameCapture => {
+            let target = {
+                let view = world.resource::<RunsView>();
+                view.enlarged
+                    .as_ref()
+                    .and_then(|e| view.captures.get(e.index))
+                    .map(|c| (c.path.clone(), c.stem.clone(), c.name.clone()))
+            };
+            if let Some((path, stem, name)) = target {
+                super::dialogs::open_rename(
+                    world,
+                    super::dialogs::RenameTarget::Capture(path),
+                    format!("Name the capture {stem}"),
+                    name.unwrap_or_default(),
+                );
+            }
+        }
+        RunsAction::ShowEntity(entity) => modal::show_entity(world, entity),
         RunsAction::Previous | RunsAction::Next => {
             let view = world.resource::<RunsView>();
             let (Some(enlarged), count) = (&view.enlarged, view.captures.len()) else {
@@ -220,15 +249,9 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
     }
 }
 
-/// A method call for the view, as the person: an error is the view's message.
-fn call(world: &mut World, method: &str, params: Value) -> Option<Value> {
-    match crate::dispatch::run_as(world, method, Some(params), Some("human")) {
-        Ok(value) => Some(value),
-        Err(error) => {
-            world.resource_mut::<RunsView>().message = Some(error.message);
-            None
-        }
-    }
+/// A method call for the view, as the person: an error is its message.
+fn call(world: &mut World, method: &str, params: Value) -> Result<Value, String> {
+    crate::dispatch::run_as(world, method, Some(params), Some("human")).map_err(|e| e.message)
 }
 
 /// A note was written: the selected run's notes read again, and `message` said.
@@ -249,121 +272,73 @@ fn noted(world: &mut World, message: &str) {
     view.message = Some(message.to_owned());
 }
 
-fn run_note(world: &mut World, text: String) {
-    let Some(entry) = selected_entry(world) else {
-        return;
-    };
-    if text.is_empty() {
-        world.resource_mut::<RunsView>().message = Some("Type a note first.".into());
-        return;
-    }
+/// A note on the selected run, from the note editor.
+pub(super) fn run_note(world: &mut World, text: String) -> Result<(), String> {
+    let entry = selected_entry(world).ok_or("No run is selected.")?;
     let run = crate::run::folder_name(&entry.dir);
-    if call(
+    call(
         world,
         "game/note",
         json!({"text": text, "run": run, "client": "human"}),
-    )
-    .is_some()
-    {
-        noted(world, "Note added to the run.");
-        clear_field::<RunsUi>(world, "run-note");
-    }
+    )?;
+    noted(world, "Note added to the run.");
+    Ok(())
 }
 
-/// Names the selected run (`""` removes the name); whether it took.
-fn name_run(world: &mut World, name: &str) -> bool {
-    let Some(entry) = selected_entry(world) else {
-        return false;
-    };
-    let run = crate::run::folder_name(&entry.dir);
-    if call(world, "game/run_name", json!({"run": run, "name": name})).is_none() {
-        return false;
-    }
+/// A note on the capture in the modal (or the picks in it), from the note editor.
+pub(super) fn annotate(world: &mut World, text: String) -> Result<(), String> {
+    let (method, params) = modal::note_params(world, text).ok_or("No capture is open.")?;
+    call(world, method, params)?;
+    modal::noted(world);
+    noted(world, "Note added to the capture.");
+    Ok(())
+}
+
+/// The editor's Link… on a capture: the modal takes the clicks.
+pub(super) fn start_linking(world: &mut World) {
+    modal::set_linking(world, true);
+}
+
+/// What was picked to link, as Markdown links; linking ends.
+pub(super) fn take_link_picks(world: &mut World) -> Vec<String> {
+    modal::take_links(world)
+}
+
+pub(super) fn link_message(world: &mut World, message: &str) {
+    world.resource_mut::<RunsView>().message = Some(message.to_owned());
+}
+
+/// A run or a capture was renamed (`""`: its name removed): what the view shows follows.
+pub(super) fn renamed(world: &mut World, name: &str) {
+    let name = (!name.is_empty()).then(|| name.to_owned());
     let current = world
         .get_resource::<RunPaths>()
         .map(|paths| paths.dir.clone())
         .unwrap_or_default();
+    let selected = selected_entry(world);
     let mut view = world.resource_mut::<RunsView>();
-    if let Some(index) = view.selected
+    if let Some(index) = view.enlarged.as_ref().map(|e| e.index) {
+        if let Some(capture) = view.captures.get_mut(index) {
+            capture.name = name.clone();
+        }
+    } else if let (Some(index), Some(entry)) = (view.selected, selected)
         && let Some(fresh) = read_run(&entry.dir, &current)
     {
         view.entries[index] = fresh;
     }
-    view.message = Some(if name.is_empty() {
-        "Name removed.".to_owned()
-    } else {
+    view.message = Some(if name.is_some() {
         "Named.".to_owned()
+    } else {
+        "Name removed.".to_owned()
     });
-    true
 }
 
-/// Empties the field `id` of the template under `T` (after its note was added). `clear`
-/// keeps a `<textarea>` multi-line.
-fn clear_field<T: Component>(world: &mut World, id: &str) {
-    let roots: Vec<Entity> = world
-        .query_filtered::<Entity, With<T>>()
-        .iter(world)
-        .collect();
-    let mut state =
-        bevy::ecs::system::SystemState::<bevy_markup::prelude::HtmlElements>::new(world);
-    let field = state
-        .get(world)
-        .ok()
-        .and_then(|elements| roots.iter().find_map(|&root| elements.by_id(root, id)));
-    if let Some(field) = field
-        && let Some(mut text) = world.get_mut::<bevy::text::EditableText>(field)
-    {
-        text.clear();
-    }
-}
-
-/// The modal's and the Runs view's roots, each saying whether it is the modal.
-type NoteRoots<'w, 's> =
-    Query<'w, 's, (Entity, Has<ModalNote>), Or<(With<ModalNote>, With<RunsUi>)>>;
-
-/// Ctrl+Enter (Cmd+Enter) in the modal's note box or the run's adds the note, as their
-/// buttons do: the boxes are `<textarea>`s, where Enter is a newline.
-fn add_on_ctrl_enter(
-    mut overlay: ResMut<super::Overlay>,
-    mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    logical: Res<ButtonInput<bevy::input::keyboard::Key>>,
-    focus: Option<Res<bevy::input_focus::InputFocus>>,
-    roots: NoteRoots,
-    elements: bevy_markup::prelude::HtmlElements,
-    fields: Query<&bevy::text::EditableText>,
-) {
-    let add = keys.read().any(|key| {
-        key.state == bevy::input::ButtonState::Pressed
-            && key.logical_key == bevy::input::keyboard::Key::Enter
-            && (logical.pressed(bevy::input::keyboard::Key::Control)
-                || logical.pressed(bevy::input::keyboard::Key::Super))
-    });
-    let Some(focused) = focus.and_then(|focus| focus.get()) else {
-        return;
-    };
-    if !add {
-        return;
-    }
-    let text = || {
-        fields
-            .get(focused)
-            .map(|text| text.value().to_string().trim().to_owned())
-            .unwrap_or_default()
-    };
-    let field = |id, in_modal| {
-        roots
-            .iter()
-            .any(|(root, modal)| modal == in_modal && elements.by_id(root, id) == Some(focused))
-    };
-    if field("capture-note", true) {
-        overlay
-            .actions
-            .push(super::Action::Runs(RunsAction::Annotate(text())));
-    } else if field("run-note", false) {
-        overlay
-            .actions
-            .push(super::Action::Runs(RunsAction::RunNote(text())));
-    }
+/// A run as a person knows it: its name, else its folder.
+fn run_title(entry: &RunEntry) -> String {
+    entry
+        .name()
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::run::folder_name(&entry.dir))
 }
 
 fn open_view(world: &mut World) {
@@ -510,15 +485,18 @@ fn select(world: &mut World, index: usize) {
             .into_iter()
             .take(MAX_THUMBNAILS)
             .map(|path| {
-                let label = path
+                let stem = path
                     .file_stem()
                     .map(|stem| stem.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let file = path.clone();
                 CaptureView {
-                    task: Some(pool.spawn(async move { scaled_png(&file, thumb_width) })),
+                    task: Some(pool.spawn(async move {
+                        (scaled_png(&file, thumb_width), sidecar_name(&file))
+                    })),
                     path,
-                    label,
+                    stem,
+                    name: None,
                     thumb: None,
                 }
             })
@@ -589,11 +567,14 @@ fn read_notes(dir: &Path) -> (Vec<Value>, usize) {
             } else {
                 note["frame"].clone()
             };
+            let when = note["utc_ms"].as_u64().map(crate::run::list::started_text);
             notes.push(json!({
                 "frame": frame,
+                "when": when,
                 "author": note["author"],
                 "press": note["kind"] == "press",
                 "text": breakable(&text),
+                "html": super::markdown::note_html(&text),
                 "on": breakable(&on),
                 "later": later,
                 "capture": capture,
@@ -635,6 +616,16 @@ pub(super) fn breakable(text: &str) -> String {
         }
     }
     out
+}
+
+/// The name in a capture's sidecar (`game/capture_name`), if it has one.
+fn sidecar_name(capture: &Path) -> Option<String> {
+    let sidecar = capture.with_extension("json");
+    if std::fs::metadata(&sidecar).ok()?.len() > 16 << 20 {
+        return None;
+    }
+    let value: Value = serde_json::from_slice(&std::fs::read(sidecar).ok()?).ok()?;
+    value["name"].as_str().map(str::to_owned)
 }
 
 /// A capture decoded and scaled to `width` (never up), as PNG bytes; `None` if it can't be
@@ -798,9 +789,10 @@ fn poll_runs(mut view: ResMut<RunsView>, registry: Option<Res<EmbeddedAssetRegis
     let mut written = Vec::new();
     for (index, capture) in view.captures.iter_mut().enumerate() {
         if let Some(task) = capture.task.as_mut()
-            && let Some(png) = block_on(future::poll_once(task))
+            && let Some((png, name)) = block_on(future::poll_once(task))
         {
             capture.task = None;
+            capture.name = name;
             if let Some(png) = png {
                 let name = format!("runs/{generation}/{index}.png");
                 let path = format!("bevy_mcp_harness/overlay/{name}");
@@ -914,6 +906,13 @@ fn context_value(view: &RunsView) -> Value {
             } else {
                 None
             };
+            // The run's own notes: a note on a capture is listed with the capture (its
+            // thumbnail counts them).
+            let run_notes: Vec<&Value> = view
+                .notes
+                .iter()
+                .filter(|note| note["capture"].is_null())
+                .collect();
             json!({
                 "title": entry.name().map(breakable),
                 "name": breakable(&crate::run::folder_name(&entry.dir)),
@@ -929,15 +928,24 @@ fn context_value(view: &RunsView) -> Value {
                 "pack_label": pack_label,
                 "pack_hint": pack_hint,
                 "replay_hint": replay_blocker(view, entry).map(|hint| breakable(&hint)),
-                "notes_count": view.notes_count,
-                "notes": view.notes,
+                "notes_count": run_notes.len(),
+                "notes": run_notes,
+                "capture_notes": view.notes.len() - run_notes.len(),
                 "captures_count": view.captures_count,
                 "captures_more": view.captures_count.saturating_sub(view.captures.len()),
-                "captures": view.captures.iter().enumerate().map(|(index, capture)| json!({
-                    "index": index,
-                    "label": breakable(&capture.label),
-                    "thumb": capture.thumb,
-                })).collect::<Vec<_>>(),
+                "captures": view.captures.iter().enumerate().map(|(index, capture)| {
+                    let file = capture.file();
+                    let notes = view.notes.iter()
+                        .filter(|note| note["capture"].as_str() == Some(&file))
+                        .count();
+                    json!({
+                        "index": index,
+                        "label": breakable(capture.label()),
+                        "named": capture.name.is_some(),
+                        "thumb": capture.thumb,
+                        "notes": notes,
+                    })
+                }).collect::<Vec<_>>(),
             })
         });
     json!({

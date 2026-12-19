@@ -1,0 +1,7 @@
+{# A scrollbar beside the scrolling element `target` (overlay/scroll.rs): `bar` is that
+   target's `scroll[...]` state, hidden until it is measured. #}
+{% macro scrollbar(target, bar) -%}
+<div class="scrollbar{% if not bar.show %} scroll-off{% endif %}" is="harness-scrollbar" data-target="{{ target }}">
+  <div class="scroll-thumb{% if bar.dragging %} dragging{% endif %}" style="top: {{ bar.top }}%; height: {{ bar.height }}%"></div>
+</div>
+{%- endmacro %}

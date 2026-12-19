@@ -1,14 +1,34 @@
-<form id="capture-note-form" class="modal-note" data-on-submit="harness:runs-annotate">
-  <p class="label">{{ about }} (Ctrl+Enter adds)</p>
-  <!-- Always one line: picking must not move the capture under the pointer. -->
-  <p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
-  <textarea id="capture-note" name="text" rows="2"></textarea>
-  <div class="row">
-    <button type="submit" id="capture-add">Add note</button>
+{% from "scrollbar.html" import scrollbar %}
+{% if linking %}
+<p class="section">Link to…</p>
+<p class="state">Click what to link; again at the same spot for the one behind, Shift+click for more.</p>
+<!-- Always one line: picking must not move the capture under the pointer. -->
+<p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
+<p class="label">{% if links %}{{ links }}{% else %}&nbsp;{% endif %}</p>
+<div class="row">
+  <button id="link-insert" data-on-click="harness:link-insert">Insert {% if links %}the links{% else %}links{% endif %}</button>
+  <button id="link-back" data-on-click="harness:link-back">Back to the note</button>
+</div>
+{% else %}
+<p class="section">{{ about }}</p>
+<p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
+<div class="row">
+  <button id="capture-write" data-on-click="harness:runs-write-capture-note">Write a note…</button>
+  {% if picked %}<button id="capture-unpick" data-on-click="harness:runs-unpick">Clear picks</button>{% endif %}
+</div>
+{% endif %}
+{% if message %}<p class="hint">{{ message }}</p>{% endif %}
+<p class="section">Notes on this capture ({{ count }})</p>
+<div class="scroll-pane side-pane">
+  <div id="capture-notes" class="side-notes" is="harness-scroll">
+    {% for note in notes %}
+    <div class="note">
+      <p class="note-meta">{% if note.when %}{{ note.when }} · {% endif %}{{ note.who }} on {{ note.on }}{% if note.later %} · added later{% endif %}</p>
+      {{ note.html | safe }}
+    </div>
+    {% endfor %}
+    {% if not notes %}<p class="hint">None yet. Pick something, or nothing for the whole capture, and write one.</p>{% endif %}
   </div>
-</form>
-{% for note in notes %}
-<p class="state">{{ note.who }} on {{ note.on }}: {{ note.text }}</p>
-{% endfor %}
-{% if more %}<p class="state">and {{ more }} more in the run's notes</p>{% endif %}
+  {{ scrollbar("capture-notes", scroll["capture-notes"]) }}
+</div>
 <p class="modal-hint">{{ hint }} Esc closes.</p>

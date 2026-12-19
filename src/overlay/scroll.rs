@@ -5,7 +5,10 @@
 //! - `is="harness-scroll"`: the element (CSS `overflow-y: scroll`) gets Bevy's `ScrollArea`,
 //!   which scrolls it by the wheel or trackpad over it.
 //! - `<div class="scrollbar" is="harness-scrollbar" data-target="<id>">` with a
-//!   `.scroll-thumb` child: a track beside the scrolling element with that `id`.
+//!   `.scroll-thumb` child: a track beside the scrolling element with that `id` — a
+//!   `harness-scroll` element, or a `<textarea>`, whose text scrolls inside it (its
+//!   `EditableText` viewport; the wheel over it scrolls it too, [`scroll_field`]). The
+//!   `scrollbar` macro (`scrollbar.html`) writes one.
 //!   [`update_scrollbars`] measures every target each frame into [`Scrollbars`], which the
 //!   template reads (`scroll["<id>"]`: `show`, the thumb's `top` and `height` in % of the
 //!   track, `dragging`) — template values, not `Node` writes: a `:hover` restyle rebuilds an
@@ -18,9 +21,13 @@
 
 use std::collections::BTreeMap;
 
-use bevy::picking::events::{PointerDrag, PointerDragEnd, PointerDragStart, PointerPress};
+use bevy::ecs::system::SystemParam;
+use bevy::picking::events::{
+    PointerDrag, PointerDragEnd, PointerDragStart, PointerPress, PointerScroll,
+};
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
+use bevy::text::{EditableText, TextEdit, TextLayoutInfo};
 use bevy::ui::UiGlobalTransform;
 use bevy::ui_widgets::ScrollArea;
 use bevy_markup::prelude::{ElementConnected, HtmlCustomElementsExt, HtmlElement, HtmlElements};
@@ -37,6 +44,7 @@ pub(super) fn install(app: &mut App) {
         .add_observer(end_thumb_drag)
         .add_observer(drag_thumb)
         .add_observer(press_track)
+        .add_observer(scroll_field)
         .add_systems(
             PostUpdate,
             update_scrollbars
@@ -87,10 +95,59 @@ fn scrollbar(track: In<ElementConnected>, mut commands: Commands) {
     }
 }
 
-/// A scroll area's position, visible height and content height, in logical pixels.
-fn scroll_state(scroll: &ScrollPosition, node: &ComputedNode) -> (f32, f32, f32) {
-    let scale = node.inverse_scale_factor;
-    (scroll.y, node.size.y * scale, node.content_size.y * scale)
+/// A scrollbar's target: a scroll area (`ScrollPosition`), or a text field, which scrolls
+/// its text inside itself (`EditableText::viewport`, in the text layout's units).
+#[derive(SystemParam)]
+struct Targets<'w, 's> {
+    html: HtmlElements<'w, 's>,
+    areas:
+        Query<'w, 's, (&'static mut ScrollPosition, &'static ComputedNode), Without<EditableText>>,
+    fields: Query<'w, 's, (&'static mut EditableText, &'static TextLayoutInfo)>,
+}
+
+/// A target's scroll position, visible height and content height, in its own units.
+#[derive(Clone, Copy)]
+struct Measured {
+    scroll: f32,
+    visible: f32,
+    content: f32,
+}
+
+impl Targets<'_, '_> {
+    fn target(&self, track: &HarnessScrollbar) -> Option<Entity> {
+        self.html.by_id(track.root, &track.target)
+    }
+
+    fn measure(&self, target: Entity) -> Option<Measured> {
+        if let Ok((text, layout)) = self.fields.get(target) {
+            return Some(Measured {
+                scroll: text.viewport.offset.y,
+                visible: text.viewport.size.y,
+                content: layout.size.y,
+            });
+        }
+        let (scroll, node) = self.areas.get(target).ok()?;
+        let scale = node.inverse_scale_factor;
+        Some(Measured {
+            scroll: scroll.y,
+            visible: node.size.y * scale,
+            content: node.content_size.y * scale,
+        })
+    }
+
+    /// Scrolls `target` to `y` (its own units), within its content.
+    fn scroll_to(&mut self, target: Entity, y: f32) {
+        let Some(measured) = self.measure(target) else {
+            return;
+        };
+        let y = y.clamp(0.0, (measured.content - measured.visible).max(0.0));
+        if let Ok((mut text, _)) = self.fields.get_mut(target) {
+            // The widget's own edit: it keeps the viewport inside the layout.
+            text.queue_edit(TextEdit::ScrollBy(Vec2::new(0.0, y - measured.scroll)));
+        } else if let Ok((mut position, _)) = self.areas.get_mut(target) {
+            position.y = y;
+        }
+    }
 }
 
 /// The thumb for a scroll state: `None` when the content fits.
@@ -107,20 +164,15 @@ pub(super) fn thumb(scroll: f32, visible: f32, content: f32) -> Option<(f32, f32
 
 fn update_scrollbars(
     tracks: Query<&HarnessScrollbar>,
-    html: HtmlElements,
-    areas: Query<(&ScrollPosition, &ComputedNode)>,
+    targets: Targets,
     mut scrollbars: ResMut<Scrollbars>,
 ) {
     let mut states = BTreeMap::new();
     for track in &tracks {
-        let Some((scroll, visible, content)) = html
-            .by_id(track.root, &track.target)
-            .and_then(|target| areas.get(target).ok())
-            .map(|(scroll, node)| scroll_state(scroll, node))
-        else {
+        let Some(m) = targets.target(track).and_then(|t| targets.measure(t)) else {
             continue;
         };
-        let state = match thumb(scroll, visible, content) {
+        let state = match thumb(m.scroll, m.visible, m.content) {
             Some((top, height)) => ScrollbarState {
                 show: true,
                 top,
@@ -180,34 +232,30 @@ fn drag_thumb(
     elements: Query<&HtmlElement>,
     parents: Query<&ChildOf>,
     tracks: Query<(&HarnessScrollbar, &ComputedNode, &UiGlobalTransform)>,
-    html: HtmlElements,
-    mut areas: Query<(&mut ScrollPosition, &ComputedNode)>,
+    mut targets: Targets,
 ) {
     let Some((track, track_node)) = track_of_thumb(drag.entity, &elements, &parents, &tracks)
     else {
         return;
     };
-    let Some((mut position, node)) = html
-        .by_id(track.root, &track.target)
-        .and_then(|target| areas.get_mut(target).ok())
-    else {
+    let Some(target) = targets.target(track) else {
         return;
     };
-    let (scroll, visible, content) = scroll_state(&position, node);
+    let Some(m) = targets.measure(target) else {
+        return;
+    };
     let track_height = track_node.size.y * track_node.inverse_scale_factor;
     if track_height <= 0.0 {
         return;
     }
-    let max = (content - visible).max(0.0);
-    position.y = (scroll + drag.delta.y * content / track_height).clamp(0.0, max);
+    targets.scroll_to(target, m.scroll + drag.delta.y * m.content / track_height);
 }
 
 /// Pressing the track (not its thumb) pages toward the pointer.
 fn press_track(
     press: On<PointerPress>,
     tracks: Query<(&HarnessScrollbar, &ComputedNode, &UiGlobalTransform)>,
-    html: HtmlElements,
-    mut areas: Query<(&mut ScrollPosition, &ComputedNode)>,
+    mut targets: Targets,
 ) {
     if press.original_event_target() != press.entity || press.button != PointerButton::Primary {
         return;
@@ -215,28 +263,45 @@ fn press_track(
     let Ok((track, track_node, transform)) = tracks.get(press.entity) else {
         return;
     };
-    let Some((mut position, node)) = html
-        .by_id(track.root, &track.target)
-        .and_then(|target| areas.get_mut(target).ok())
-    else {
+    let Some(target) = targets.target(track) else {
         return;
     };
-    let (scroll, visible, content) = scroll_state(&position, node);
-    if content <= 0.0 {
+    let Some(m) = targets.measure(target) else {
+        return;
+    };
+    if m.content <= 0.0 {
         return;
     }
     // The pointer is logical pixels; the track's transform is physical.
     let scale = track_node.inverse_scale_factor;
     let track_height = track_node.size.y * scale;
     let track_top = transform.translation.y * scale - track_height / 2.0;
-    let thumb_middle = track_top + (scroll + visible / 2.0) / content * track_height;
+    let thumb_middle = track_top + (m.scroll + m.visible / 2.0) / m.content * track_height;
     let direction = if press.pointer.position.y < thumb_middle {
         -1.0
     } else {
         1.0
     };
-    let max = (content - visible).max(0.0);
-    position.y = (scroll + direction * visible * 0.8).clamp(0.0, max);
+    targets.scroll_to(target, m.scroll + direction * m.visible * 0.8);
+}
+
+/// The wheel over one of the overlay's text fields scrolls its text (Bevy's text input
+/// scrolls only to keep the cursor in view).
+fn scroll_field(
+    mut scroll: On<PointerScroll>,
+    overlay: Query<(), With<crate::brp::HarnessUi>>,
+    ratio: Res<bevy::input::mouse::MouseScrollPixelsPerLine>,
+    mut fields: Query<(&mut EditableText, &TextLayoutInfo)>,
+) {
+    if !overlay.contains(scroll.entity) {
+        return;
+    }
+    let Ok((mut text, layout)) = fields.get_mut(scroll.entity) else {
+        return;
+    };
+    scroll.propagate(false);
+    let delta = scroll.to_pixels(&ratio).y * layout.scale_factor;
+    text.queue_edit(TextEdit::ScrollBy(Vec2::new(0.0, -delta)));
 }
 
 #[cfg(test)]

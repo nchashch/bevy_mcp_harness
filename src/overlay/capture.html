@@ -1,8 +1,6 @@
 <div class="modal-bar">
-  <p class="modal-title">{{ label }} · {{ position }} of {{ count }}{% if loading %} · loading…{% endif %}</p>
-  {% if picked %}
-  <button id="capture-unpick" data-on-click="harness:runs-unpick">Clear picks</button>
-  {% endif %}
+  <p class="modal-title">{{ label }}{% if named %} ({{ stem }}){% endif %} · {{ position }} of {{ count }}{% if loading %} · loading…{% endif %}</p>
+  <button id="capture-rename" data-on-click="harness:runs-rename-capture">{% if named %}Rename…{% else %}Name…{% endif %}</button>
   {% if more %}
   <button id="capture-previous" data-on-click="harness:runs-previous">&lt; Previous</button>
   <button id="capture-next" data-on-click="harness:runs-next">Next &gt;</button>

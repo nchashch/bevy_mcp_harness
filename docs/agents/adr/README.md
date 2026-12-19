@@ -44,5 +44,6 @@ everything learned from the first real host adoption (prototype_19 itself).
 | [0018](./0018-shared-svg-sanitizer-crate.md) | A shared SVG sanitizer crate for bevy_markup and bevy_mcp_harness | Proposed |
 | [0019](./0019-human-playtest-overlay-and-session-recording.md) | A human playtest overlay and session recording ("centaur" mode) | Accepted (first version) |
 | [0020](./0020-mcp-only-own-dispatch-no-brp.md) | MCP only, on the harness's own dispatch; no harness methods on BRP | Accepted |
+| [0021](./0021-persistent-layered-entity-ids.md) | Persistent, layered ids for the things in a game | Proposed |
 
 New records should be added to this index in the same commit that adds the file.

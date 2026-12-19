@@ -1,0 +1,10 @@
+<p class="dialog-title">{{ title }}</p>
+<form id="rename-form" data-on-submit="harness:rename-save">
+  <input id="rename-field" name="name" value="{{ current }}">
+  <div class="row">
+    <button type="submit" id="rename-save">Save</button>
+    {% if current %}<button type="button" id="rename-remove" data-on-click="harness:rename-remove">Remove the name</button>{% endif %}
+    <button type="button" id="rename-cancel" data-on-click="harness:rename-cancel">Cancel</button>
+  </div>
+</form>
+{% if message %}<p class="error">{{ message }}</p>{% else %}<p class="hint">Enter saves, Esc cancels.</p>{% endif %}

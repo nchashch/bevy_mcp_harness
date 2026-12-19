@@ -32,6 +32,7 @@ fn the_method_list_is_the_documented_surface() {
             "game/annotate",
             "game/annotate/get",
             "game/cameras",
+            "game/capture_name",
             "game/client_info",
             "game/entities_on_screen",
             "game/find",

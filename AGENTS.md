@@ -11,7 +11,8 @@ logs, step scripts, no built-in save states — annotated screenshots: a checked
 subset rendered on the CPU — and provenance stamps, the monospace annotation font, the
 physics view's return and strict tool arguments — four fuzz drivers, the MCP fuzz target and
 sealed findings — and, proposed, a shared SVG sanitizer crate with bevy_markup, a human playtest overlay
-with session recording, and MCP as the only listener, on the harness's own dispatch, with no BRP). When a change alters behavior described here, update this
+with session recording, and MCP as the only listener, on the harness's own dispatch, with no BRP —
+and persistent layered entity ids, proposed). When a change alters behavior described here, update this
 file in the same change; do not append changelog entries. Release-facing changes go in
 [`CHANGELOG.md`](CHANGELOG.md) in the same change.
 
@@ -92,9 +93,11 @@ Two layers, in one process, and no BRP (ADR 0020):
    steps with scripted inputs, recorded values and a stop condition), `game/logs` (the
    captured log), `game/annotate` + `game/annotate/get` (an SVG overlay drawn onto a copy of
    a capture), `game/plan_check` (pre-flight for an intended call sequence against
-   declared preconditions), `game/run_name` (a person's name for a run, in its `run.json`);
+   declared preconditions), `game/run_name` (a person's name for a run, in its `run.json`),
+   `game/capture_name` (one for a capture, in its sidecar);
    with feature `record`, `game/note` + `game/notes`; with `overlay`, `game/panel`.
-   `game/note` and `game/run_name` have no MCP tool: the overlay calls them in-process. One module per surface (`info`, `screenshot` + `marks` +
+   `game/note`, `game/run_name` and `game/capture_name` have no MCP tool: the overlay calls
+   them in-process. One module per surface (`info`, `screenshot` + `marks` +
    `render_debug`, `annotate`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all
    re-exported at `crate::brp` (the directory keeps its old name); `brp/mod.rs` keeps the
    shared helpers. A method is a one-shot system `In<Option<Value>> -> MethodResult`
@@ -301,7 +304,9 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   version, executable, args, cwd, pid, port, start; written at install and again when
   `RunRecord` is dropped — a clean exit drops the app — with `ended_utc`, `frames` and
   `exit`: `success`, `error <code>` (bevy's Ctrl+C handler exits with 130), `panicked`
-  (dropped while unwinding), `dropped without AppExit`; `ended_unix_ms: null` means a hard
+  (dropped while unwinding), `dropped without AppExit` (the exit is read in
+  `HarnessDispatch`, after the frame's last schedule: read in `Last`, unordered with
+  bevy's `exit_on_all_closed`, a closed window's exit was missed); `ended_unix_ms: null` means a hard
   crash; and `summary` (`src/run/summary.rs`): notes with each one's first line (≤ 50),
   captures (PNGs with a sidecar), annotated copies (PNGs with an SVG), whether recorded —
   read from the folder, so a crashed run is summarized the same way by whoever reads it —
@@ -695,7 +700,18 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the run it is about, and a note about another run carries `from_run`. A live overlay
   note with a selection and no Capture takes a plain capture first (`pending_note`): a
   note on entities is about them in a capture; if the capture fails it goes out about the
-  run.
+  run. A note's text is Markdown; **entity links** in it, `[label](entity:<id>)`
+  (`record::entity_links`, pulldown-cmark: a link in a code span is text), are resolved
+  like `picked` (`resolve_links`, ≤ 32): with a capture, to its sidecar rows; on this run
+  without one, to live entities (`entity`, `name`); a link to nothing is invalid params.
+  They go into the note as `links` (each row plus its `label`). Every note has `utc_ms`.
+  The overlay renders notes with `overlay/markdown.rs` (`note_html`): Markdown's own
+  elements only — raw HTML becomes escaped text (so a note can't put a `data-on-click`
+  button in the overlay), an image its alt text, a web link its text and address, an
+  entity link stays `<a href="entity:N">` (bevy_markup's `open` signal; `filter_signals`
+  turns it into marking the entity in the open capture). A typed line break is a newline
+  (bevy_markup draws no `<br>`; `.md p, .md li` are `pre-wrap`). A proptest checks the
+  output uses only the allowed tags.
 - **The overlay calls methods, never reaches around them**: pause/resume/step are
   `game/time`, Capture is `game/screenshot` once per view this build has (plain, then
   `depth`/`normals`/`wireframe` with `render_debug` — the status says so without it —,
@@ -713,16 +729,27 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   select mode a left press selects the nearest non-UI entity under the pointer, climbing to
   a named ancestor), motion is zeroed, the wheel off the overlay zeroed, and
   `ButtonInput<KeyCode/MouseButton>` are `reset_all` after `InputSystems` (text input reads
-  messages, so the note box types). The note box is a bevy_markup `<textarea>`: Enter is
-  a newline, Ctrl/Cmd+Enter sends (`send_on_ctrl_enter` reads the logical
-  `ButtonInput<Key>`, which isn't reset, and the focused field), and sending empties it
-  with `EditableText::clear`, which keeps the field multi-line. Its cursor is drawn in the
-  stylesheet's `caret-color` (bevy_markup gives every field the `TextCursorStyle` Bevy's
-  renderer needs to draw one). Esc leaves the box (Bevy's widget clears the focus;
-  bevy_markup keeps a blur instead of refocusing the field). Opening the overlay focuses
-  the box (`focus_note_box`, in `Update` once the box exists): otherwise bevy_markup focused
-  the first focusable element of whichever overlay template loaded first — the box on one
-  run, the Resume button on another. Opening releases every held key and button with real
+  messages, so the editor types). **Notes are written in the editor** (`overlay/dialogs.rs`,
+  `editor.html`; Note… on the controls, Write a note… on a run or a capture): one dialog
+  over the window (`GlobalZIndex` MAX-4, the rename box MAX-3 over it, the capture modal
+  MAX-6 under), a `<textarea>` beside the rendered preview (stacked when the viewport is
+  under 760 px × scale), both scrolling with scrollbars (`scroll.rs` scrolls an
+  `EditableText` by `TextEdit::ScrollBy`, from the wheel too — Bevy's text input has no
+  wheel scrolling). The template re-renders as the preview changes; bevy_markup keeps a
+  field's typed text while its initial value is unchanged, so `initial` (the draft it
+  opened with) stays fixed. Enter is a newline, Ctrl/Cmd+Enter adds (`dialog_keys` reads
+  the logical `ButtonInput<Key>`, which isn't reset, and the focused field); Esc closes the
+  topmost dialog (rename, then link mode, then the editor) and the editor keeps its draft
+  per subject (`Dialogs::drafts`, keyed by what the note is about). Link… inserts entity
+  links at the cursor (`TextEdit::Insert`): from the selection, live; on a capture the
+  editor steps aside for link mode, whose clicks pick into a list of their own (outlined
+  orange) until Insert. Naming a run or a capture is the rename box (`rename.html`): Enter
+  in the field or Save saves (bevy_markup submits only from a submit button), and it is
+  built fresh each time, so the field shows the current name. A field's cursor is drawn in
+  the stylesheet's `caret-color` (bevy_markup gives every field the `TextCursorStyle`
+  Bevy's renderer needs to draw one). A dialog's field takes the focus once it exists
+  (`focus_fields`): otherwise bevy_markup focused the first focusable element of whichever
+  template loaded first. Opening releases every held key and button with real
   messages, and only releases are recorded while open (`OverlayHasInput`), so a replay
   agrees on what is held after it closes. The agent pointer's clicks go to picking directly
   (`PointerInput`), not through these rewrites.
@@ -775,21 +802,28 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   card widened the list over its own track, which then sat under the detail. A thumbnail
   opens its capture in a **modal** over the whole window (`src/overlay/runs/modal.rs`):
   decoded with its sidecar at the window's physical width into `Assets<Image>`, drawn as an
-  `ImageNode` between the bar (`capture.html`) and the note box (`capture_note.html`), at
-  the largest size that keeps its aspect (`fit`) in the room its area measured at the last
-  layout — an estimated chrome height left it small. A click on the image **picks** from
+  `ImageNode` under the bar (`capture.html`) and beside the side panel
+  (`capture_note.html`; under the image when the viewport is portrait or narrower than
+  twice the panel, `lay_out_modal` — at 640 px and scale 2 the panel alone was wider than
+  the window), at the largest size that keeps its aspect (`fit`) in the room its area
+  measured at the last layout — an estimated chrome height left it small. The side panel
+  lists the capture's notes, rendered, in a scroll pane of at least 96 px × scale (under
+  the image the panel's other lines left the list no height — the note on a capture that
+  seemed missing in the modal). A click on the image **picks** from
   the sidecar (`candidates`): UI rows with text or a name, then entity boxes, each
   smallest first, boxes over 90 % of the capture left out; again at the same spot (≤ 4
   capture px) takes the next, Shift+click adds or removes. Picks are outlined yellow and
   entities other notes on the capture are about blue — children of the image placed in
-  percent, so nothing is measured. The note box's "n of m things here" line is always
-  there: when it appeared after the first pick, the image shrank and the second click
-  missed. Add note is `game/note` with `capture`, `picked` and `at`. Previous/Next go
-  through the run's captures; a click beside the image, Close or Esc closes it. The
-  detail names the run (Save; an empty Save is refused — bevy_markup reads an `<input>`'s
-  `value` only when it is built, so the field can't show the name, which sits above it;
-  Remove deletes it), adds a note on the run, and lists every note with what it is about
-  (`read_notes`: `on`, `later`). A finished run's note count is recounted from its file
+  percent, so nothing is measured; a clicked entity link is outlined orange. The panel's
+  "n of m things here" line is always there: when it appeared after the first pick, the
+  image shrank and the second click missed. Write a note… opens the editor on the picks;
+  its Add is `game/note` with `capture`, `picked` and `at`. Previous/Next go through the
+  run's captures; a click beside the image, Close or Esc closes it. A capture's name (from
+  its sidecar) is its label, on the thumbnail and in the bar. The detail is headed by the
+  run's name, then sections under rules: the summary, the notes **on the run** (rendered,
+  with time, frame and author — a capture's notes are in its modal, and the thumbnail
+  carries their count), the captures. Rename… opens the rename box (an empty Save is
+  refused; Remove the name deletes it). A finished run's note count is recounted from its file
   (`summary::count_notes`), and an archive older than its `run.json` or notes is
   `pack_stale` ("packed (out of date)"). The detail's template is filled after the
   scrollbars are measured (`ScrollbarsMeasured`): in either order it was a frame behind.

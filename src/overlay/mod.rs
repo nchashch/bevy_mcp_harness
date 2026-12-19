@@ -35,6 +35,8 @@
 //! network, no path out of the root). The markup may not name another asset source
 //! ([`check_panel_sources`]).
 
+mod dialogs;
+mod markdown;
 mod runs;
 mod scroll;
 
@@ -55,8 +57,8 @@ use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowEvent};
 use bevy_markup::BevyMarkupPlugin;
 use bevy_markup::prelude::{
-    ElementSignal, HtmlElements, HtmlSignalSystems, HtmlStylesheet, HtmlTemplate, HtmlUi,
-    HtmlUiSystems, SignalTrigger, TemplateContext,
+    ElementSignal, HtmlSignalSystems, HtmlStylesheet, HtmlTemplate, HtmlUi, HtmlUiSystems,
+    SignalTrigger, TemplateContext,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -84,10 +86,6 @@ struct OverlayRoot;
 /// The overlay's controls (re-rendered from [`TemplateContext`]).
 #[derive(Component)]
 struct Controls;
-
-/// The note box (never re-rendered: a rebuild would drop what is typed).
-#[derive(Component)]
-struct NoteBox;
 
 /// Where the agent's panel goes.
 #[derive(Component)]
@@ -117,9 +115,14 @@ enum Action {
     SelectHovered,
     ClearSelection,
     Capture,
-    Note(String),
-    Press { name: String, payload: Value },
+    /// Note…: the note editor, for a note on the game now.
+    Write,
+    Press {
+        name: String,
+        payload: Value,
+    },
     Runs(runs::RunsAction),
+    Dialog(dialogs::DialogAction),
 }
 
 #[derive(Resource, Default)]
@@ -133,8 +136,6 @@ struct Overlay {
     selected: Vec<Entity>,
     /// The overlay paused the game when it opened: closing resumes it.
     paused_it: bool,
-    /// Opened, and the note box not focused yet ([`focus_note_box`]).
-    focus_note: bool,
     actions: Vec<Action>,
     capture: CaptureJob,
     /// The plain capture of the last finished capture job, for the next note.
@@ -220,6 +221,20 @@ pub(super) fn panel_layout(viewport: Vec2, scale: f32) -> PanelLayout {
             runs_right: margin,
             runs_max_width: (viewport.x - 2.0 * margin).max(0.0),
         }
+    }
+}
+
+/// [`overlay_viewport`] as a system parameter, for the dialogs and the capture modal.
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct OverlayViewport<'w, 's> {
+    cameras: Query<'w, 's, (&'static Camera, Has<bevy::ui::IsDefaultUiCamera>)>,
+    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+}
+
+impl OverlayViewport<'_, '_> {
+    /// The overlay's viewport in logical pixels.
+    pub(super) fn size(&self) -> Option<Vec2> {
+        overlay_viewport(&self.cameras, &self.windows)
     }
 }
 
@@ -341,7 +356,9 @@ pub(crate) fn install(app: &mut App, scale: f32) {
     }
     register_font(app);
     embedded_asset!(app, "overlay.html");
-    embedded_asset!(app, "note.html");
+    embedded_asset!(app, "editor.html");
+    embedded_asset!(app, "rename.html");
+    embedded_asset!(app, "scrollbar.html");
     embedded_asset!(app, "panel_header.html");
     embedded_asset!(app, "runs.html");
     embedded_asset!(app, "capture.html");
@@ -372,7 +389,7 @@ pub(crate) fn install(app: &mut App, scale: f32) {
                 filter_signals.after(HtmlSignalSystems),
             ),
         )
-        .add_systems(Update, (read_signals, send_on_ctrl_enter, focus_note_box))
+        .add_systems(Update, read_signals)
         .add_systems(
             PostUpdate,
             (
@@ -391,6 +408,7 @@ pub(crate) fn install(app: &mut App, scale: f32) {
         .add_systems(HarnessDispatch, run_actions.before(DispatchRun));
     scroll::install(app);
     runs::install(app);
+    dialogs::install(app);
 }
 
 /// The overlay's font family: the bundled Iosevka Slab Mono Fixed that annotations use
@@ -541,6 +559,18 @@ fn filter_signals(
             }
             signal.name = format!("harness:panel:{}", signal.name).into();
         } else if ui.contains(signal.target) && !signal.name.starts_with("harness:") {
+            // A click on an entity link in a rendered note (bevy_markup's `open`).
+            if signal.name.as_ref() == "open"
+                && let Some(entity) = signal
+                    .payload
+                    .get("href")
+                    .and_then(Value::as_str)
+                    .and_then(markdown::entity_id)
+            {
+                overlay
+                    .actions
+                    .push(Action::Runs(runs::RunsAction::ShowEntity(entity)));
+            }
             signal.name = format!("harness:blocked:{}", signal.name).into();
         }
     }
@@ -565,85 +595,16 @@ fn read_signals(
             "harness:select" => Action::Select,
             "harness:clear-selection" => Action::ClearSelection,
             "harness:capture" => Action::Capture,
-            "harness:note" => {
-                let text = signal
-                    .payload
-                    .get("note")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .trim()
-                    .to_owned();
-                Action::Note(text)
-            }
+            "harness:write" => Action::Write,
             name => match runs::RunsAction::from_signal(name, &signal.payload) {
                 Some(action) => Action::Runs(action),
-                None => continue,
+                None => match dialogs::DialogAction::from_signal(name, &signal.payload) {
+                    Some(action) => Action::Dialog(action),
+                    None => continue,
+                },
             },
         };
         overlay.actions.push(action);
-    }
-}
-
-/// Ctrl+Enter (Cmd+Enter on a Mac) in the note box sends the note, as the Send button does:
-/// the box is a `<textarea>`, where Enter is a newline. The widget lets a modified Enter
-/// through, and the overlay resets only `ButtonInput<KeyCode>`, so the logical keys still
-/// say whether Ctrl is held.
-fn send_on_ctrl_enter(
-    mut overlay: ResMut<Overlay>,
-    mut keys: MessageReader<KeyboardInput>,
-    logical: Res<ButtonInput<Key>>,
-    focus: Option<Res<bevy::input_focus::InputFocus>>,
-    note_box: Query<Entity, With<NoteBox>>,
-    elements: HtmlElements,
-    fields: Query<&bevy::text::EditableText>,
-) {
-    let send = keys.read().any(|key| {
-        key.state == ButtonState::Pressed
-            && key.logical_key == Key::Enter
-            && (logical.pressed(Key::Control) || logical.pressed(Key::Super))
-    });
-    if !send || !overlay.open {
-        return;
-    }
-    let Some(field) = note_box
-        .iter()
-        .find_map(|note_box| elements.by_id(note_box, "note"))
-    else {
-        return;
-    };
-    if focus.and_then(|focus| focus.get()) != Some(field) {
-        return;
-    }
-    if let Ok(text) = fields.get(field) {
-        let text = text.value().to_string().trim().to_owned();
-        overlay.actions.push(Action::Note(text));
-    }
-}
-
-/// Opening the overlay focuses the note box, once it exists: the person can type at once, and
-/// Esc leaves it. Without this the first focusable element of whichever overlay template
-/// finished loading first took the focus (bevy_markup focuses one when none is) — the note
-/// box on one run, the Resume button on another. Runs in `Update`: the box spawned in an
-/// earlier `PostUpdate` is navigable by now, so bevy_markup's focus repair keeps the focus.
-fn focus_note_box(
-    mut overlay: ResMut<Overlay>,
-    mut focus: ResMut<bevy::input_focus::InputFocus>,
-    note_box: Query<Entity, With<NoteBox>>,
-    elements: HtmlElements,
-) {
-    if !overlay.focus_note {
-        return;
-    }
-    if !overlay.open {
-        overlay.focus_note = false;
-        return;
-    }
-    if let Some(field) = note_box
-        .iter()
-        .find_map(|note_box| elements.by_id(note_box, "note"))
-    {
-        focus.set(field, bevy::input_focus::FocusCause::Navigated);
-        overlay.focus_note = false;
     }
 }
 
@@ -690,7 +651,11 @@ fn run_actions(world: &mut World) {
             Action::SelectHovered => select_hovered(world),
             Action::ClearSelection => world.resource_mut::<Overlay>().selected.clear(),
             Action::Capture => start_capture(world),
-            Action::Note(text) => send_note(world, text),
+            Action::Write => {
+                let about = live_about(world);
+                dialogs::open_editor(world, dialogs::Subject::Live, about);
+            }
+            Action::Dialog(action) => dialogs::act(world, action),
             Action::Press { name, payload } => {
                 let data = (!payload.is_null()).then_some(payload);
                 add_note(
@@ -751,7 +716,6 @@ fn open(world: &mut World) {
     {
         let mut overlay = world.resource_mut::<Overlay>();
         overlay.open = true;
-        overlay.focus_note = true;
         overlay.paused_it = paused_it;
         overlay.status = None;
     }
@@ -773,6 +737,7 @@ fn close(world: &mut World) {
         world.entity_mut(root).despawn();
     }
     runs::on_overlay_closed(world);
+    dialogs::on_overlay_closed(world);
     let paused_it = {
         let mut overlay = world.resource_mut::<Overlay>();
         overlay.open = false;
@@ -833,17 +798,6 @@ fn spawn_overlay(world: &mut World) {
                 stylesheet.clone(),
                 TemplateContext::new(),
                 // Full size in a capped column: it scrolls instead of squashing them.
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_shrink: 0.0,
-                    ..default()
-                },
-            ));
-            root.spawn((
-                NoteBox,
-                HarnessUi,
-                HtmlUi::new(assets.load("embedded://bevy_mcp_harness/overlay/note.html")),
-                stylesheet.clone(),
                 Node {
                     flex_direction: FlexDirection::Column,
                     flex_shrink: 0.0,
@@ -1342,7 +1296,7 @@ fn advance_capture(world: &mut World) {
             };
             // No capture to attach it to: the note is about the run, with the selection.
             if let Some(text) = pending {
-                send_note_now(world, text);
+                let _ = send_note_now(world, text);
             }
             return;
         };
@@ -1383,14 +1337,55 @@ fn advance_capture(world: &mut World) {
         overlay.pending_note.take()
     };
     if let Some(text) = pending {
-        send_note(world, text);
+        let _ = send_note(world, text);
     }
 }
 
-fn send_note(world: &mut World, text: String) {
+/// What a note written now on the game would be about, for the editor.
+fn live_about(world: &mut World) -> String {
+    let overlay = world.resource::<Overlay>();
+    let selected = overlay.selected.clone();
+    let capture = overlay.last_capture.clone();
+    let names: Vec<String> = selected
+        .iter()
+        .map(|&entity| {
+            world
+                .get::<Name>(entity)
+                .map_or_else(|| format!("{entity}"), |name| name.to_string())
+        })
+        .collect();
+    let file = |path: &str| {
+        Path::new(path)
+            .file_name()
+            .map_or_else(|| path.to_owned(), |f| f.to_string_lossy().into_owned())
+    };
+    match (names.as_slice(), capture) {
+        ([], None) => "this run".to_owned(),
+        ([], Some(capture)) => format!("the capture {}", file(&capture)),
+        (names, Some(capture)) => format!("{} in the capture {}", names.join(", "), file(&capture)),
+        (names, None) => format!("{} (a capture is taken when you add it)", names.join(", ")),
+    }
+}
+
+/// The selection as Markdown entity links, for the editor's Link….
+fn selection_links(world: &mut World) -> Vec<String> {
+    let selected = world.resource::<Overlay>().selected.clone();
+    selected
+        .iter()
+        .map(|&entity| {
+            let label = world
+                .get::<Name>(entity)
+                .map_or_else(|| format!("entity {entity}"), |name| name.to_string());
+            markdown::entity_link(&label, entity.to_bits())
+        })
+        .collect()
+}
+
+/// A note on the game now, from the editor: about the selection (taking a plain capture
+/// first when there is none), the last Capture, or the run.
+fn send_note(world: &mut World, text: String) -> Result<(), String> {
     if text.is_empty() {
-        world.resource_mut::<Overlay>().status = Some("type a note first".to_owned());
-        return;
+        return Err("Type a note first.".to_owned());
     }
     let needs_capture = {
         let overlay = world.resource::<Overlay>();
@@ -1404,14 +1399,14 @@ fn send_note(world: &mut World, text: String) {
         let mut overlay = world.resource_mut::<Overlay>();
         overlay.pending_note = Some(text);
         overlay.status = Some("capturing the selection for the note…".to_owned());
-        clear_note_field(world);
-        return;
+        return Ok(());
     }
-    send_note_now(world, text);
+    send_note_now(world, text)
 }
 
 /// Sends the note: about the last finished Capture (and the selection in it), else the run.
-fn send_note_now(world: &mut World, text: String) {
+/// A failure is also the status line (a note sent after its capture has no editor open).
+fn send_note_now(world: &mut World, text: String) -> Result<(), String> {
     // The last finished Capture: its plain file as `capture`, every view's file in `views`.
     let (entities, capture, views) = {
         let overlay = world.resource::<Overlay>();
@@ -1432,13 +1427,14 @@ fn send_note_now(world: &mut World, text: String) {
         )
     };
     let ids: Vec<u64> = entities.iter().map(|entity| entity.to_bits()).collect();
-    let Some(result) = call(
-        world,
-        "game/note",
-        json!({"text": text, "entities": ids, "capture": capture, "views": views,
-               "client": "human"}),
-    ) else {
-        return;
+    let params = json!({"text": text, "entities": ids, "capture": capture, "views": views,
+                        "client": "human"});
+    let result = match run_as(world, "game/note", Some(params), Some("human")) {
+        Ok(result) => result,
+        Err(error) => {
+            world.resource_mut::<Overlay>().status = Some(format!("game/note: {}", error.message));
+            return Err(error.message);
+        }
     };
     let seq = result.get("seq").and_then(Value::as_u64).unwrap_or(0);
     {
@@ -1448,29 +1444,7 @@ fn send_note_now(world: &mut World, text: String) {
         overlay.capture.taken.clear();
         overlay.status = Some(format!("note {seq} sent"));
     }
-    clear_note_field(world);
-}
-
-/// Empties the note box. `clear` keeps the field's settings: a new `EditableText` would be
-/// a one-line field, not the `<textarea>`.
-fn clear_note_field(world: &mut World) {
-    let Some(note_box) = world
-        .query_filtered::<Entity, With<NoteBox>>()
-        .iter(world)
-        .next()
-    else {
-        return;
-    };
-    let mut state = bevy::ecs::system::SystemState::<HtmlElements>::new(world);
-    let field = state
-        .get(world)
-        .ok()
-        .and_then(|elements| elements.by_id(note_box, "note"));
-    if let Some(field) = field
-        && let Some(mut text) = world.get_mut::<bevy::text::EditableText>(field)
-    {
-        text.clear();
-    }
+    Ok(())
 }
 
 #[derive(Deserialize)]

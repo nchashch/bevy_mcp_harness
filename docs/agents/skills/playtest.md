@@ -863,8 +863,8 @@ reports go in the agent-facing area only. **[p19]** enforces this as
 A game built with the `overlay` feature (or `playtest`, which adds the render debug views to
 its Capture) has a playtest overlay a person opens with **F4**:
 it pauses the game, and the person can step frames, select things in the world, capture
-every debug view at once and write you a note (its `text` can span lines: Enter is a newline
-in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
+every debug view at once and write you a note (Note…: an editor with a Markdown preview;
+Enter is a newline, Ctrl+Enter adds it). `enable_tools {"groups":["human"]}`:
 
 - `post_instructions {"markup":"…","format":"markdown"}` puts your panel in that overlay —
   what to try, what to look at, buttons for their answer. A button with
@@ -887,6 +887,12 @@ in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
   `annotate` call. A note with `from_run` was added later, from the Runs view of another
   game, to an earlier run's capture: the run in `about.run` is the one it is about, not
   yours. An entity id there is that run's; in your game it may name something else.
+- A note's `text` is Markdown, and may link entities: `[the barrel](entity:4294966645)`.
+  Each link is resolved when the note is written and listed under `links` — the capture
+  sidecar's row (`entity`, `name`, `bounding_box` or `rect`, `table`) plus the `label` the
+  person gave it, or for a note on the live game without a capture `entity` and `name`.
+  Read `links` rather than parsing the text: it says which thing the link meant in that
+  frame. `utc_ms` is when the note was written (older notes have only `frame`).
 - While the overlay is open your input tools still run, but the game sees none of the
   person's input; it resumes when they close it (F4 or Close).
 - Everything a run produced is in its folder, `run_dir` in `client_info`
@@ -899,7 +905,7 @@ in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
   makes it one `.tar.zst` to keep or send (about a tenth of the size). The person has the
   same in the overlay's **Runs** view: every run with how it ended and its name, its notes
   and captures (a thumbnail opens full-window, where they pick things in it and note them
-  after the fact), Pack, and Replay (the game starts again replaying the selected recording — this game
+  after the fact, and can name the capture — `name` in its sidecar), Pack, and Replay (the game starts again replaying the selected recording — this game
   exits, and your MCP session with it).
 
 ## 10. Practical flow summary

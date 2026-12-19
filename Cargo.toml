@@ -61,7 +61,9 @@ physics_debug = ["dep:avian3d", "avian3d/parry-f32", "bevy/bevy_gizmos"]
 physics_debug_f64 = ["dep:avian3d", "avian3d/parry-f64", "bevy/bevy_gizmos"]
 # Session recording and replay, and notes (`game/note`, `game/notes`): `src/record/`, ADR 0019.
 # `float_roundtrip`: a digest read back from the session must equal the live one bit for bit.
-record = ["serde_json/float_roundtrip"]
+# `pulldown-cmark`: notes are Markdown — their `entity:` links are read when a note is added,
+# and the overlay renders them (the same version bevy_markup converts its templates with).
+record = ["serde_json/float_roundtrip", "dep:pulldown-cmark"]
 # The in-game playtest overlay (F1) and the agent's panel, built with bevy_markup: `src/overlay/`,
 # ADR 0019. Records sessions too: a note belongs to a frame.
 # `tar` + `zstd`: the Runs view packs a finished run folder into one `<run>.tar.zst`.
@@ -100,6 +102,7 @@ bevy = { version = "0.20", default-features = false, features = [
 # The `overlay` feature's panels (ADR 0019). A path dependency while the overlay is an
 # experiment on `feat/interactive`; bevy_markup has this crate only as a dev-dependency.
 bevy_markup = { path = "../bevy_markup", optional = true }
+pulldown-cmark = { version = "0.13.5", default-features = false, features = ["html"], optional = true }
 # The overlay's Pack button (`src/run/pack.rs`): a run folder as a tar through zstd -19, on a
 # thread of its own, only when asked.
 tar = { version = "0.4", optional = true, default-features = false }

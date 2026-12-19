@@ -1509,6 +1509,7 @@ dependencies = [
  "postcard",
  "proptest",
  "proptest-state-machine",
+ "pulldown-cmark",
  "reqwest",
  "resvg",
  "rmcp",

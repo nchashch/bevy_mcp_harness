@@ -1,0 +1,24 @@
+{% from "scrollbar.html" import scrollbar %}
+<div class="bar">
+  <p class="dialog-title">Note on {{ about }}</p>
+  <p class="state">Markdown · Ctrl+Enter adds · Esc puts it away (the text is kept)</p>
+</div>
+{% if message %}<p class="error">{{ message }}</p>{% endif %}
+<div class="editor-body{% if narrow %} narrow{% endif %}">
+  <div class="scroll-pane editor-pane">
+    <textarea id="editor-text" class="editor-field" name="text" rows="8">{{ initial }}</textarea>
+    {{ scrollbar("editor-text", scroll["editor-text"]) }}
+  </div>
+  <div class="scroll-pane editor-pane">
+    <div id="editor-preview" class="editor-preview" is="harness-scroll">
+      {% if preview %}{{ preview | safe }}{% else %}<p class="hint">The note as it will read shows here.</p>{% endif %}
+    </div>
+    {{ scrollbar("editor-preview", scroll["editor-preview"]) }}
+  </div>
+</div>
+<div class="row">
+  <button id="editor-add" data-on-click="harness:editor-add">Add note</button>
+  {% if can_link %}<button id="editor-link" data-on-click="harness:editor-link">Link…</button>{% endif %}
+  <button id="editor-close" data-on-click="harness:editor-close">Close</button>
+  {% if link_hint %}<p class="hint">{{ link_hint }}</p>{% endif %}
+</div>

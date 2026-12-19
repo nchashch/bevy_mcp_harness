@@ -1,3 +1,4 @@
+{% from "scrollbar.html" import scrollbar %}
 <div class="bar">
   <p class="title">Runs</p>
   <p class="state">{{ count }}{% if not narrow %} in {{ dir }}{% endif %}</p>
@@ -7,11 +8,6 @@
   <button id="runs-close" data-on-click="harness:runs-close">Close</button>
 </div>
 {% if message %}<p class="hint">{{ message }}</p>{% endif %}
-{% macro scrollbar(target, bar) -%}
-<div class="scrollbar{% if not bar.show %} scroll-off{% endif %}" is="harness-scrollbar" data-target="{{ target }}">
-  <div class="scroll-thumb{% if bar.dragging %} dragging{% endif %}" style="top: {{ bar.top }}%; height: {{ bar.height }}%"></div>
-</div>
-{%- endmacro %}
 <div class="runs-body{% if narrow %} narrow{% endif %}">
   <div class="scroll-pane runs-list-pane{% if narrow %} narrow{% endif %}">
   <div id="runs-list" class="runs-list" is="harness-scroll">
@@ -29,42 +25,43 @@
   <div class="scroll-pane runs-detail-pane{% if narrow %} narrow{% endif %}">
   <div id="runs-detail" class="runs-detail" is="harness-scroll">
     {% if detail %}
-    {% if detail.title %}<p class="run-title">{{ detail.title }}</p>{% endif %}
-    <p class="label">{{ detail.name }}</p>
-    <form id="run-name-form" class="row" data-on-submit="harness:runs-name">
-      <p class="state">{% if detail.title %}Rename{% else %}Name{% endif %}</p>
-      <input id="run-name" name="name">
-      <button type="submit" id="run-name-save">Save</button>
-      {% if detail.title %}<button type="button" id="run-unname" data-on-click="harness:runs-unname">Remove</button>{% endif %}
-    </form>
-    <p class="state">{{ detail.app }} · {{ detail.started }} · {{ detail.duration }} · {{ detail.frames }} frames</p>
+    <p class="run-heading">{% if detail.title %}{{ detail.title }}{% else %}{{ detail.name }}{% endif %}</p>
+    {% if detail.title %}<p class="state">{{ detail.name }}</p>{% endif %}
     <p class="{{ detail.end_class }}">{{ detail.end }}</p>
-    {% if detail.calls %}<p class="state">{{ detail.calls }}</p>{% endif %}
-    {% if detail.log %}<p class="state">{{ detail.log }}</p>{% endif %}
     <div class="row">
+      <button id="run-rename" data-on-click="harness:runs-rename-run">{% if detail.title %}Rename…{% else %}Name…{% endif %}</button>
       <button id="run-pack" data-on-click="harness:runs-pack">{{ detail.pack_label }}</button>
       <button id="run-replay" data-on-click="harness:runs-replay">Replay</button>
     </div>
     {% if detail.pack_hint %}<p class="hint">{{ detail.pack_hint }}</p>{% endif %}
     {% if detail.replay_hint %}<p class="hint">{{ detail.replay_hint }}</p>{% endif %}
-    <p class="label">Notes ({{ detail.notes_count }})</p>
+
+    <p class="section">Summary</p>
+    <p class="state">{{ detail.app }} · started {{ detail.started }}</p>
+    <p class="state">{{ detail.duration }} · {{ detail.frames }} frames</p>
+    {% if detail.calls %}<p class="state">{{ detail.calls }}</p>{% endif %}
+    {% if detail.log %}<p class="state">{{ detail.log }}</p>{% endif %}
+
+    <div class="section-bar">
+      <p class="section">Notes on the run ({{ detail.notes_count }})</p>
+      <button id="run-note-write" data-on-click="harness:runs-write-run-note">Write a note…</button>
+    </div>
     {% for note in detail.notes %}
     <div class="note">
-      <p class="state">{% if note.frame %}frame {{ note.frame }} · {% endif %}{{ note.author }} on {{ note.on }}{% if note.later %} · added later{% endif %}{% if note.press %} · pressed a button{% endif %}</p>
-      <p>{{ note.text }}</p>
+      <p class="note-meta">{% if note.when %}{{ note.when }} · {% endif %}{% if note.frame %}frame {{ note.frame }} · {% endif %}{{ note.author }}{% if note.later %} · added later{% endif %}{% if note.press %} · pressed a button{% endif %}</p>
+      {{ note.html | safe }}
     </div>
     {% endfor %}
-    <form id="run-note-form" data-on-submit="harness:runs-run-note">
-      <p class="state">A note on this run (Ctrl+Enter adds)</p>
-      <textarea id="run-note" name="text" rows="2"></textarea>
-      <div class="row"><button type="submit" id="run-note-add">Add note</button></div>
-    </form>
-    <p class="label">Captures ({{ detail.captures_count }})</p>
+    {% if not detail.notes %}<p class="hint">None yet.</p>{% endif %}
+    {% if detail.capture_notes %}<p class="hint">{{ detail.capture_notes }} more on its captures: open one to read them.</p>{% endif %}
+
+    <p class="section">Captures ({{ detail.captures_count }})</p>
     <div class="thumbs">
       {% for capture in detail.captures %}
       <div id="thumb-{{ capture.index }}" class="thumb" data-on-click="harness:runs-open" data-with='{"index": {{ capture.index }}}'>
         {% if capture.thumb %}<img src="{{ capture.thumb }}">{% else %}<p class="hint">…</p>{% endif %}
-        <p class="state">{{ capture.label }}</p>
+        <p class="{% if capture.named %}thumb-name{% else %}state{% endif %}">{{ capture.label }}</p>
+        {% if capture.notes %}<p class="badge">{{ capture.notes }} {% if capture.notes == 1 %}note{% else %}notes{% endif %}</p>{% endif %}
       </div>
       {% endfor %}
     </div>

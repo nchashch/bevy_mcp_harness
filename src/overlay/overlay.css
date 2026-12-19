@@ -238,6 +238,162 @@ textarea:focus-visible {
   font-weight: bold;
 }
 
+/* The selected run's detail: its name large, then sections, each under a rule. */
+.run-heading {
+  color: #f0b429;
+  font-weight: bold;
+  font-size: 22px;
+}
+
+.section {
+  color: #7fdbff;
+  font-weight: bold;
+  font-size: 16px;
+  border-bottom-width: 1px;
+  border-bottom-color: #3a4a5a;
+  padding: 8px 0px 2px 0px;
+  align-self: stretch;
+}
+
+.section-bar {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom-width: 1px;
+  border-bottom-color: #3a4a5a;
+}
+
+.section-bar .section {
+  border-bottom-width: 0px;
+  align-self: auto;
+  flex-shrink: 1;
+}
+
+.note-meta {
+  color: #8b949e;
+}
+
+/* A capture a person named, and how many notes are on it. */
+.thumb-name {
+  color: #f0b429;
+}
+
+.badge {
+  color: #101418;
+  background-color: #7fdbff;
+  border-radius: 4px;
+  padding: 0px 6px;
+  align-self: flex-start;
+}
+
+/* A rendered note (`overlay/markdown.rs`). */
+.md {
+  gap: 4px;
+}
+
+/* A typed line break is a newline in the text (`overlay/markdown.rs`). */
+.md p,
+.md li {
+  white-space: pre-wrap;
+}
+
+.md h1 {
+  font-size: 18px;
+}
+
+.md h2 {
+  font-size: 16px;
+}
+
+.md code {
+  color: #f0b429;
+}
+
+.md pre {
+  background-color: #1c232b;
+  padding: 4px 8px;
+}
+
+.md blockquote {
+  border-left-width: 2px;
+  border-left-color: #3a4a5a;
+  padding: 0px 0px 0px 8px;
+  color: #9aa6b2;
+}
+
+.md a {
+  color: #ff8c3a;
+}
+
+/* The dialogs (`overlay/dialogs.rs`). */
+.dialog-title {
+  color: #f0b429;
+  font-weight: bold;
+  font-size: 18px;
+}
+
+/* The note editor: the text beside its preview (under it when narrow), each filling half. */
+.editor-body {
+  flex-direction: row;
+  gap: 12px;
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-height: 0;
+}
+
+.editor-body.narrow {
+  flex-direction: column;
+}
+
+.editor-pane {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+}
+
+.editor-field {
+  flex-grow: 1;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.editor-preview {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: scroll;
+  background-color: #151b21;
+  border: 1px solid #3a4a5a;
+  border-radius: 4px;
+  padding: 4px 8px;
+  gap: 6px;
+}
+
+/* The capture modal's side panel: its notes scroll in what the rest leaves. */
+/* At least a few lines of notes: under the capture, the panel's other lines left the
+   list no height at all. */
+.side-pane {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-height: 96px;
+}
+
+.side-notes {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: scroll;
+  gap: 6px;
+}
+
 input {
   color: #ffffff;
   caret-color: #7fdbff;
@@ -250,11 +406,6 @@ input {
   min-width: 0;
 }
 
-/* The capture modal's note box, under the capture. */
-.modal-note {
-  flex-direction: column;
-  gap: 4px;
-}
 
 .ok {
   color: #7ee787;
@@ -269,7 +420,8 @@ input {
 }
 
 .note {
-  border-left: 2px solid #3a4a5a;
+  border-left-width: 2px;
+  border-left-color: #3a4a5a;
   padding: 0px 0px 0px 8px;
 }
 

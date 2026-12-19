@@ -112,14 +112,12 @@ pub(crate) fn run_dir_named(
 /// Where a capture is: the run folder whose `captures/` holds it (this run's capture
 /// directory counts, wherever the host put it), its file name and its resolved path. `None`
 /// for a file that doesn't exist or lies anywhere else.
-#[cfg_attr(not(feature = "record"), allow(dead_code))]
 pub(crate) struct CaptureAt {
     pub(crate) run: PathBuf,
     pub(crate) file: String,
     pub(crate) path: PathBuf,
 }
 
-#[cfg_attr(not(feature = "record"), allow(dead_code))]
 pub(crate) fn locate_capture(paths: &RunPaths, capture: &str) -> Option<CaptureAt> {
     let path = std::fs::canonicalize(capture).ok()?;
     let file = path.file_name()?.to_str()?.to_owned();
@@ -244,14 +242,90 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
         // PreStartup, not here: the host may add `LogPlugin` (and so the log buffer) after
         // this plugin. What was logged before is held and written first.
         .add_systems(PreStartup, open_log_file)
-        .add_systems(Last, track_run);
+        .add_systems(
+            crate::dispatch::HarnessDispatch,
+            track_run.after(crate::dispatch::DispatchRun),
+        );
     crate::dispatch::register(app, "game/run_name", run_name_method);
+    crate::dispatch::register(app, "game/capture_name", capture_name_method);
     #[cfg(feature = "record")]
     app.add_systems(
         crate::dispatch::HarnessDispatch,
         count_tool_calls.after(crate::dispatch::DispatchRun),
     );
     paths
+}
+
+/// A name a person gave a run or a capture: trimmed, `None` when empty (the name removed);
+/// at most [`MAX_RUN_NAME`] characters on one line.
+fn person_name(name: Option<String>) -> Result<Option<String>, crate::dispatch::MethodError> {
+    let name = name
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    if let Some(name) = &name {
+        if name.chars().count() > MAX_RUN_NAME {
+            return Err(crate::brp::invalid_params(format!(
+                "name: at most {MAX_RUN_NAME} characters"
+            )));
+        }
+        if name.chars().any(char::is_control) {
+            return Err(crate::brp::invalid_params(
+                "name: no control characters (one line)",
+            ));
+        }
+    }
+    Ok(name)
+}
+
+#[derive(serde::Deserialize)]
+struct CaptureNameParams {
+    capture: String,
+    name: Option<String>,
+}
+
+/// `game/capture_name` — names a capture, for a person sorting a run's captures: `name` (as
+/// `game/run_name`'s; empty or `null` removes it) in the sidecar of `capture`, a capture in
+/// a run folder (this run's captures directory, or `<runs>/<run>/captures/`). The file
+/// keeps its name — notes point at it. The sidecar is written once, at the capture's first
+/// poll, and never again, so the name stays. Answers `{run, capture, name}`.
+pub(crate) fn capture_name_method(
+    params: In<Option<Value>>,
+    world: &mut World,
+) -> crate::dispatch::MethodResult {
+    let CaptureNameParams { capture, name } = crate::brp::parse_params(params.0)?;
+    let name = person_name(name)?;
+    if capture.len() > 1024 {
+        return Err(crate::brp::invalid_params("capture: at most 1024 bytes"));
+    }
+    let paths = world.resource::<RunPaths>().clone();
+    let found = locate_capture(&paths, &capture).ok_or_else(|| {
+        crate::brp::invalid_params(format!(
+            "capture: {capture:?} isn't a capture in a run folder's captures/"
+        ))
+    })?;
+    let sidecar = found.path.with_extension("json");
+    let mut record: Value = std::fs::read(&sidecar)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(Value::is_object)
+        .ok_or_else(|| {
+            crate::brp::invalid_params(format!(
+                "capture: {} has no sidecar to keep a name in (polled once, it gets one)",
+                found.file
+            ))
+        })?;
+    match &name {
+        Some(name) => record["name"] = json!(name),
+        None => {
+            if let Some(object) = record.as_object_mut() {
+                object.remove("name");
+            }
+        }
+    }
+    write_json(&sidecar, &record).map_err(|error| {
+        crate::dispatch::MethodError::internal(format!("{}: {error}", sidecar.display()))
+    })?;
+    Ok(json!({"run": folder_name(&found.run), "capture": found.file, "name": name}))
 }
 
 #[derive(serde::Deserialize)]
@@ -270,21 +344,7 @@ pub(crate) fn run_name_method(
     world: &mut World,
 ) -> crate::dispatch::MethodResult {
     let RunNameParams { run, name } = crate::brp::parse_params(params.0)?;
-    let name = name
-        .map(|name| name.trim().to_owned())
-        .filter(|name| !name.is_empty());
-    if let Some(name) = &name {
-        if name.chars().count() > MAX_RUN_NAME {
-            return Err(crate::brp::invalid_params(format!(
-                "name: at most {MAX_RUN_NAME} characters"
-            )));
-        }
-        if name.chars().any(char::is_control) {
-            return Err(crate::brp::invalid_params(
-                "name: no control characters (one line)",
-            ));
-        }
-    }
+    let name = person_name(name)?;
     let paths = world.resource::<RunPaths>().clone();
     let dir = match run {
         Some(run) => run_dir_named(&paths, &run)?,
@@ -350,8 +410,10 @@ fn open_log_file(
     }
 }
 
-/// Keeps the frame count, and how the app said it ends (read in `Last`: `App` checks for
-/// `AppExit` after the frame).
+/// Keeps the frame count, and how the app said it ends. Read after `Last` and the tool calls
+/// (`HarnessDispatch`): bevy's `exit_on_all_closed` writes `AppExit` in `Last`, unordered
+/// against a reader there, so a closed window once left a run "dropped without AppExit";
+/// `App` checks for `AppExit` after every schedule of the frame has run.
 fn track_run(
     frame: Option<Res<FrameCount>>,
     mut exits: MessageReader<AppExit>,
@@ -644,6 +706,20 @@ mod tests {
     }
 
     /// A panic out of the app still finishes `run.json`, and says so.
+    /// An exit written in `Last`, where bevy's `exit_on_all_closed` writes it when the last
+    /// window closes, is the run's exit.
+    #[test]
+    fn an_exit_written_in_last_is_recorded() {
+        let dir = test_run_dir();
+        let mut app = no_render_app_with(|config| config.run_dir = Some(dir.clone()));
+        app.add_systems(Last, |mut exits: MessageWriter<AppExit>| {
+            exits.write(AppExit::from_code(3));
+        });
+        app.update();
+        drop(app);
+        assert_eq!(read_json(&dir.join("run.json"))["exit"], json!("error 3"));
+    }
+
     #[test]
     fn a_panicking_run_is_recorded_as_panicked() {
         let dir = test_run_dir();

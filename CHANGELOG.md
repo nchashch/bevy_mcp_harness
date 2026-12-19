@@ -45,9 +45,18 @@ The design history behind these changes lives in
   step, select, capture every debug view, a note for the agent — and the agent's panel
   (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
   `wait_for_human`. Every note is appended to the run folder's `notes.jsonl`, recorded or
-  not. The note box is multi-line: Enter starts a new line, Ctrl+Enter
-  (Cmd+Enter) or the button sends, Esc leaves it. `overlay_scale` (`--overlay-scale
-  <factor>`) sizes the overlay, for high-DPI monitors.
+  not. Notes are written in an editor (Note…, or Write a note… on a run or a capture): a
+  large dialog with the text beside its Markdown preview, the text scrolling with its own
+  scrollbar; Enter starts a new line, Ctrl+Enter (Cmd+Enter) or Add note adds it, Esc puts
+  it away and keeps the draft. `overlay_scale` (`--overlay-scale <factor>`) sizes the
+  overlay, for high-DPI monitors.
+- Notes are Markdown, shown rendered in the overlay: headings, emphasis, code, lists,
+  quotes, tables. Raw HTML in a note is shown as text, an image as its alt text and a web
+  link as its text and address; a typed line break is a line break. A note links entities
+  with `[label](entity:<id>)`: Link… in the editor inserts links to what is picked in the
+  capture (or selected in the game), `game/note` resolves each to its sidecar row (or the
+  live entity) under `links`, and a click on one marks the entity in the capture. Every
+  note records when it was written (`utc_ms`), shown beside its frame.
 - Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
   (the physics view stays separate: it builds avian3d into the game).
 - Feature `physics_debug_f64`: the `physics` view for avian3d games on `f64`.
@@ -74,7 +83,13 @@ The design history behind these changes lives in
   them after the fact, written to that run's notes (`from_run` says from where); a run's
   detail adds a note on the run and lists every note with what it is about. A run can be
   named (`name` in its `run.json`, shown on its card); a pack made before a name or note
-  says it is out of date.
+  says it is out of date. A capture can be named too (`game/capture_name`: `name` in its
+  sidecar), shown on its thumbnail and in its modal.
+- The Runs view's run detail has a typographic hierarchy: the run's name as a heading,
+  sections (Summary, Notes on the run, Captures) under rules. It lists only the notes on
+  the run; a capture's notes are in its modal, beside the capture (under it in a narrow or
+  portrait window), and its thumbnail shows how many it has. Naming a run or a capture is a
+  small dialog (Enter saves, Esc cancels) instead of a field always on screen.
 - The overlay fits any window, from 640 × 480 to 4K and portrait, at every
   `--overlay-scale`: the controls column shrinks to the window and scrolls, the Runs view
   narrows beside the controls or covers them (it half-covered them under ~1150 px), and
@@ -101,6 +116,9 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- A game whose window was closed ended its run as `"exit": "dropped without AppExit"`:
+  `run.json` read the exit in `Last`, unordered with bevy's `exit_on_all_closed`, which
+  writes it there. It is read after the frame's last schedule now.
 - `physics_debug` broke the build of every avian3d game on `f64`: it took avian3d's
   `parry-f32` backend, and avian3d refuses two. It still takes `parry-f32`;
   `physics_debug_f64` takes `parry-f64`.

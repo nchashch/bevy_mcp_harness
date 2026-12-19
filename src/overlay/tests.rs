@@ -165,40 +165,81 @@ fn f1_opens_the_overlay_paused_and_hidden_from_game_ui() {
     );
 }
 
+/// The text of every editable field.
+fn fields(app: &mut App) -> Vec<(String, bool)> {
+    app.world_mut()
+        .query::<&bevy::text::EditableText>()
+        .iter(app.world())
+        .map(|text| (text.value().to_string(), text.allow_newlines))
+        .collect()
+}
+
+/// Opens the overlay and its note editor (Note…), the field focused.
+fn open_editor(app: &mut App) {
+    press_key(app, "F4");
+    until(app, "the controls", |app| {
+        element_center(app, "write").is_some()
+    });
+    click(app, "write");
+    until(app, "the editor's field has the focus", |app| {
+        let focused = app
+            .world()
+            .get_resource::<bevy::input_focus::InputFocus>()
+            .and_then(|focus| focus.get());
+        focused
+            .and_then(|entity| app.world().get::<HtmlElement>(entity))
+            .is_some_and(|element| element.id.as_deref() == Some("editor-text"))
+    });
+}
+
+fn editor(app: &App) -> Value {
+    super::dialogs::dialog_state(app.world())["editor"].clone()
+}
+
+/// Note… opens the editor on what a note now is about (the run, nothing being selected);
+/// what is typed shows rendered beside it, and Add sends it and closes the editor.
 #[test]
 fn a_typed_note_reaches_the_agent() {
     let mut app = app();
-    press_key(&mut app, "F4");
-    until(&mut app, "the note box", |app| {
-        element_center(app, "note").is_some()
-    });
-    click(&mut app, "note");
-    call(&mut app, "game/type", json!({"text": "the crate floats"}));
+    open_editor(&mut app);
+    assert_eq!(editor(&app)["about"], json!("this run"));
+    call(
+        &mut app,
+        "game/type",
+        json!({"text": "the **crate** floats"}),
+    );
     frames(&mut app, 3);
-    let typed: Vec<String> = app
-        .world_mut()
-        .query::<&bevy::text::EditableText>()
-        .iter(app.world())
-        .map(|text| text.value().to_string())
-        .collect();
-    assert_eq!(typed, ["the crate floats"], "typed into the note box");
+    assert_eq!(
+        fields(&mut app),
+        [("the **crate** floats".to_owned(), true)]
+    );
+    assert!(
+        editor(&app)["preview"]
+            .as_str()
+            .unwrap()
+            .contains("<strong>crate</strong>"),
+        "{}",
+        editor(&app)
+    );
     assert!(
         !app.world()
             .resource::<ButtonInput<KeyCode>>()
             .pressed(KeyCode::KeyT),
         "the game saw none of the typing"
     );
-    click(&mut app, "send");
+    click(&mut app, "editor-add");
     until(&mut app, "the note is recorded", |app| {
         app.world().resource::<Overlay>().status.as_deref() == Some("note 1 sent")
     });
+    assert!(editor(&app).is_null(), "Add closes the editor");
     let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
     assert_eq!(
         notes["notes"][0]["text"],
-        json!("the crate floats"),
+        json!("the **crate** floats"),
         "{notes}"
     );
     assert_eq!(notes["notes"][0]["author"], json!("human"), "{notes}");
+    assert!(notes["notes"][0]["utc_ms"].as_u64().is_some(), "{notes}");
     let again = call(&mut app, "game/notes", json!({"client": "agent"}));
     assert_eq!(again["notes"], json!([]), "read once: {again}");
 }
@@ -355,8 +396,8 @@ fn a_note_links_every_view_of_the_last_capture() {
         ];
         overlay.last_capture = Some("/c/1-human-plain.png".to_owned());
     }
-    super::send_note(app.world_mut(), "the gate stays shut".to_owned());
-    super::send_note(app.world_mut(), "and again".to_owned());
+    super::send_note(app.world_mut(), "the gate stays shut".to_owned()).unwrap();
+    super::send_note(app.world_mut(), "and again".to_owned()).unwrap();
     let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
     let first = &notes["notes"][0];
     assert_eq!(first["capture"], json!("/c/1-human-plain.png"), "{notes}");
@@ -373,30 +414,22 @@ fn a_note_links_every_view_of_the_last_capture() {
     );
 }
 
-/// The note box is a `<textarea>`: Enter is a newline, Ctrl+Enter sends the note, and the
-/// emptied box is still multi-line.
+/// The editor's field is a `<textarea>`: Enter is a newline, its cursor is drawn, and
+/// Ctrl+Enter adds the note.
 #[test]
-fn the_note_box_is_multiline_and_ctrl_enter_sends() {
+fn the_editor_is_multiline_and_ctrl_enter_adds() {
     let mut app = app();
-    press_key(&mut app, "F4");
-    until(&mut app, "the note box", |app| {
-        element_center(app, "note").is_some()
-    });
-    click(&mut app, "note");
+    open_editor(&mut app);
     call(
         &mut app,
         "game/type",
         json!({"text": "the gate\nstays shut"}),
     );
     frames(&mut app, 3);
-    let field = |app: &mut App| {
-        app.world_mut()
-            .query::<&bevy::text::EditableText>()
-            .iter(app.world())
-            .map(|text| (text.value().to_string(), text.allow_newlines))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(field(&mut app), [("the gate\nstays shut".to_owned(), true)]);
+    assert_eq!(
+        fields(&mut app),
+        [("the gate\nstays shut".to_owned(), true)]
+    );
     // The cursor is drawn (Bevy draws it only with a `TextCursorStyle`), in `caret-color`.
     let carets: Vec<Color> = app
         .world_mut()
@@ -437,53 +470,26 @@ fn the_note_box_is_multiline_and_ctrl_enter_sends() {
         "{notes}"
     );
     frames(&mut app, 2);
-    assert_eq!(
-        field(&mut app),
-        [(String::new(), true)],
-        "emptied, still a textarea"
-    );
+    assert!(fields(&mut app).is_empty(), "the editor is gone");
 }
 
-/// Opening the overlay focuses the note box; Esc leaves it (bevy_markup keeps the blur), and
-/// what is typed after it doesn't land in the box.
+/// Esc puts the editor away and keeps what was typed: Note… again opens it with that
+/// draft. Typing while it is away goes nowhere.
 #[test]
-fn escape_leaves_the_note_box() {
+fn escape_puts_the_editor_away_keeping_the_draft() {
     let mut app = app();
-    press_key(&mut app, "F4");
-    until(&mut app, "the note box", |app| {
-        element_center(app, "note").is_some()
-    });
-    frames(&mut app, 3);
-    let focus = |app: &App| {
-        app.world()
-            .get_resource::<bevy::input_focus::InputFocus>()
-            .and_then(|focus| focus.get())
-    };
-    let note = |app: &App| {
-        focus(app)
-            .and_then(|entity| app.world().get::<bevy_markup::prelude::HtmlElement>(entity))
-            .and_then(|element| element.id.clone())
-    };
-    // Opening focuses the box (not whichever template loaded first).
-    assert_eq!(
-        note(&app).as_deref(),
-        Some("note"),
-        "opening focuses the note box"
-    );
+    open_editor(&mut app);
     call(&mut app, "game/type", json!({"text": "half a"}));
     frames(&mut app, 2);
     press_key(&mut app, "Escape");
-    frames(&mut app, 5);
-    assert_eq!(focus(&app), None, "Esc left the box");
+    frames(&mut app, 3);
+    assert!(editor(&app).is_null(), "Esc closed it");
     call(&mut app, "game/type", json!({"text": "zz"}));
     frames(&mut app, 3);
-    let typed: Vec<String> = app
-        .world_mut()
-        .query::<&bevy::text::EditableText>()
-        .iter(app.world())
-        .map(|text| text.value().to_string())
-        .collect();
-    assert_eq!(typed, ["half a"], "nothing typed after Esc reached the box");
+    assert!(fields(&mut app).is_empty(), "no field took the typing");
+    click(&mut app, "write");
+    until(&mut app, "the editor again", |app| !fields(app).is_empty());
+    assert_eq!(fields(&mut app), [("half a".to_owned(), true)], "the draft");
 }
 
 #[test]
@@ -498,7 +504,7 @@ fn scale_css_scales_every_px_length_and_nothing_else() {
     assert_eq!(super::scale_css(css, 1.0), css);
 }
 
-/// `overlay_scale` sizes the overlay: at 2 the note box is twice as wide and its text twice
+/// `overlay_scale` sizes the overlay: at 2 its buttons are twice as wide and its text twice
 /// as large, laid out at that size; out-of-range factors are clamped.
 #[test]
 fn overlay_scale_sizes_the_overlay() {
@@ -506,16 +512,24 @@ fn overlay_scale_sizes_the_overlay() {
         let mut app = crate::brp::tests::no_render_app_with(|config| config.overlay_scale = scale);
         frames(&mut app, 3);
         press_key(&mut app, "F4");
-        until(&mut app, "the note box", |app| {
-            element_center(app, "note").is_some()
+        until(&mut app, "the controls", |app| {
+            element_center(app, "write").is_some()
         });
         frames(&mut app, 3);
-        app.world_mut()
-            .query_filtered::<(&ComputedNode, &bevy::text::TextFont), With<bevy::text::EditableText>>()
-            .iter(app.world())
-            .map(|(node, font)| (node.size().x, font.font_size))
+        let world = app.world_mut();
+        let width = world
+            .query::<(&HtmlElement, &ComputedNode)>()
+            .iter(world)
+            .find(|(element, _)| element.id.as_deref() == Some("write"))
+            .map(|(_, node)| node.size().x)
+            .expect("Note…");
+        let font = world
+            .query_filtered::<&bevy::text::TextFont, With<HarnessUi>>()
+            .iter(world)
+            .map(|font| font.font_size)
             .next()
-            .expect("the note box")
+            .expect("the overlay's text");
+        (width, font)
     };
     let (width_1, font_1) = size(1.0);
     let (width_2, font_2) = size(2.0);
@@ -686,8 +700,8 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         "fills the area one way: {width} × {height} in {area}"
     );
     assert!(
-        width > 900.0,
-        "near the window's size, not a panel's: {width}"
+        width > 800.0,
+        "near the window's size less the side panel, not a panel's: {width}"
     );
     {
         let world = app.world_mut();
@@ -746,14 +760,53 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     };
     assert_eq!(marks, 2, "one outline per pick");
 
-    // The note: typed in the box, added with the button, attached to the two picks in this
-    // capture, written to the old run's notes, listed in the modal and the run's detail.
-    click(&mut app, "capture-note");
-    call(&mut app, "game/type", json!({"text": "the barrel floats"}));
+    // The note: written in the editor (Write a note…), on the two picks in this capture,
+    // with a link to the wall picked in link mode; written to the old run's notes and
+    // listed in the modal, not in the run's own notes.
+    click(&mut app, "capture-write");
+    until(&mut app, "the editor on the picks", |app| {
+        element_center(app, "editor-text").is_some()
+    });
+    assert_eq!(
+        plain(&editor(&app)["about"]),
+        "barrel and “Gold 3” in the capture 1500-human-plain"
+    );
+    frames(&mut app, 2);
+    call(
+        &mut app,
+        "game/type",
+        json!({"text": "the barrel floats over "}),
+    );
     frames(&mut app, 3);
-    click(&mut app, "capture-add");
+    click(&mut app, "editor-link");
+    until(&mut app, "link mode", |app| {
+        element_center(app, "link-insert").is_some()
+    });
+    assert!(
+        element_center(&mut app, "editor-text").is_none(),
+        "the editor stepped aside"
+    );
+    let wall = on_capture(60.0, 60.0);
+    press_at(&mut app, wall.x, wall.y);
+    frames(&mut app, 2);
+    click(&mut app, "link-insert");
+    until(&mut app, "the link in the note", |app| {
+        fields(app)
+            .first()
+            .is_some_and(|(text, _)| text.ends_with("[wall](entity:43)"))
+    });
+    frames(&mut app, 2);
+    assert!(
+        editor(&app)["preview"]
+            .as_str()
+            .unwrap()
+            .contains("<a href=\"entity:43\">wall</a>"),
+        "{}",
+        editor(&app)
+    );
+    click(&mut app, "editor-add");
     until(&mut app, "the note on the capture", |app| {
-        app.world().resource::<RunsView>().context()["detail"]["notes_count"] == json!(2)
+        app.world().resource::<RunsView>().context()["detail"]["capture_notes"] == json!(1)
     });
     let lines: Vec<Value> = std::fs::read_to_string(old.join("notes.jsonl"))
         .unwrap()
@@ -761,35 +814,87 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let about = &lines[1]["about"];
-    assert_eq!(lines[1]["text"], json!("the barrel floats"), "{lines:?}");
+    assert_eq!(
+        lines[1]["text"],
+        json!("the barrel floats over [wall](entity:43)"),
+        "{lines:?}"
+    );
     assert_eq!(about["capture"], json!("1500-human-plain.png"));
     assert_eq!(about["frame"], json!(1500));
     assert_eq!(about["entities"][0]["name"], json!("barrel"));
     assert_eq!(about["entities"][1]["text"], json!("Gold 3"));
+    assert_eq!(lines[1]["links"][0]["name"], json!("wall"), "{lines:?}");
+    assert_eq!(lines[1]["links"][0]["label"], json!("wall"));
+    assert_eq!(
+        lines[1]["links"][0]["bounding_box"],
+        json!([50, 50, 300, 200])
+    );
     assert!(lines[1]["from_run"].is_string(), "{lines:?}");
+    assert!(editor(&app).is_null(), "the editor closed");
     let state = super::runs::modal_state(app.world_mut()).unwrap();
     assert_eq!(state["picked"], json!([]), "picks cleared once noted");
+    let listed = &state["note"]["notes"][0];
     assert_eq!(
-        plain(&state["note"]["notes"][0]["text"]),
-        "the barrel floats",
+        plain(&listed["on"]),
+        "barrel, “Gold 3” in 1500-human-plain",
+        "{state}"
+    );
+    assert_eq!(listed["later"], json!(true));
+    assert!(
+        plain(&listed["html"]).contains("<a href=\"entity:43\">wall</a>"),
         "{state}"
     );
     let detail = app.world().resource::<RunsView>().context()["detail"].clone();
     assert_eq!(
-        plain(&detail["notes"][1]["on"]),
-        "barrel, “Gold 3” in 1500-human-plain",
-        "{detail}"
+        detail["notes_count"],
+        json!(1),
+        "the run's own notes: {detail}"
     );
-    assert_eq!(detail["notes"][1]["later"], json!(true));
     assert_eq!(plain(&detail["notes"][0]["on"]), "the run");
-    let typed: Vec<String> = app
-        .world_mut()
-        .query::<&bevy::text::EditableText>()
-        .iter(app.world())
-        .map(|text| text.value().to_string())
-        .filter(|text| !text.is_empty())
-        .collect();
-    assert!(typed.is_empty(), "the box is emptied: {typed:?}");
+    assert_eq!(
+        detail["captures"][0]["notes"],
+        json!(1),
+        "the thumbnail's count"
+    );
+    // A click on the link (bevy_markup's `open` signal) marks the wall on the capture.
+    let marks = |app: &mut App| {
+        let world = app.world_mut();
+        let mut images = world.query_filtered::<&Children, With<super::runs::CaptureImage>>();
+        images
+            .iter(world)
+            .next()
+            .map_or(0, |children| children.len())
+    };
+    let before = marks(&mut app);
+    app.world_mut()
+        .resource_mut::<Overlay>()
+        .actions
+        .push(super::Action::Runs(super::runs::RunsAction::ShowEntity(43)));
+    frames(&mut app, 3);
+    assert_eq!(marks(&mut app), before + 1, "the linked entity is marked");
+
+    // The capture gets a name in the rename box (Enter saves), kept in its sidecar.
+    click(&mut app, "capture-rename");
+    until(&mut app, "the rename box", |app| {
+        element_center(app, "rename-field").is_some()
+    });
+    frames(&mut app, 2);
+    call(&mut app, "game/type", json!({"text": "floating barrel"}));
+    frames(&mut app, 2);
+    press_key(&mut app, "Enter");
+    until(&mut app, "the capture named", |app| {
+        super::runs::modal_state(app.world_mut())
+            .is_some_and(|state| plain(&state["bar"]["label"]) == "floating barrel")
+    });
+    let sidecar: Value =
+        serde_json::from_slice(&std::fs::read(old.join("captures/1500-human-plain.json")).unwrap())
+            .unwrap();
+    assert_eq!(sidecar["name"], json!("floating barrel"));
+    assert_eq!(
+        sidecar["frame"],
+        json!(1500),
+        "the rest of the sidecar is kept"
+    );
 
     click(&mut app, "capture-next");
     until(&mut app, "the next capture", |app| {
@@ -813,14 +918,22 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         super::runs::modal_state(app.world_mut()).is_none()
             && element_center(app, "run-pack").is_some()
     });
+    let detail = app.world().resource::<RunsView>().context()["detail"].clone();
+    assert_eq!(plain(&detail["captures"][0]["label"]), "floating barrel");
+    assert_eq!(detail["captures"][0]["named"], json!(true));
 
     // A note on the run itself, and a name for it, both from its detail.
-    click(&mut app, "run-note");
+    click(&mut app, "run-note-write");
+    until(&mut app, "the editor on the run", |app| {
+        element_center(app, "editor-text").is_some()
+    });
+    assert_eq!(plain(&editor(&app)["about"]), "the run 1000-15710");
+    frames(&mut app, 2);
     call(&mut app, "game/type", json!({"text": "report this one"}));
     frames(&mut app, 3);
-    click(&mut app, "run-note-add");
+    click(&mut app, "editor-add");
     until(&mut app, "the note on the run", |app| {
-        app.world().resource::<RunsView>().context()["detail"]["notes_count"] == json!(3)
+        app.world().resource::<RunsView>().context()["detail"]["notes_count"] == json!(2)
     });
     let last: Value = serde_json::from_str(
         std::fs::read_to_string(old.join("notes.jsonl"))
@@ -831,16 +944,36 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     )
     .unwrap();
     assert_eq!(last["about"], json!({"run": "1000-15710"}), "{last}");
-    click(&mut app, "run-name");
+    let detail = app.world().resource::<RunsView>().context()["detail"].clone();
+    assert!(
+        detail["notes"][1]["when"]
+            .as_str()
+            .is_some_and(|when| when.ends_with("UTC")),
+        "{detail}"
+    );
+    click(&mut app, "run-rename");
+    until(&mut app, "the rename box", |app| {
+        element_center(app, "rename-field").is_some()
+    });
+    frames(&mut app, 2);
     call(&mut app, "game/type", json!({"text": "gate bug"}));
-    frames(&mut app, 3);
-    click(&mut app, "run-name-save");
+    frames(&mut app, 2);
+    click(&mut app, "rename-save");
     until(&mut app, "the run named", |app| {
         app.world().resource::<RunsView>().context()["runs"][1]["title"] == json!("gate bug")
     });
     let record: Value =
         serde_json::from_slice(&std::fs::read(old.join("run.json")).unwrap()).unwrap();
     assert_eq!(record["name"], json!("gate bug"));
+    // Opened again, the box shows the name it has (it is built fresh each time).
+    click(&mut app, "run-rename");
+    until(&mut app, "the rename box with the name", |app| {
+        fields(app) == [("gate bug".to_owned(), false)]
+    });
+    click(&mut app, "rename-cancel");
+    until(&mut app, "the rename box closed", |app| {
+        fields(app).is_empty()
+    });
 
     click(&mut app, "run-pack");
     until(&mut app, "the run is packed", |app| {
