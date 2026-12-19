@@ -65,6 +65,9 @@ The design history behind these changes lives in
   this build). A game started by Replay waits up to 10 s for the MCP port its parent is
   releasing. The list and the selected run scroll, each with a scrollbar (wheel, drag the
   thumb, or click the track).
+- The overlay's select mode works in a game without mesh picking (`physics_3d`): it casts
+  its own ray at the meshes under the pointer. It selected the window there — bevy_picking
+  reports the window under every pointer, and that was the only hit.
 - The overlay's Capture says when a build with the physics view takes no physics capture
   because the game doesn't run avian3d's `PhysicsDebugPlugin` (it skipped the view without
   a word).

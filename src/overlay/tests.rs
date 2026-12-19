@@ -879,3 +879,95 @@ fn capture_says_why_there_is_no_physics_view() {
         "{skipped:?}"
     );
 }
+
+fn report_the_window_under_the_pointer(
+    windows: Query<Entity, With<Window>>,
+    cameras: Query<Entity, With<Camera>>,
+    mut hits: MessageWriter<bevy::picking::backend::PointerHits>,
+) {
+    let (Some(window), Some(camera)) = (windows.iter().next(), cameras.iter().next()) else {
+        return;
+    };
+    hits.write(bevy::picking::backend::PointerHits::new(
+        bevy::picking::pointer::PointerId::Mouse,
+        vec![(
+            window,
+            bevy::picking::backend::HitData::new(camera, 0.0, None, None),
+        )],
+        f32::NEG_INFINITY,
+    ));
+}
+
+/// Select mode in a game without a mesh picking backend (the test app adds none, like
+/// `physics_3d`): a click on a mesh selects it by the overlay's own ray cast, and a click on
+/// empty space selects nothing — not the window, which bevy_picking reports under every
+/// pointer and was once the only thing select mode could select.
+#[test]
+fn select_mode_selects_meshes_without_a_picking_backend() {
+    let mut app = app();
+    // In a window, bevy_picking's window backend reports the window under the pointer,
+    // behind everything else; the test's pointer is on an offscreen image, where it reports
+    // nothing — so the test reports the window itself, the same way.
+    app.add_systems(
+        PreUpdate,
+        report_the_window_under_the_pointer.in_set(bevy::picking::PickingSystems::Backend),
+    );
+    let mesh = app
+        .world_mut()
+        .resource_mut::<Assets<Mesh>>()
+        .add(Cuboid::new(2.0, 2.0, 2.0));
+    // The test app propagates no transforms (no `TransformPlugin`): global ones, set here.
+    let eye = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
+    app.world_mut()
+        .spawn((Camera3d::default(), eye, GlobalTransform::from(eye)));
+    let target = app
+        .world_mut()
+        .spawn((
+            Name::new("barrel"),
+            Mesh3d(mesh),
+            Transform::default(),
+            GlobalTransform::default(),
+        ))
+        .id();
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the Select button", |app| {
+        element_center(app, "select").is_some()
+    });
+    click(&mut app, "select");
+    until(&mut app, "select mode", |app| {
+        app.world().resource::<Overlay>().select
+    });
+
+    // The corner, away from the overlay (top right) and the mesh (the middle).
+    let press_at = |app: &mut App, x: f32, y: f32| {
+        call(
+            app,
+            "game/mouse",
+            json!({"input": "move_to", "x": x, "y": y}),
+        );
+        frames(app, 2);
+        for pressed in [true, false] {
+            call(
+                app,
+                "game/mouse",
+                json!({"input": "button", "button": "Left", "pressed": pressed}),
+            );
+            frames(app, 2);
+        }
+    };
+    press_at(&mut app, 40.0, 760.0);
+    assert_eq!(
+        app.world().resource::<Overlay>().selected,
+        Vec::<Entity>::new(),
+        "empty space selects nothing"
+    );
+    let center = crate::DEFAULT_OFFSCREEN_SIZE.as_vec2() / 2.0;
+    press_at(&mut app, center.x, center.y);
+    assert_eq!(app.world().resource::<Overlay>().selected, [target]);
+    press_at(&mut app, center.x, center.y);
+    assert!(
+        app.world().resource::<Overlay>().selected.is_empty(),
+        "a second click drops it"
+    );
+}

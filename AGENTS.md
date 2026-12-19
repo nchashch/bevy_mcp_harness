@@ -775,9 +775,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   is emitted where the game calls `HtmlFocus::activate`, so one the game itself triggers (its
   own bindings, e.g. a gamepad's, which the overlay doesn't empty) on a focused panel element
   can be read before the rename. It takes F4 (bevy_dev_tools has F1–F3), which a game that
-  binds F4 no longer sees. Select mode
-  needs a picking backend for the game's entities (mesh/sprite picking); UI nodes are never
-  selected. In a window the overlay vanishes for the frames a capture takes. Whether an
+  binds F4 no longer sees. Select mode takes what the game's picking hovers (never UI nodes
+  or the window, which bevy_picking's window backend reports under every pointer) and
+  otherwise casts its own ray at visible meshes (`MeshRayCast`, through `bevy/mesh_picking` —
+  the module, not the game's `MeshPickingPlugin`); a sprite needs the game's sprite picking.
+  In a window the overlay vanishes for the frames a capture takes. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.
 - Replay reproduces input, frame times, pauses and speed, not `game/set` writes or anything
   outside the frame loop; a game with gameplay outside `FixedUpdate`-style determinism (an

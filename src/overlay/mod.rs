@@ -934,31 +934,85 @@ fn hide_for_capture(
 }
 
 /// The nearest non-UI entity under the mouse pointer, or its nearest named ancestor.
+///
+/// First what the game's picking hovers, without UI nodes and windows: bevy_picking's window
+/// backend reports the window under every pointer, so in a game without a mesh or sprite
+/// backend (`physics_3d`) the window was the only hit, and select mode selected the window.
+/// When picking hovers nothing else, the overlay casts its own ray at meshes from the scene
+/// camera through the pointer ([`ray_cast_meshes`]), so selecting works in such a game too.
 fn hovered_entity(world: &mut World) -> Option<Entity> {
     let hits: Vec<(Entity, f32)> = world
-        .get_resource::<HoverMap>()?
-        .get(&PointerId::Mouse)?
-        .iter()
-        .map(|(entity, hit)| (*entity, hit.depth))
-        .collect();
-    let mut lineage = world.query::<(Has<Name>, Option<&ChildOf>, Has<Node>)>();
-    let nearest = hits
+        .get_resource::<HoverMap>()
+        .and_then(|map| map.get(&PointerId::Mouse))
+        .map(|hits| {
+            hits.iter()
+                .map(|(entity, hit)| (*entity, hit.depth))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut lineage = world.query::<(Has<Name>, Option<&ChildOf>, Has<Node>, Has<Window>)>();
+    let picked = hits
         .into_iter()
         .filter(|(entity, _)| {
             lineage
                 .get(world, *entity)
-                .is_ok_and(|(_, _, is_ui)| !is_ui)
+                .is_ok_and(|(_, _, is_ui, is_window)| !is_ui && !is_window)
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1))?
-        .0;
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(entity, _)| entity);
+    let nearest = match picked {
+        Some(entity) => entity,
+        None => ray_cast_meshes(world)?,
+    };
     let mut entity = nearest;
     loop {
         match lineage.get(world, entity) {
-            Ok((true, _, _)) => return Some(entity),
-            Ok((false, Some(child_of), _)) => entity = child_of.parent(),
+            Ok((true, ..)) => return Some(entity),
+            Ok((false, Some(child_of), ..)) => entity = child_of.parent(),
             _ => return Some(nearest),
         }
     }
+}
+
+/// Select mode's own mesh ray cast, kept between frames (the outline of what is under the
+/// pointer is looked up every frame).
+#[derive(Resource)]
+struct MeshCaster(
+    bevy::ecs::system::SystemState<
+        bevy::picking::mesh_picking::ray_cast::MeshRayCast<'static, 'static>,
+    >,
+);
+
+/// The nearest visible mesh under the mouse pointer, through the default scene camera.
+fn ray_cast_meshes(world: &mut World) -> Option<Entity> {
+    use bevy::picking::mesh_picking::ray_cast::MeshRayCastSettings;
+    use bevy::picking::pointer::PointerLocation;
+    let position = world
+        .query::<(&PointerId, &PointerLocation)>()
+        .iter(world)
+        .find(|(id, _)| **id == PointerId::Mouse)
+        .and_then(|(_, location)| location.location())
+        .map(|location| location.position)?;
+    let camera = default_scene_camera(world)?;
+    let (camera, transform) = (
+        world.get::<Camera>(camera)?,
+        world.get::<GlobalTransform>(camera)?,
+    );
+    let ray = camera.viewport_to_world(transform, position).ok()?;
+    if !world.contains_resource::<Assets<Mesh>>() {
+        return None;
+    }
+    if !world.contains_resource::<MeshCaster>() {
+        let state = bevy::ecs::system::SystemState::new(world);
+        world.insert_resource(MeshCaster(state));
+    }
+    world.resource_scope(|world, mut caster: Mut<MeshCaster>| {
+        let mut cast = caster.0.get_mut(world).ok()?;
+        let settings = MeshRayCastSettings::default();
+        cast.cast_ray(ray, &settings)
+            .first()
+            .map(|(entity, _)| *entity)
+    })
 }
 
 fn select_hovered(world: &mut World) {
