@@ -11,8 +11,9 @@
 //!     └── recording/            with `--record`
 //! ```
 //!
-//! Everything is written uncompressed while the game plays; `scripts/pack-run.sh` compresses a
-//! finished folder into one `<run>.tar.zst` for keeping or sending.
+//! Everything is written uncompressed while the game plays; `scripts/pack-run.sh`, or the
+//! overlay's Runs view ([`pack`]), compresses a finished folder into one `<run>.tar.zst` for
+//! keeping or sending. The view lists the folders with [`list`], from their `run.json`.
 //!
 //! Captures and notes went to one `screenshots/` directory shared by every run, and a
 //! recording to `sessions/`: telling one playtest's files from another's took timestamps, and
@@ -35,6 +36,10 @@ use serde_json::{Value, json};
 use crate::McpHarnessConfig;
 use crate::logs::LogBuffer;
 
+#[cfg(feature = "overlay")]
+pub(crate) mod list;
+#[cfg(feature = "overlay")]
+pub(crate) mod pack;
 pub(crate) mod summary;
 
 /// Where this run's files go. Inserted at install; everything that writes a file reads it.

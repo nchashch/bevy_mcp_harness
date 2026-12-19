@@ -98,3 +98,94 @@ textarea {
 textarea:focus-visible {
   border-color: #7fdbff;
 }
+
+/* The Runs view: a list of runs beside the selected one's detail, each scrolling on its own.
+   Every flex level between the sized root and a scrolling panel may shrink (bevy_markup:
+   containers default to flex-shrink 0, so a panel would keep its content's height). */
+.runs-body {
+  flex-direction: row;
+  gap: 8px;
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-height: 0;
+}
+
+.runs-list {
+  width: 250px;
+  gap: 4px;
+  overflow-y: scroll;
+  min-height: 0;
+}
+
+.runs-detail {
+  flex-grow: 1;
+  gap: 6px;
+  overflow-y: scroll;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-height: 0;
+  min-width: 0;
+}
+
+.run {
+  background-color: #1c232b;
+  border: 1px solid #3a4a5a;
+  border-radius: 4px;
+  padding: 4px 8px;
+}
+
+.run:hover {
+  border-color: #f0b429;
+}
+
+.run.on {
+  border-color: #7fdbff;
+}
+
+.run-when {
+  color: #e6e6e6;
+}
+
+.ok {
+  color: #7ee787;
+}
+
+.bad {
+  color: #ff7b72;
+}
+
+.live {
+  color: #f0b429;
+}
+
+.note {
+  border-left: 2px solid #3a4a5a;
+  padding: 0px 0px 0px 8px;
+}
+
+.thumbs {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.thumb {
+  width: 160px;
+  gap: 2px;
+  border: 1px solid #3a4a5a;
+  border-radius: 4px;
+  padding: 2px;
+}
+
+.thumb:hover {
+  border-color: #f0b429;
+}
+
+.thumb img {
+  width: 154px;
+}
+
+img.large {
+  width: 400px;
+}

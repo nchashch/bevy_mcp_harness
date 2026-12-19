@@ -64,7 +64,8 @@ physics_debug_f64 = ["dep:avian3d", "avian3d/parry-f64", "bevy/bevy_gizmos"]
 record = ["serde_json/float_roundtrip"]
 # The in-game playtest overlay (F1) and the agent's panel, built with bevy_markup: `src/overlay/`,
 # ADR 0019. Records sessions too: a note belongs to a frame.
-overlay = ["record", "dep:bevy_markup", "bevy_markup/text-input"]
+# `tar` + `zstd`: the Runs view packs a finished run folder into one `<run>.tar.zst`.
+overlay = ["record", "dep:bevy_markup", "bevy_markup/text-input", "dep:tar", "dep:zstd"]
 # A person's playtest in one flag: the overlay, recording, and the render debug views (depth,
 # normals, wireframe, …) its Capture takes. The physics view stays separate: it builds avian3d
 # into the game, which a game without physics doesn't need, and its precision is the game's —
@@ -90,6 +91,10 @@ bevy = { version = "0.20", default-features = false, features = [
 # The `overlay` feature's panels (ADR 0019). A path dependency while the overlay is an
 # experiment on `feat/interactive`; bevy_markup has this crate only as a dev-dependency.
 bevy_markup = { path = "../bevy_markup", optional = true }
+# The overlay's Pack button (`src/run/pack.rs`): a run folder as a tar through zstd -19, on a
+# thread of its own, only when asked.
+tar = { version = "0.4", optional = true, default-features = false }
+zstd = { version = "0.14", optional = true, default-features = false, features = ["zstdmt"] }
 # At least 3.15: older versions' Streamable HTTP server caches tool schemas without a bound
 # (RUSTSEC-2026-0461). 3.15 is what the harness is tested with.
 rmcp = { version = "3.15", features = [

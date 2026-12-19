@@ -57,6 +57,13 @@ The design history behind these changes lives in
   crash) and a `summary`: notes and their first lines, captures, annotated copies, whether
   recorded, tool calls by caller, the log's warnings and errors. `client_info` reports
   `run_dir`.
+- The overlay's **Runs** view: every run folder beside this one, newest first, with how it
+  ended (a run with no end crashed); a run's notes, its captures as thumbnails (click one
+  for a larger view), **Pack** (the folder as `<run>.tar.zst` beside it, on a thread of its
+  own; not the run still being written) and **Replay** (the game starts again with the
+  same flags and `--replay <run>/recording`, and this one exits; only a recording made by
+  this build). A game started by Replay waits up to 10 s for the MCP port its parent is
+  releasing.
 - `scripts/pack-run.sh`: a finished run folder as one `<run>.tar.zst` (zstd -19), for
   keeping or sending — a run writes uncompressed while the game plays. 10 hours of recording,
   278 MB, pack to 28 MB in 13 s on 16 cores. `scripts/recording-bench.sh` measures the

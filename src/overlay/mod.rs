@@ -35,6 +35,8 @@
 //! network, no path out of the root). The markup may not name another asset source
 //! ([`check_panel_sources`]).
 
+mod runs;
+
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 
@@ -116,6 +118,7 @@ enum Action {
     Capture,
     Note(String),
     Press { name: String, payload: Value },
+    Runs(runs::RunsAction),
 }
 
 #[derive(Resource, Default)]
@@ -220,6 +223,7 @@ pub(crate) fn install(app: &mut App, scale: f32) {
     embedded_asset!(app, "overlay.html");
     embedded_asset!(app, "note.html");
     embedded_asset!(app, "panel_header.html");
+    embedded_asset!(app, "runs.html");
     embedded_asset!(app, "overlay.css");
     let scale = OverlayScale::new(scale);
     if scale.0 != 1.0 {
@@ -262,6 +266,7 @@ pub(crate) fn install(app: &mut App, scale: f32) {
                 .before(bevy::ui::UiSystems::Prepare),
         )
         .add_systems(HarnessDispatch, run_actions.before(DispatchRun));
+    runs::install(app);
 }
 
 /// The overlay's font family: the bundled Iosevka Slab Mono Fixed that annotations use
@@ -446,7 +451,10 @@ fn read_signals(
                     .to_owned();
                 Action::Note(text)
             }
-            _ => continue,
+            name => match runs::RunsAction::from_signal(name, &signal.payload) {
+                Some(action) => Action::Runs(action),
+                None => continue,
+            },
         };
         overlay.actions.push(action);
     }
@@ -533,6 +541,7 @@ fn run_actions(world: &mut World) {
             Action::Toggle if world.resource::<Overlay>().open => close(world),
             Action::Toggle => open(world),
             Action::Close => close(world),
+            Action::Runs(action) => runs::act(world, action),
             Action::Pause => {
                 call(world, "game/time", json!({"action": "pause"}));
                 // The person paused it: closing leaves it paused.
@@ -634,6 +643,7 @@ fn close(world: &mut World) {
     for root in roots {
         world.entity_mut(root).despawn();
     }
+    runs::on_overlay_closed(world);
     let paused_it = {
         let mut overlay = world.resource_mut::<Overlay>();
         overlay.open = false;

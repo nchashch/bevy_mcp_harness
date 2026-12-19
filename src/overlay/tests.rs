@@ -6,7 +6,7 @@ use bevy::prelude::*;
 use bevy_markup::prelude::{ElementSignal, HtmlElement};
 use serde_json::{Value, json};
 
-use super::{AgentPanelUi, Overlay, check_panel_sources};
+use super::{AgentPanelUi, Overlay, check_panel_sources, runs::RunsView};
 use crate::brp::HarnessUi;
 use crate::dispatch::run;
 
@@ -527,4 +527,144 @@ fn overlay_scale_sizes_the_overlay() {
     assert_eq!(font_2, bevy::text::FontSize::Px(28.0));
     assert_eq!(super::OverlayScale::new(100.0).0, 4.0);
     assert_eq!(super::OverlayScale::new(f32::NAN).0, 1.0);
+}
+
+/// The Runs view lists this run and the finished one beside it, shows the finished run's
+/// notes and capture thumbnails (written into the embedded source), enlarges a capture, and
+/// packs the run into a `.tar.zst` beside it; this run can't be packed.
+#[test]
+fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
+    let runs = crate::brp::tests::test_run_dir().join("runs");
+    let old = runs.join("1000-15710");
+    std::fs::create_dir_all(old.join("captures")).unwrap();
+    std::fs::write(
+        old.join("run.json"),
+        json!({"app_name": "quest", "started_unix_ms": 1000, "ended_unix_ms": 61_000,
+               "frames": 3600, "exit": "success"})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        old.join("notes.jsonl"),
+        format!(
+            "{}\n",
+            json!({"frame": 40, "author": "human", "kind": "note", "text": "the gate opens early"})
+        ),
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(640, 360, image::Rgba([10, 200, 10, 255]))
+        .save(old.join("captures/1500-human-plain.png"))
+        .unwrap();
+    std::fs::write(old.join("captures/1500-human-plain.json"), "{}").unwrap();
+
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(runs.join("9999999999999-1"));
+    });
+    // A game's `ImagePlugin` registers the PNG loader the thumbnails load through; the
+    // render-less test app has none (the plugin itself would replace `Assets<Image>`).
+    app.register_asset_loader(bevy::image::ImageLoader::new(
+        bevy::image::CompressedImageFormats::NONE,
+    ));
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the Runs button", |app| {
+        element_center(app, "runs").is_some()
+    });
+    click(&mut app, "runs");
+    until(&mut app, "the finished run's row", |app| {
+        element_center(app, "run-1").is_some()
+    });
+    let context = app.world().resource::<RunsView>().context();
+    assert_eq!(context["count"], json!("2 runs"), "{context}");
+    assert_eq!(context["runs"][0]["end"], json!("running (this run)"));
+    assert_eq!(context["runs"][1]["end"], json!("ended"));
+    assert_eq!(context["runs"][1]["duration"], json!("1 min 00 s"));
+
+    click(&mut app, "run-1");
+    until(&mut app, "the thumbnail", |app| {
+        app.world().resource::<RunsView>().context()["detail"]["captures"][0]["thumb"].is_string()
+            && element_center(app, "thumb-0").is_some()
+    });
+    // bevy_markup draws an `<img>` inline in its text: an `InlineImage`, loaded from the
+    // embedded file the view wrote.
+    until(
+        &mut app,
+        "the thumbnail loaded into an inline image",
+        |app| {
+            let world = app.world_mut();
+            let images: Vec<Handle<Image>> = world
+                .query::<&bevy::ui::widget::InlineImage>()
+                .iter(world)
+                .map(|node| node.image.clone())
+                .collect();
+            let assets = world.resource::<Assets<Image>>();
+            images
+                .iter()
+                .filter_map(|handle| assets.get(handle))
+                .any(|image| image.width() == 154 && image.height() == 86)
+        },
+    );
+    let context = app.world().resource::<RunsView>().context();
+    let detail = &context["detail"];
+    assert_eq!(
+        detail["notes"][0]["text"],
+        json!("the gate opens early"),
+        "{detail}"
+    );
+    assert_eq!(detail["notes"][0]["frame"], json!(40));
+    assert_eq!(detail["captures"][0]["label"], json!("1500-human-plain"));
+    assert_eq!(detail["frames"], json!("3600"));
+    assert!(
+        detail["replay_hint"]
+            .as_str()
+            .unwrap()
+            .starts_with("Not recorded"),
+        "{detail}"
+    );
+
+    click(&mut app, "thumb-0");
+    until(&mut app, "the enlarged capture", |app| {
+        app.world().resource::<RunsView>().context()["enlarged"]["src"].is_string()
+    });
+    click(&mut app, "capture-back");
+    until(&mut app, "the detail again", |app| {
+        element_center(app, "run-pack").is_some()
+    });
+
+    click(&mut app, "run-pack");
+    until(&mut app, "the run is packed", |app| {
+        app.world().resource::<RunsView>().context()["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("Packed: "))
+    });
+    assert!(runs.join("1000-15710.tar.zst").exists());
+    let context = app.world().resource::<RunsView>().context();
+    assert_eq!(
+        context["detail"]["pack_label"],
+        json!("Pack again"),
+        "{context}"
+    );
+
+    click(&mut app, "run-0");
+    until(&mut app, "this run selected", |app| {
+        app.world().resource::<RunsView>().context()["runs"][0]["selected"] == json!(true)
+    });
+    click(&mut app, "run-pack");
+    let context = app.world().resource::<RunsView>().context();
+    assert!(
+        context["message"]
+            .as_str()
+            .unwrap()
+            .contains("still being written"),
+        "{context}"
+    );
+    assert!(!runs.join("9999999999999-1.tar.zst").exists());
+
+    press_key(&mut app, "F4");
+    frames(&mut app, 2);
+    assert!(
+        !app.world().resource::<RunsView>().open,
+        "closing the overlay closes the view"
+    );
+    let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }

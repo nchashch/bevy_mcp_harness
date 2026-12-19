@@ -889,7 +889,10 @@ in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
   whole session — their input, yours, every tool call and note — is in its `recording/`;
   `--replay <dir>` plays it back in the same build. Cite the run folder and frame in a
   report. Everything is uncompressed while the game runs; `scripts/pack-run.sh <run folder>`
-  makes it one `.tar.zst` to keep or send (about a tenth of the size).
+  makes it one `.tar.zst` to keep or send (about a tenth of the size). The person has the
+  same in the overlay's **Runs** view: every run with how it ended, its notes and captures,
+  Pack, and Replay (the game starts again replaying the selected recording — this game
+  exits, and your MCP session with it).
 
 ## 10. Practical flow summary
 

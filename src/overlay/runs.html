@@ -1,0 +1,61 @@
+<div class="bar">
+  <p class="title">Runs</p>
+  <p class="state">{{ count }} in {{ dir }}</p>
+</div>
+<div class="row">
+  <button id="runs-refresh" data-on-click="harness:runs-refresh">Refresh</button>
+  <button id="runs-close" data-on-click="harness:runs-close">Close</button>
+</div>
+{% if message %}<p class="hint">{{ message }}</p>{% endif %}
+<div class="runs-body">
+  <div class="runs-list">
+    {% for run in runs %}
+    <div id="run-{{ run.index }}" class="run{% if run.selected %} on{% endif %}" data-on-click="harness:runs-select" data-with='{"index": {{ run.index }}}'>
+      <p class="run-when">{{ run.started }}</p>
+      <p class="{{ run.end_class }}">{{ run.end }} · {{ run.duration }}</p>
+      <p class="state">{{ run.counts }}</p>
+    </div>
+    {% endfor %}
+  </div>
+  <div class="runs-detail">
+    {% if enlarged %}
+    <div class="row">
+      <button id="capture-back" data-on-click="harness:runs-shut">Back</button>
+      <p class="label">{{ enlarged.label }}</p>
+    </div>
+    {% if enlarged.src %}<img class="large" src="{{ enlarged.src }}">{% else %}<p class="hint">loading…</p>{% endif %}
+    {% elif detail %}
+    <p class="label">{{ detail.name }}</p>
+    <p class="state">{{ detail.app }} · {{ detail.started }} · {{ detail.duration }} · {{ detail.frames }} frames</p>
+    <p class="{{ detail.end_class }}">{{ detail.end }}</p>
+    {% if detail.calls %}<p class="state">{{ detail.calls }}</p>{% endif %}
+    {% if detail.log %}<p class="state">{{ detail.log }}</p>{% endif %}
+    <div class="row">
+      <button id="run-pack" data-on-click="harness:runs-pack">{{ detail.pack_label }}</button>
+      <button id="run-replay" data-on-click="harness:runs-replay">Replay</button>
+    </div>
+    {% if detail.pack_hint %}<p class="hint">{{ detail.pack_hint }}</p>{% endif %}
+    {% if detail.replay_hint %}<p class="hint">{{ detail.replay_hint }}</p>{% endif %}
+    <p class="label">Notes ({{ detail.notes_count }})</p>
+    {% for note in detail.notes %}
+    <div class="note">
+      <p class="state">frame {{ note.frame }} · {{ note.author }}{% if note.press %} · pressed a button{% endif %}</p>
+      <p>{{ note.text }}</p>
+    </div>
+    {% endfor %}
+    <p class="label">Captures ({{ detail.captures_count }})</p>
+    <div class="thumbs">
+      {% for capture in detail.captures %}
+      <div id="thumb-{{ capture.index }}" class="thumb" data-on-click="harness:runs-open" data-with='{"index": {{ capture.index }}}'>
+        {% if capture.thumb %}<img src="{{ capture.thumb }}">{% else %}<p class="hint">…</p>{% endif %}
+        <p class="state">{{ capture.label }}</p>
+      </div>
+      {% endfor %}
+    </div>
+    {% if detail.captures_more %}<p class="hint">and {{ detail.captures_more }} more in the folder</p>{% endif %}
+    <p class="state">{{ detail.dir }}</p>
+    {% else %}
+    <p class="hint">No runs yet.</p>
+    {% endif %}
+  </div>
+</div>

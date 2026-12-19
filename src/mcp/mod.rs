@@ -1077,10 +1077,34 @@ async fn serve_mcp(
             require_token,
         ));
     }
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", mcp_port)).await?;
+    let listener = bind_listener(mcp_port).await?;
     info!("mcp tool server listening on http://127.0.0.1:{mcp_port}/mcp");
     axum::serve(listener, router).await?;
     Ok(())
+}
+
+/// Set on a game the overlay started again to replay a run (`overlay/runs.rs`): the old
+/// game holds the port until it has exited, a moment after it started this one.
+pub(crate) const RELAUNCH_ENV: &str = "BEVY_MCP_HARNESS_RELAUNCHED";
+
+/// Binds the MCP port. A game started by the overlay's Replay retries for up to 10 s while
+/// the port is in use (its parent is exiting); any other game fails at once, so a stale
+/// process holding the port is reported, not waited for.
+async fn bind_listener(mcp_port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let relaunched = std::env::var_os(RELAUNCH_ENV).is_some();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match tokio::net::TcpListener::bind(("127.0.0.1", mcp_port)).await {
+            Err(error)
+                if relaunched
+                    && error.kind() == std::io::ErrorKind::AddrInUse
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 /// The `gamepad_input` tool's parameters — see `game/gamepad`'s doc comment for

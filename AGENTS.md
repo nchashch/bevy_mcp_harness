@@ -726,6 +726,26 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   on `harness:` signals from its own nodes. In Markdown a button must sit in a `<div>`: alone
   on a line it is inline HTML in a paragraph, and bevy_markup builds a paragraph as text —
   the button is gone without an error.
+- **The Runs view** (`src/overlay/runs.rs`, the overlay's Runs button; `src/run/list.rs`,
+  `src/run/pack.rs`): the run folders beside this one, newest first, read from their
+  `run.json` whenever the view opens or refreshes (no index: the folders are the record);
+  a run without a `summary` (this one, a crash) is summarized from its files. The selected
+  run's notes (≤ 200) and captures (≤ 60) are read then; each capture is decoded and scaled
+  on `AsyncComputeTaskPool` at the drawn width × `overlay_scale` and written into the
+  embedded source **beside the template** (`bevy_mcp_harness/overlay/runs/<gen>/<n>.png`,
+  named in the template as `runs/<gen>/<n>.png`: bevy_markup skips an `<img src>` with
+  `://` and draws `<img>` as an `InlineImage` in text), a new generation per selection (the
+  asset server caches by path), the previous one removed. **Pack** is a `tar` through
+  `zstd` 19 with at most two workers (a worker is ~120 MB; level-19 jobs are big enough that
+  more only help past ~100 MB) on a `run-pack` thread, to `<run>.tar.zst.tmp` then renamed;
+  never the run still being written. **Replay** needs a recording whose `session.json`
+  `build` equals this executable's (`build_id`, hashed once off the main thread); it
+  spawns `current_exe` with the same args minus `--record`/`--replay <dir>`, plus
+  `--replay <run>/recording` (`relaunch_args`) and `BEVY_MCP_HARNESS_RELAUNCHED=1`, then
+  writes `AppExit::Success`. Only with that variable does `serve_mcp` retry an `AddrInUse`
+  bind (100 ms, up to 10 s): otherwise a stale process holding the port is an error at once.
+  A host whose config doesn't read the flags (`from_env`) won't replay. Text from run
+  folders reaches the template through `{{ }}`, which escapes it.
 - **The overlay's look**: its own stylesheet (`src/overlay/overlay.css`, embedded) and the
   bundled Iosevka registered in `FontFamilies` as `bevy-mcp-harness-mono` — the game's
   `DefaultStylesheet` and fonts are untouched. The agent's panel gets the same stylesheet.
@@ -804,6 +824,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   or without the feature (cargo resolves optional path dependencies too), so CI and
   `cargo package` need it published first. bevy_markup has this crate only as a
   dev-dependency (no cycle).
+- `tar` 0.4 and `zstd` 0.14 (`zstdmt`), feature `overlay` only: the Runs view's Pack. zstd
+  builds the C library (`zstd-sys`); a build without `overlay` has neither.
 - `resvg` 0.50 (`text`, `system-fonts`; no `raster-images`) — the same line as bevy_markup's
   `svg` feature, so one copy when both are in a tree. Only `src/annotate.rs` uses it.
 - `image` 0.25 (`png` only) is the same line bevy_render pulls for screenshots — capture crops

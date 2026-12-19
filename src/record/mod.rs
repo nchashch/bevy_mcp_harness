@@ -41,6 +41,8 @@ use bevy::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+#[cfg(feature = "overlay")]
+pub(crate) use format::build_id;
 pub(crate) use format::{EntitySnapshot, Entry};
 
 use crate::brp::{EntityParam, PerClient, client_key, invalid_params, parse_params};
