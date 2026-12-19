@@ -55,10 +55,11 @@ The design history behind these changes lives in
   `run.json` says what ran (app, harness version, executable, arguments, pid, port) and
   when, and at exit how it ended (`exit`, `frames`, `ended_utc`; still `null` after a hard
   crash). `client_info` reports `run_dir`.
-- A recording's frames are compressed: `frames.jsonl.zst` (JSON Lines through zstd, flushed
-  once a second), about 3.6 MB an hour of play instead of 28. Measured against MessagePack,
-  postcard and bitcode, gzip, lz4 and other zstd levels by `scripts/recording-bench.sh`.
-  Older recordings (format 1) don't replay.
+- `scripts/pack-run.sh`: a finished run folder as one `<run>.tar.zst` (zstd -19), for
+  keeping or sending — a run writes uncompressed while the game plays. 10 hours of recording,
+  278 MB, pack to 28 MB in 13 s on 16 cores. `scripts/recording-bench.sh` measures the
+  alternatives (MessagePack, postcard, bitcode; gzip, lz4, zstd while recording) on a
+  generated playtest.
 - With `log_capture_layer`, the whole log of the run is written to its `log.txt`: every
   line that passes `LogPlugin`'s filter, uncut, with time and frame, including the lines
   logged before the harness started and the harness's own network targets that the `logs`

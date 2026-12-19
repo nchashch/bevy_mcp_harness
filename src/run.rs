@@ -11,6 +11,9 @@
 //!     └── recording/            with `--record`
 //! ```
 //!
+//! Everything is written uncompressed while the game plays; `scripts/pack-run.sh` compresses a
+//! finished folder into one `<run>.tar.zst` for keeping or sending.
+//!
 //! Captures and notes went to one `screenshots/` directory shared by every run, and a
 //! recording to `sessions/`: telling one playtest's files from another's took timestamps, and
 //! nothing could be handed over or deleted as one piece.

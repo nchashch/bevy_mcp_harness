@@ -37,12 +37,6 @@ fn call(app: &mut App, method: &str, params: serde_json::Value) {
         .unwrap_or_else(|err| panic!("{method}: {}", err.message));
 }
 
-/// The session's frames, decompressed.
-fn frames_text(dir: &Path) -> String {
-    let file = std::fs::File::open(dir.join(super::format::FRAMES_FILE)).unwrap();
-    String::from_utf8(zstd::stream::decode_all(file).unwrap()).unwrap()
-}
-
 fn session_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "bevy_mcp_harness_session_{name}_{}",
@@ -113,7 +107,7 @@ fn a_recorded_session_replays_to_the_same_state() {
     let dir = session_dir("same");
     let recorded = record(&dir);
     assert!(recorded > 0.0, "the walker walked: {recorded}");
-    let lines = frames_text(&dir);
+    let lines = std::fs::read_to_string(dir.join("frames.jsonl")).unwrap();
     assert_eq!(lines.lines().count(), 130, "a line per frame");
     assert!(
         lines.contains(r#""text":"walking""#),
@@ -136,20 +130,23 @@ fn a_recorded_session_replays_to_the_same_state() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A game killed outright leaves its frames stream cut short: it reads up to the last flush
-/// (once a second), every frame there whole and in order.
+/// A game killed while writing a line leaves it cut: the frames before it read, whole and in
+/// order.
 #[test]
-fn a_cut_recording_reads_to_its_last_flush() {
+fn a_cut_recording_reads_to_its_last_whole_line() {
     let dir = session_dir("cut");
     record(&dir);
-    let path = dir.join(super::format::FRAMES_FILE);
+    let path = dir.join("frames.jsonl");
     let whole = std::fs::read(&path).unwrap();
-    std::fs::write(&path, &whole[..whole.len() * 9 / 10]).unwrap();
+    let cut = whole.len() * 9 / 10;
+    assert_ne!(whole[cut - 1], b'\n', "the cut is inside a line");
+    std::fs::write(&path, &whole[..cut]).unwrap();
     let (_, frames) = super::format::read_session(&dir).unwrap();
-    assert!(
-        (super::recorder::FLUSH_EVERY as usize..130).contains(&frames.len()),
-        "{} frames",
-        frames.len()
+    let whole_lines = whole[..cut].iter().filter(|&&b| b == b'\n').count();
+    assert_eq!(
+        frames.len(),
+        whole_lines,
+        "every whole line, not the cut one"
     );
     assert!(frames.iter().enumerate().all(|(i, f)| f.frame == i as u64));
     let _ = std::fs::remove_dir_all(&dir);

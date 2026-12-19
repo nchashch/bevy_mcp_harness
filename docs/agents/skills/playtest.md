@@ -888,7 +888,8 @@ in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
   and skips the harness's network lines), `captures/`, `notes.jsonl`. With `--record`, the
   whole session — their input, yours, every tool call and note — is in its `recording/`;
   `--replay <dir>` plays it back in the same build. Cite the run folder and frame in a
-  report.
+  report. Everything is uncompressed while the game runs; `scripts/pack-run.sh <run folder>`
+  makes it one `.tar.zst` to keep or send (about a tenth of the size).
 
 ## 10. Practical flow summary
 

@@ -1,19 +1,19 @@
-//! The session directory: `session.json` (a [`SessionHeader`]) and `frames.jsonl.zst` (one
-//! [`FrameRecord`] per line, one line per frame, through a zstd stream).
+//! The session directory: `session.json` (a [`SessionHeader`]) and `frames.jsonl` (one
+//! [`FrameRecord`] per line, one line per frame).
 //!
 //! JSON Lines, so a recording can be read by hand and by any tool (a classifier reading it
-//! for review, ADR 0019): `zstdcat frames.jsonl.zst | jq`. Fields that are empty on most frames
-//! are left out of the line.
+//! for review, ADR 0019). Fields that are empty on most frames are left out of the line.
 //!
-//! Compressed because the size of a playtest's package is what a recording costs — encoding is
-//! a fraction of a microsecond a frame in every format tried. Measured on a generated playtest
-//! (`src/record/bench.rs`, `scripts/recording-bench.sh`; 10 h, 2.16 M frames): plain JSON
-//! Lines 28 MB an hour, this 3.6. A binary format gained little once compressed (postcard
-//! with the same compression, 3.1) for mirror types and a file no one can read; how often the
-//! stream is flushed mattered more than the format — flushed every frame, zstd made half the
-//! difference (7 MB an hour), since each flush ends a block. So the writer flushes once a
-//! second (`recorder::FLUSH_EVERY`): a game killed outright loses at most its last second; a
-//! clean exit or a panic finishes the stream. A stream cut short reads up to its last flush.
+//! Uncompressed while the game runs, and flushed every frame (`recorder.rs`): a crash loses at
+//! most the frame being written, and the game spends nothing on compression. A finished run
+//! folder is compressed whole for keeping or sending (`scripts/pack-run.sh`: tar through
+//! `zstd -19`). Measured on a generated playtest (`src/record/bench.rs`,
+//! `scripts/recording-bench.sh`; 10 h, 2.16 M frames, 278 MB of JSON Lines): `zstd -19` of the
+//! finished file makes 28 MB in 13 s on 16 cores, smaller than any format compressed while
+//! recording (zstd 9 in the writer: 36 MB, and ~80 MB of compressor memory in the game; zstd 19:
+//! 30 MB, ~215 MB). Encoding costs under 0.2 µs a frame in JSON as in any binary format tried
+//! (MessagePack, postcard, bitcode), and a binary format compressed came out at most 15 %
+//! smaller — not worth mirror types and a file no one can read.
 //!
 //! serde_json needs its `float_roundtrip` feature here: without it, a digest read back from
 //! the file was one ulp off the live value in about one run in five, and replay reported a
@@ -33,10 +33,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// The format this build writes and reads.
-pub(crate) const FORMAT_VERSION: u32 = 2;
-
-/// The frames file in a session directory.
-pub(crate) const FRAMES_FILE: &str = "frames.jsonl.zst";
+pub(crate) const FORMAT_VERSION: u32 = 1;
 
 #[derive(Serialize, Deserialize, Debug)]
 pub(crate) struct SessionHeader {
@@ -172,8 +169,8 @@ pub(crate) fn build_id() -> std::io::Result<String> {
     Ok(format!("{:016x}", hasher.finish()))
 }
 
-/// Reads a session directory. A stream cut short (the game was killed) reads to its last
-/// flush, and a truncated last line is dropped; the frames before it replay.
+/// Reads a session directory. A truncated last line (the game was killed while writing it)
+/// is dropped; the frames before it replay.
 pub(crate) fn read_session(dir: &Path) -> Result<(SessionHeader, Vec<FrameRecord>), String> {
     let header_path = dir.join("session.json");
     let header: SessionHeader = File::open(&header_path)
@@ -187,15 +184,13 @@ pub(crate) fn read_session(dir: &Path) -> Result<(SessionHeader, Vec<FrameRecord
             header.format
         ));
     }
-    let frames_path = dir.join(FRAMES_FILE);
-    let decoder = File::open(&frames_path)
-        .and_then(zstd::stream::read::Decoder::new)
-        .map_err(|err| format!("{}: {err}", frames_path.display()))?;
-    // A read error is the end of a cut stream: what came before it is whole.
-    let lines: Vec<String> = BufReader::new(decoder)
+    let frames_path = dir.join("frames.jsonl");
+    let file =
+        File::open(&frames_path).map_err(|err| format!("{}: {err}", frames_path.display()))?;
+    let lines: Vec<String> = BufReader::new(file)
         .lines()
-        .map_while(Result::ok)
-        .collect();
+        .collect::<Result<_, _>>()
+        .map_err(|err| format!("{}: {err}", frames_path.display()))?;
     let mut frames = Vec::with_capacity(lines.len());
     for (number, line) in lines.iter().enumerate() {
         match serde_json::from_str::<FrameRecord>(line) {

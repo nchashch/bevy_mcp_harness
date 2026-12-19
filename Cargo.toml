@@ -61,8 +61,7 @@ physics_debug = ["dep:avian3d", "avian3d/parry-f32", "bevy/bevy_gizmos"]
 physics_debug_f64 = ["dep:avian3d", "avian3d/parry-f64", "bevy/bevy_gizmos"]
 # Session recording and replay, and notes (`game/note`, `game/notes`): `src/record/`, ADR 0019.
 # `float_roundtrip`: a digest read back from the session must equal the live one bit for bit.
-# `zstd`: the frames are compressed as they are written (`src/record/format.rs`).
-record = ["serde_json/float_roundtrip", "dep:zstd"]
+record = ["serde_json/float_roundtrip"]
 # The in-game playtest overlay (F1) and the agent's panel, built with bevy_markup: `src/overlay/`,
 # ADR 0019. Records sessions too: a note belongs to a frame.
 overlay = ["record", "dep:bevy_markup", "bevy_markup/text-input"]
@@ -91,9 +90,6 @@ bevy = { version = "0.20", default-features = false, features = [
 # The `overlay` feature's panels (ADR 0019). A path dependency while the overlay is an
 # experiment on `feat/interactive`; bevy_markup has this crate only as a dev-dependency.
 bevy_markup = { path = "../bevy_markup", optional = true }
-# The `record` feature's frames file: JSON Lines through a zstd stream, chosen by measurement
-# (`scripts/recording-bench.sh`).
-zstd = { version = "0.14", default-features = false, optional = true }
 # At least 3.15: older versions' Streamable HTTP server caches tool schemas without a bound
 # (RUSTSEC-2026-0461). 3.15 is what the harness is tested with.
 rmcp = { version = "3.15", features = [
