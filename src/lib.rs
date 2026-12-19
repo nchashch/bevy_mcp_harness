@@ -647,6 +647,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     app.add_systems(Last, brp::plain_capture_runner);
 
     app.insert_resource(config.clone());
+    #[cfg_attr(not(feature = "record"), allow(unused_variables))]
     let run = run::install(app, config);
     app.init_resource::<brp::LastServedCapture>();
     app.init_resource::<brp::LastUiDump>();

@@ -43,6 +43,7 @@ pub(crate) struct RunPaths {
 
 impl RunPaths {
     /// The notes file (`game/note` appends to it).
+    #[cfg_attr(not(feature = "record"), allow(dead_code))]
     pub(crate) fn notes(&self) -> PathBuf {
         self.dir.join("notes.jsonl")
     }
