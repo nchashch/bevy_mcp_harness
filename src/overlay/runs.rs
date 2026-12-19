@@ -168,6 +168,10 @@ fn open_view(world: &mut World) {
                 Some(AsyncComputeTaskPool::get().spawn(async { crate::record::build_id().ok() }));
         }
     }
+    {
+        let mut overlay = world.resource_mut::<super::Overlay>();
+        overlay.select_before_runs = std::mem::take(&mut overlay.select);
+    }
     spawn_view(world);
     select(world, 0);
 }
@@ -182,6 +186,8 @@ fn close_view(world: &mut World) {
         world.entity_mut(root).despawn();
     }
     on_overlay_closed(world);
+    let mut overlay = world.resource_mut::<super::Overlay>();
+    overlay.select = std::mem::take(&mut overlay.select_before_runs);
 }
 
 /// The overlay closed, with the view's nodes: forget the selection and its images. A pack

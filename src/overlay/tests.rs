@@ -898,16 +898,13 @@ fn report_the_window_under_the_pointer(
     ));
 }
 
-/// Select mode in a game without a mesh picking backend (the test app adds none, like
-/// `physics_3d`): a click on a mesh selects it by the overlay's own ray cast, and a click on
-/// empty space selects nothing — not the window, which bevy_picking reports under every
-/// pointer and was once the only thing select mode could select.
-#[test]
-fn select_mode_selects_meshes_without_a_picking_backend() {
+/// A render-less app with a camera looking at a 2×2×2 mesh named `barrel` at `at`, the
+/// overlay open and select mode on. Without a mesh picking backend, like `physics_3d`; in a
+/// window, bevy_picking's window backend reports the window under the pointer, behind
+/// everything else — the test's pointer is on an offscreen image, where it reports nothing,
+/// so the test reports the window itself, the same way.
+fn barrel_scene(at: Vec3) -> (App, Entity) {
     let mut app = app();
-    // In a window, bevy_picking's window backend reports the window under the pointer,
-    // behind everything else; the test's pointer is on an offscreen image, where it reports
-    // nothing — so the test reports the window itself, the same way.
     app.add_systems(
         PreUpdate,
         report_the_window_under_the_pointer.in_set(bevy::picking::PickingSystems::Backend),
@@ -920,13 +917,14 @@ fn select_mode_selects_meshes_without_a_picking_backend() {
     let eye = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
     app.world_mut()
         .spawn((Camera3d::default(), eye, GlobalTransform::from(eye)));
+    let place = Transform::from_translation(at);
     let target = app
         .world_mut()
         .spawn((
             Name::new("barrel"),
             Mesh3d(mesh),
-            Transform::default(),
-            GlobalTransform::default(),
+            place,
+            GlobalTransform::from(place),
         ))
         .id();
     frames(&mut app, 3);
@@ -938,24 +936,91 @@ fn select_mode_selects_meshes_without_a_picking_backend() {
     until(&mut app, "select mode", |app| {
         app.world().resource::<Overlay>().select
     });
+    (app, target)
+}
 
-    // The corner, away from the overlay (top right) and the mesh (the middle).
-    let press_at = |app: &mut App, x: f32, y: f32| {
+/// A left click on the game at `(x, y)` (physical pixels).
+fn press_at(app: &mut App, x: f32, y: f32) {
+    call(
+        app,
+        "game/mouse",
+        json!({"input": "move_to", "x": x, "y": y}),
+    );
+    frames(app, 2);
+    for pressed in [true, false] {
         call(
             app,
             "game/mouse",
-            json!({"input": "move_to", "x": x, "y": y}),
+            json!({"input": "button", "button": "Left", "pressed": pressed}),
         );
         frames(app, 2);
-        for pressed in [true, false] {
-            call(
-                app,
-                "game/mouse",
-                json!({"input": "button", "button": "Left", "pressed": pressed}),
-            );
-            frames(app, 2);
-        }
+    }
+}
+
+/// Select mode is off while the Runs view is open — a click beside the view on the mesh
+/// selects nothing and nothing is outlined under the pointer — and back on when the view
+/// closes. Select while the view is open closes it and selects again.
+#[test]
+fn select_mode_is_off_while_the_runs_view_is_open() {
+    // Right of the Runs panel (x ≤ 732) and below the controls: about (978, 545).
+    let (mut app, target) = barrel_scene(Vec3::new(3.5, -1.5, 0.0));
+    let barrel = Vec2::new(978.0, 545.0);
+    click(&mut app, "runs");
+    until(&mut app, "the Runs view", |app| {
+        element_center(app, "runs-close").is_some()
+    });
+    assert!(
+        !app.world().resource::<Overlay>().select,
+        "off while browsing runs"
+    );
+    press_at(&mut app, barrel.x, barrel.y);
+    assert!(
+        app.world().resource::<Overlay>().selected.is_empty(),
+        "a click while browsing runs selects nothing"
+    );
+    let outlines = |app: &mut App| {
+        let world = app.world_mut();
+        let layer = world
+            .query_filtered::<Entity, With<super::OutlineLayer>>()
+            .iter(world)
+            .next()
+            .unwrap();
+        world
+            .get::<Children>(layer)
+            .map_or(0, |children| children.len())
     };
+    assert_eq!(outlines(&mut app), 0, "no hover box while browsing runs");
+
+    click(&mut app, "runs-close");
+    until(&mut app, "select mode again", |app| {
+        app.world().resource::<Overlay>().select
+    });
+    press_at(&mut app, barrel.x, barrel.y);
+    assert_eq!(
+        app.world().resource::<Overlay>().selected,
+        [target],
+        "selects again"
+    );
+    assert_eq!(outlines(&mut app), 1, "the selected barrel's box");
+
+    click(&mut app, "runs");
+    until(&mut app, "the Runs view", |app| {
+        element_center(app, "runs-close").is_some()
+    });
+    click(&mut app, "select");
+    until(&mut app, "the Runs view closed, selecting", |app| {
+        !app.world().resource::<super::runs::RunsView>().open
+            && app.world().resource::<Overlay>().select
+    });
+}
+
+/// Select mode in a game without a mesh picking backend (the test app adds none, like
+/// `physics_3d`): a click on a mesh selects it by the overlay's own ray cast, and a click on
+/// empty space selects nothing — not the window, which bevy_picking reports under every
+/// pointer and was once the only thing select mode could select.
+#[test]
+fn select_mode_selects_meshes_without_a_picking_backend() {
+    let (mut app, target) = barrel_scene(Vec3::ZERO);
     press_at(&mut app, 40.0, 760.0);
     assert_eq!(
         app.world().resource::<Overlay>().selected,

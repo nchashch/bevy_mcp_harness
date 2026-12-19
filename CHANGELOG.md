@@ -63,7 +63,8 @@ The design history behind these changes lives in
   own; not the run still being written) and **Replay** (the game starts again with the
   same flags and `--replay <run>/recording`, and this one exits; only a recording made by
   this build). A game started by Replay waits up to 10 s for the MCP port its parent is
-  releasing. The list and the selected run scroll, each with a scrollbar (wheel, drag the
+  releasing. Select mode is off while the view is open, and back when it closes. The list
+  and the selected run scroll, each with a scrollbar (wheel, drag the
   thumb, or click the track).
 - The overlay's select mode works in a game without mesh picking (`physics_3d`): it casts
   its own ray at the meshes under the pointer. It selected the window there — bevy_picking

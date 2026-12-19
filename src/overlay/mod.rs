@@ -126,6 +126,10 @@ enum Action {
 struct Overlay {
     open: bool,
     select: bool,
+    /// Select mode was on when the Runs view opened: closing the view turns it back on.
+    /// While the view is open select mode is off — a click while browsing runs selected
+    /// what was behind the pointer, and the hover box followed the cursor over the list.
+    select_before_runs: bool,
     selected: Vec<Entity>,
     /// The overlay paused the game when it opened: closing resumes it.
     paused_it: bool,
@@ -558,6 +562,11 @@ fn run_actions(world: &mut World) {
             Action::Step => {
                 call(world, "game/time", json!({"action": "step", "frames": 1}));
             }
+            Action::Select if world.resource::<runs::RunsView>().open => {
+                // Select while browsing runs: back to the game, selecting.
+                runs::act(world, runs::RunsAction::Close);
+                world.resource_mut::<Overlay>().select = true;
+            }
             Action::Select => {
                 let mut overlay = world.resource_mut::<Overlay>();
                 overlay.select = !overlay.select;
@@ -652,6 +661,7 @@ fn close(world: &mut World) {
         let mut overlay = world.resource_mut::<Overlay>();
         overlay.open = false;
         overlay.select = false;
+        overlay.select_before_runs = false;
         std::mem::take(&mut overlay.paused_it)
     };
     world.resource_mut::<AgentPanel>().shown = 0;
