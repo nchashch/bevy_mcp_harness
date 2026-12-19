@@ -112,15 +112,20 @@ textarea:focus-visible {
 }
 
 /* A scrolling area and its scrollbar side by side; the row stretches both to the body's
-   height, which the area's content then overflows. */
+   height, which the area's content then overflows. The area takes `min-width: 0`: a flex
+   item is otherwise at least as wide as its content, and a long line in a run's card (with
+   errors, recorded, packed) widened the list past its pane, over its own scrollbar — the
+   track stayed where the pane put it, under the detail. */
 .scroll-pane {
   flex-direction: row;
   gap: 4px;
   min-height: 0;
+  min-width: 0;
 }
 
 .runs-list-pane {
   width: 266px;
+  flex-shrink: 0;
 }
 
 .runs-detail-pane {
@@ -132,6 +137,9 @@ textarea:focus-visible {
 
 .runs-list {
   flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 0;
   gap: 4px;
   overflow-y: scroll;
   min-height: 0;
@@ -230,6 +238,7 @@ textarea:focus-visible {
   width: 154px;
 }
 
+/* The detail column's width: a fixed size ran past it at a large overlay scale. */
 img.large {
-  width: 400px;
+  width: 100%;
 }

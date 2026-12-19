@@ -687,13 +687,20 @@ fn the_runs_list_scrolls_with_a_scrollbar() {
     for n in 0..40u64 {
         let dir = runs.join(format!("{}-15710", 1000 + n));
         std::fs::create_dir_all(&dir).unwrap();
+        // The newest finished run has the longest card line: errors, recorded, packed.
+        let summary = (n == 39).then(|| {
+            json!({"notes": 12, "note_lines": [], "captures": 30, "annotations": 0,
+                   "recorded": true, "log": {"warnings": 4, "errors": 17}})
+        });
         std::fs::write(
             dir.join("run.json"),
-            json!({"started_unix_ms": 1000 + n, "ended_unix_ms": 2000 + n, "exit": "success"})
-                .to_string(),
+            json!({"started_unix_ms": 1000 + n, "ended_unix_ms": 2000 + n, "exit": "success",
+                   "summary": summary})
+            .to_string(),
         )
         .unwrap();
     }
+    std::fs::write(runs.join("1039-15710.tar.zst"), "").unwrap();
     let mut app = crate::brp::tests::no_render_app_with(|config| {
         config.run_dir = Some(runs.join("9999999999999-1"));
     });
@@ -719,6 +726,30 @@ fn the_runs_list_scrolls_with_a_scrollbar() {
     assert!(
         !scrollbar(&app, "runs-detail").unwrap().show,
         "the detail fits"
+    );
+
+    // The list stays left of its scrollbar, and the scrollbar left of the detail: a long
+    // card line once widened the list over its track (a flex item's automatic minimum width).
+    let rect = |app: &mut App, find: &dyn Fn(&HtmlElement) -> bool| {
+        let world = app.world_mut();
+        let mut query =
+            world.query::<(&HtmlElement, &bevy::ui::UiGlobalTransform, &ComputedNode)>();
+        query
+            .iter(world)
+            .find(|(element, _, node)| find(element) && node.size() != Vec2::ZERO)
+            .map(|(_, transform, node)| Rect::from_center_size(transform.translation, node.size()))
+            .unwrap()
+    };
+    let list = rect(&mut app, &|e| e.id.as_deref() == Some("runs-list"));
+    let track = rect(&mut app, &|e| e.classes.iter().any(|c| c == "scrollbar"));
+    let detail = rect(&mut app, &|e| e.id.as_deref() == Some("runs-detail"));
+    assert!(
+        list.max.x <= track.min.x,
+        "list {list:?} over its track {track:?}"
+    );
+    assert!(
+        track.max.x <= detail.min.x,
+        "track {track:?} under the detail {detail:?}"
     );
 
     let list = element_center(&mut app, "run-2").unwrap();

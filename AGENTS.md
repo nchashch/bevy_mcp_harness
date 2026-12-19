@@ -752,7 +752,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   data-target="<id>"` is a track whose `.scroll-thumb` position the template takes from
   `scroll["<id>"]`, measured each frame into `Scrollbars`; dragging the thumb and pressing
   the track scroll. bevy_markup has no scrollbars of its own (its demo's are app code), and
-  its element names are global — hence the `harness-` prefix.
+  its element names are global — hence the `harness-` prefix. A scrolling area beside its
+  track needs `min-width: 0`: a flex item is at least as wide as its content, and a long run
+  card widened the list over its own track, which then sat under the detail. The view's
+  root has left and right insets with a `max-width` of 720 px × scale, so it stays in the
+  window; the enlarged capture is `width: 100%` of the detail column.
 - **The overlay's look**: its own stylesheet (`src/overlay/overlay.css`, embedded) and the
   bundled Iosevka registered in `FontFamilies` as `bevy-mcp-harness-mono` — the game's
   `DefaultStylesheet` and fonts are untouched. The agent's panel gets the same stylesheet.

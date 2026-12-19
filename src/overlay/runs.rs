@@ -31,10 +31,12 @@ const MAX_THUMBNAILS: usize = 60;
 /// The most notes a run's detail shows, and the longest note text shown.
 const MAX_NOTES: usize = 200;
 const MAX_NOTE_CHARS: usize = 2000;
-/// Thumbnail and enlarged widths in pixels, before the overlay's scale (`overlay.css` draws
-/// them at these widths: keep them equal).
+/// The thumbnail width in pixels, before the overlay's scale (`overlay.css` draws them at
+/// this width: keep them equal).
 const THUMB_WIDTH: u32 = 154;
-const LARGE_WIDTH: u32 = 400;
+/// The enlarged capture's decoded width, before the scale: the panel's widest detail column
+/// (`overlay.css` draws it at the column's width, never larger than this).
+const LARGE_WIDTH: u32 = 720;
 
 #[derive(Debug, Clone)]
 pub(super) enum RunsAction {
@@ -219,8 +221,11 @@ fn spawn_view(world: &mut World) {
                 top: scale.px(12.0),
                 bottom: scale.px(12.0),
                 left: scale.px(12.0),
-                width: scale.px(720.0),
+                // Within the window: at a large scale, 720 px × scale ran off its edge.
+                right: scale.px(12.0),
+                max_width: scale.px(720.0),
                 flex_direction: FlexDirection::Column,
+                overflow: Overflow::clip(),
                 ..default()
             },
         ))
