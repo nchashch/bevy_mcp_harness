@@ -166,6 +166,116 @@ struct AgentPanel {
     seen: u64,
 }
 
+/// The controls column (the controls, the note box, the agent's panel), top right.
+#[derive(Component)]
+struct ControlsColumn;
+
+/// The controls column's width, the Runs view's widest and narrowest beside it, and the margin
+/// around the panels, in pixels before the overlay's scale.
+const CONTROLS_WIDTH: f32 = 400.0;
+const RUNS_WIDTH: f32 = 720.0;
+const RUNS_MIN_WIDTH: f32 = 480.0;
+const MARGIN: f32 = 12.0;
+/// Below this width (× scale) the Runs view stacks its list above the run.
+const RUNS_SIDE_BY_SIDE: f32 = 580.0;
+
+/// Where the panels go in a viewport of `viewport` logical pixels.
+#[derive(Debug, PartialEq)]
+pub(super) struct PanelLayout {
+    /// The controls column's width and tallest: never larger than the window less its
+    /// margins (it scrolls past that).
+    pub(super) controls_width: f32,
+    pub(super) controls_max_height: f32,
+    /// The Runs view's right inset and its widest.
+    pub(super) runs_right: f32,
+    pub(super) runs_max_width: f32,
+}
+
+/// The panels' layout. The Runs view sits left of the controls when at least
+/// [`RUNS_MIN_WIDTH`] fits there, up to [`RUNS_WIDTH`]; otherwise it takes the whole width,
+/// over the controls. A fixed-width Runs view half-covered the controls in any window under
+/// ~1150 px (at scale 1), and at a large scale the controls ran off a small window's left
+/// edge.
+pub(super) fn panel_layout(viewport: Vec2, scale: f32) -> PanelLayout {
+    let margin = MARGIN * scale;
+    let controls_width = (CONTROLS_WIDTH * scale)
+        .min(viewport.x - 2.0 * margin)
+        .max(0.0);
+    let controls_max_height = (viewport.y - 2.0 * margin).max(0.0);
+    let beside = viewport.x - 3.0 * margin - controls_width;
+    if beside >= RUNS_MIN_WIDTH * scale {
+        PanelLayout {
+            controls_width,
+            controls_max_height,
+            runs_right: 2.0 * margin + controls_width,
+            runs_max_width: beside.min(RUNS_WIDTH * scale),
+        }
+    } else {
+        PanelLayout {
+            controls_width,
+            controls_max_height,
+            runs_right: margin,
+            runs_max_width: (viewport.x - 2.0 * margin).max(0.0),
+        }
+    }
+}
+
+/// The overlay's viewport in logical pixels: the default UI camera's, else the primary
+/// window's.
+fn overlay_viewport(
+    cameras: &Query<(&Camera, Has<bevy::ui::IsDefaultUiCamera>)>,
+    windows: &Query<&Window, With<PrimaryWindow>>,
+) -> Option<Vec2> {
+    let camera = cameras
+        .iter()
+        .filter(|(camera, _)| camera.is_active)
+        .max_by_key(|(camera, is_default)| (*is_default, camera.order))
+        .and_then(|(camera, _)| camera.logical_viewport_size());
+    camera.or_else(|| {
+        windows
+            .single()
+            .ok()
+            .map(|window| Vec2::new(window.width(), window.height()))
+    })
+}
+
+/// Places the controls column and the Runs view for the viewport, every frame (a window can
+/// be resized at any time); only real changes are written.
+fn place_panels(
+    scale: Res<OverlayScale>,
+    cameras: Query<(&Camera, Has<bevy::ui::IsDefaultUiCamera>)>,
+    windows: Query<&Window, With<PrimaryWindow>>,
+    mut controls: Query<&mut Node, (With<ControlsColumn>, Without<runs::RunsRoot>)>,
+    mut runs: Query<&mut Node, (With<runs::RunsRoot>, Without<ControlsColumn>)>,
+    mut view: ResMut<runs::RunsView>,
+) {
+    let Some(viewport) = overlay_viewport(&cameras, &windows) else {
+        return;
+    };
+    let layout = panel_layout(viewport, scale.0);
+    for mut node in &mut controls {
+        let (width, max_height) = (
+            Val::Px(layout.controls_width),
+            Val::Px(layout.controls_max_height),
+        );
+        if node.width != width || node.max_height != max_height {
+            node.width = width;
+            node.max_height = max_height;
+        }
+    }
+    for mut node in &mut runs {
+        let (right, max_width) = (Val::Px(layout.runs_right), Val::Px(layout.runs_max_width));
+        if node.right != right || node.max_width != max_width {
+            node.right = right;
+            node.max_width = max_width;
+        }
+    }
+    let narrow = layout.runs_max_width < RUNS_SIDE_BY_SIDE * scale.0;
+    if view.narrow != narrow {
+        view.narrow = narrow;
+    }
+}
+
 /// The overlay's size factor ([`McpHarnessConfig::overlay_scale`](crate::McpHarnessConfig)),
 /// clamped: its stylesheet's lengths and the sizes set here are multiplied by it.
 #[derive(Resource, Clone, Copy)]
@@ -231,6 +341,7 @@ pub(crate) fn install(app: &mut App, scale: f32) {
     embedded_asset!(app, "note.html");
     embedded_asset!(app, "panel_header.html");
     embedded_asset!(app, "runs.html");
+    embedded_asset!(app, "capture.html");
     embedded_asset!(app, "overlay.css");
     let scale = OverlayScale::new(scale);
     if scale.0 != 1.0 {
@@ -263,6 +374,7 @@ pub(crate) fn install(app: &mut App, scale: f32) {
             (
                 (update_controls, show_panel, show_notice).before(HtmlUiSystems::Render),
                 mark_overlay_nodes.after(HtmlUiSystems::Build),
+                place_panels.before(bevy::ui::UiSystems::Layout),
                 hide_for_capture.before(VisibilitySystems::VisibilityPropagate),
             ),
         )
@@ -693,15 +805,22 @@ fn spawn_overlay(world: &mut World) {
         Pickable::IGNORE,
     ));
     world
-        .spawn(ui_root(Node {
-            position_type: PositionType::Absolute,
-            top: scale.px(12.0),
-            right: scale.px(12.0),
-            width: scale.px(400.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: scale.px(8.0),
-            ..default()
-        }))
+        .spawn((
+            ui_root(Node {
+                position_type: PositionType::Absolute,
+                top: scale.px(12.0),
+                right: scale.px(12.0),
+                width: scale.px(CONTROLS_WIDTH),
+                flex_direction: FlexDirection::Column,
+                row_gap: scale.px(8.0),
+                // Taller than the window (a small one, a large scale, a long agent panel):
+                // capped by `place_panels`, and the wheel scrolls it.
+                overflow: Overflow::scroll_y(),
+                ..default()
+            }),
+            ControlsColumn,
+            bevy::ui_widgets::ScrollArea,
+        ))
         .with_children(|root| {
             root.spawn((
                 Controls,
@@ -709,8 +828,10 @@ fn spawn_overlay(world: &mut World) {
                 HtmlUi::new(assets.load("embedded://bevy_mcp_harness/overlay/overlay.html")),
                 stylesheet.clone(),
                 TemplateContext::new(),
+                // Full size in a capped column: it scrolls instead of squashing them.
                 Node {
                     flex_direction: FlexDirection::Column,
+                    flex_shrink: 0.0,
                     ..default()
                 },
             ));
@@ -721,6 +842,7 @@ fn spawn_overlay(world: &mut World) {
                 stylesheet.clone(),
                 Node {
                     flex_direction: FlexDirection::Column,
+                    flex_shrink: 0.0,
                     ..default()
                 },
             ));
@@ -730,6 +852,7 @@ fn spawn_overlay(world: &mut World) {
                 Node {
                     flex_direction: FlexDirection::Column,
                     row_gap: scale.px(4.0),
+                    flex_shrink: 0.0,
                     ..default()
                 },
             ));

@@ -7,7 +7,9 @@
 //! - `--no-render` — no GPU, no window, no screenshots (`tests/demos.rs`, CI).
 //!
 //! `--mcp-port` moves the listener and `--no-listener` opens none
-//! (`McpHarnessConfig::from_env`).
+//! (`McpHarnessConfig::from_env`). `--size <w>x<h>` sizes the window or the offscreen target
+//! (default 1280x800, which the walkthroughs' coordinates assume): checking a layout, such
+//! as the playtest overlay's, at another resolution.
 use std::time::Duration;
 
 use bevy::app::{ScheduleRunnerPlugin, TaskPoolPlugin};
@@ -46,6 +48,23 @@ pub fn mode() -> Mode {
     }
 }
 
+/// `--size <w>x<h>`, else [`DEFAULT_OFFSCREEN_SIZE`]. A malformed size is an error at start.
+pub fn size() -> UVec2 {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(value) = args
+        .iter()
+        .position(|arg| arg == "--size")
+        .and_then(|i| args.get(i + 1))
+    else {
+        return DEFAULT_OFFSCREEN_SIZE;
+    };
+    let parsed = value
+        .split_once('x')
+        .and_then(|(w, h)| Some(UVec2::new(w.parse().ok()?, h.parse().ok()?)))
+        .filter(|size| size.x >= 64 && size.y >= 64 && size.x <= 8192 && size.y <= 8192);
+    parsed.unwrap_or_else(|| panic!("--size {value}: expected <width>x<height>, 64 to 8192"))
+}
+
 /// The app with the harness added; `customize` sets the game's hooks (`state_snapshot`, …).
 /// `title` names the window.
 pub fn host_app(title: &str, customize: impl FnOnce(&mut McpHarnessConfig)) -> App {
@@ -59,7 +78,7 @@ pub fn host_app(title: &str, customize: impl FnOnce(&mut McpHarnessConfig)) -> A
         app.add_plugins(DefaultPlugins.set(log_plugin()).set(WindowPlugin {
             primary_window: Some(Window {
                 title: title.to_owned(),
-                resolution: (DEFAULT_OFFSCREEN_SIZE.x, DEFAULT_OFFSCREEN_SIZE.y).into(),
+                resolution: (size().x, size().y).into(),
                 ..default()
             }),
             ..default()
@@ -128,7 +147,7 @@ pub fn host_app(title: &str, customize: impl FnOnce(&mut McpHarnessConfig)) -> A
         1.0 / 60.0,
     )));
     let config = McpHarnessConfig {
-        offscreen: bevy_mcp_harness::OffscreenMode::Owned(DEFAULT_OFFSCREEN_SIZE),
+        offscreen: bevy_mcp_harness::OffscreenMode::Owned(size()),
         no_render: mode == Mode::NoRender,
         ..McpHarnessConfig::from_env()
     };

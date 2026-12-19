@@ -1,6 +1,6 @@
 <div class="bar">
   <p class="title">Runs</p>
-  <p class="state">{{ count }} in {{ dir }}</p>
+  <p class="state">{{ count }}{% if not narrow %} in {{ dir }}{% endif %}</p>
 </div>
 <div class="row">
   <button id="runs-refresh" data-on-click="harness:runs-refresh">Refresh</button>
@@ -12,8 +12,8 @@
   <div class="scroll-thumb{% if bar.dragging %} dragging{% endif %}" style="top: {{ bar.top }}%; height: {{ bar.height }}%"></div>
 </div>
 {%- endmacro %}
-<div class="runs-body">
-  <div class="scroll-pane runs-list-pane">
+<div class="runs-body{% if narrow %} narrow{% endif %}">
+  <div class="scroll-pane runs-list-pane{% if narrow %} narrow{% endif %}">
   <div id="runs-list" class="runs-list" is="harness-scroll">
     {% for run in runs %}
     <div id="run-{{ run.index }}" class="run{% if run.selected %} on{% endif %}" data-on-click="harness:runs-select" data-with='{"index": {{ run.index }}}'>
@@ -25,15 +25,9 @@
   </div>
   {{ scrollbar("runs-list", scroll["runs-list"]) }}
   </div>
-  <div class="scroll-pane runs-detail-pane">
+  <div class="scroll-pane runs-detail-pane{% if narrow %} narrow{% endif %}">
   <div id="runs-detail" class="runs-detail" is="harness-scroll">
-    {% if enlarged %}
-    <div class="row">
-      <button id="capture-back" data-on-click="harness:runs-shut">Back</button>
-      <p class="label">{{ enlarged.label }}</p>
-    </div>
-    {% if enlarged.src %}<img class="large" src="{{ enlarged.src }}">{% else %}<p class="hint">loading…</p>{% endif %}
-    {% elif detail %}
+    {% if detail %}
     <p class="label">{{ detail.name }}</p>
     <p class="state">{{ detail.app }} · {{ detail.started }} · {{ detail.duration }} · {{ detail.frames }} frames</p>
     <p class="{{ detail.end_class }}">{{ detail.end }}</p>

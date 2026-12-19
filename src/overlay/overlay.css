@@ -24,6 +24,18 @@ strong {
   gap: 8px;
 }
 
+/* The state beside a title wraps (a runs folder's path, a long frame line) instead of
+   pushing the bar past its panel: containers here default to `flex-shrink: 0`. Its least
+   width is its longest word (`runs::breakable` keeps words short): with `min-width: 0` it
+   shrank to nothing in a small window. */
+.bar {
+  flex-wrap: wrap;
+}
+
+.bar .state {
+  flex-shrink: 1;
+}
+
 .title {
   color: #f0b429;
   font-weight: bold;
@@ -92,7 +104,10 @@ textarea {
   border: 1px solid #3a4a5a;
   border-radius: 4px;
   padding: 4px 8px;
-  width: 340px;
+  /* As wide as the note box, at any overlay scale: a fixed 340 px ran out of the column when
+     the column shrank to a small window (and `width: 100%` resolves past the box's
+     padding). */
+  align-self: stretch;
 }
 
 textarea:focus-visible {
@@ -126,6 +141,24 @@ textarea:focus-visible {
 .runs-list-pane {
   width: 266px;
   flex-shrink: 0;
+}
+
+/* A narrow Runs view (`narrow`, set by `place_panels` below ~580 px × scale): the list above
+   the run, two fifths of the height to three. Side by side, the list's 266 px left the run's
+   detail a sliver, and its scrollbar ran out of the panel. */
+.runs-body.narrow {
+  flex-direction: column;
+}
+
+.runs-list-pane.narrow {
+  width: auto;
+  flex-shrink: 1;
+  flex-grow: 2;
+  flex-basis: 0;
+}
+
+.runs-detail-pane.narrow {
+  flex-grow: 3;
 }
 
 .runs-detail-pane {
@@ -238,7 +271,36 @@ textarea:focus-visible {
   width: 154px;
 }
 
-/* The detail column's width: a fixed size ran past it at a large overlay scale. */
-img.large {
-  width: 100%;
+/* The capture modal (`capture.html`): a bar, then the capture centred in the rest of the
+   window; its size is set inline, fitted to the window (`overlay/runs.rs` `fit`). */
+/* Wraps in a narrow window: the title shrinks to its longest word, the buttons go on the
+   next line (they ran off a portrait window's edge). */
+.modal-bar {
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 0px 0px 8px 0px;
+}
+
+.modal-title {
+  flex-grow: 1;
+  flex-shrink: 1;
+  color: #7fdbff;
+}
+
+/* Its size is the room the capture is fitted to: basis 0 and shrinkable, so the capture in
+   it never makes it grow. */
+.modal-image {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+.modal-hint {
+  color: #8b949e;
+  padding: 8px 0px 0px 0px;
 }

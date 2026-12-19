@@ -556,6 +556,10 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         .save(old.join("captures/1500-human-plain.png"))
         .unwrap();
     std::fs::write(old.join("captures/1500-human-plain.json"), "{}").unwrap();
+    image::RgbaImage::from_pixel(640, 360, image::Rgba([10, 10, 200, 255]))
+        .save(old.join("captures/1501-human-depth.png"))
+        .unwrap();
+    std::fs::write(old.join("captures/1501-human-depth.json"), "{}").unwrap();
 
     let mut app = crate::brp::tests::no_render_app_with(|config| {
         config.run_dir = Some(runs.join("9999999999999-1"));
@@ -612,7 +616,7 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         "{detail}"
     );
     assert_eq!(detail["notes"][0]["frame"], json!(40));
-    assert_eq!(detail["captures"][0]["label"], json!("1500-human-plain"));
+    assert_eq!(plain(&detail["captures"][0]["label"]), "1500-human-plain");
     assert_eq!(detail["frames"], json!("3600"));
     assert!(
         detail["replay_hint"]
@@ -622,13 +626,87 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         "{detail}"
     );
 
+    // A thumbnail opens the capture in the modal, fitted to the room its area has (the
+    // window less the modal's padding, bar and hint), at the capture's aspect.
     click(&mut app, "thumb-0");
-    until(&mut app, "the enlarged capture", |app| {
-        app.world().resource::<RunsView>().context()["enlarged"]["src"].is_string()
+    until(&mut app, "the capture in the modal", |app| {
+        super::runs::modal_context(app.world_mut())
+            .is_some_and(|context| context["src"].is_string())
+            && element_center(app, "capture-close").is_some()
     });
-    click(&mut app, "capture-back");
+    let modal = super::runs::modal_context(app.world_mut()).unwrap();
+    assert_eq!(plain(&modal["label"]), "1500-human-plain", "{modal}");
+    let area = {
+        let world = app.world_mut();
+        let mut query = world.query::<(&HtmlElement, &ComputedNode)>();
+        query
+            .iter(world)
+            .find(|(element, _)| element.id.as_deref() == Some("capture-image"))
+            .map(|(_, node)| node.size())
+            .unwrap()
+    };
+    let (width, height) = (
+        modal["width"].as_f64().unwrap() as f32,
+        modal["height"].as_f64().unwrap() as f32,
+    );
+    assert!(
+        (width / height - 640.0 / 360.0).abs() < 0.01,
+        "{width} × {height}"
+    );
+    assert!(
+        width <= area.x && height <= area.y,
+        "{width} × {height} in {area}"
+    );
+    assert!(
+        width >= area.x - 1.0 || height >= area.y - 1.0,
+        "fills the area one way: {width} × {height} in {area}"
+    );
+    assert!(
+        width > 1000.0,
+        "near the window's size, not a panel's: {width}"
+    );
+    assert_eq!(
+        (modal["position"].clone(), modal["count"].clone()),
+        (json!(1), json!(2))
+    );
+    until(
+        &mut app,
+        "the capture drawn at its full decoded size",
+        |app| {
+            let world = app.world_mut();
+            let images: Vec<Handle<Image>> = world
+                .query::<&bevy::ui::widget::InlineImage>()
+                .iter(world)
+                .map(|node| node.image.clone())
+                .collect();
+            let assets = world.resource::<Assets<Image>>();
+            images
+                .iter()
+                .filter_map(|handle| assets.get(handle))
+                .any(|image| image.width() == 640 && image.height() == 360)
+        },
+    );
+    click(&mut app, "capture-next");
+    until(&mut app, "the next capture", |app| {
+        super::runs::modal_context(app.world_mut())
+            .is_some_and(|context| plain(&context["label"]) == "1501-human-depth")
+    });
+    press_key(&mut app, "Escape");
+    until(&mut app, "Esc closes the modal", |app| {
+        super::runs::modal_context(app.world_mut()).is_none()
+    });
+    assert!(
+        app.world().resource::<Overlay>().open,
+        "only the modal closed"
+    );
+    click(&mut app, "thumb-1");
+    until(&mut app, "the modal again", |app| {
+        element_center(app, "capture-close").is_some()
+    });
+    click(&mut app, "capture-close");
     until(&mut app, "the detail again", |app| {
-        element_center(app, "run-pack").is_some()
+        super::runs::modal_context(app.world_mut()).is_none()
+            && element_center(app, "run-pack").is_some()
     });
 
     click(&mut app, "run-pack");
@@ -1035,4 +1113,264 @@ fn select_mode_selects_meshes_without_a_picking_backend() {
         app.world().resource::<Overlay>().selected.is_empty(),
         "a second click drops it"
     );
+}
+
+/// The panels fit any window: the Runs view beside the controls when 480 px (× scale) fit
+/// there, up to 720; over them, the whole width, when not; the controls never wider than the
+/// window less its margins.
+#[test]
+fn the_panels_fit_the_window() {
+    use super::{PanelLayout, panel_layout};
+    let layout = |w: f32, h: f32, scale: f32| panel_layout(Vec2::new(w, h), scale);
+    // Wide: 720 beside the 400 controls.
+    assert_eq!(
+        layout(1920.0, 1080.0, 1.0),
+        PanelLayout {
+            controls_width: 400.0,
+            controls_max_height: 1056.0,
+            runs_right: 424.0,
+            runs_max_width: 720.0
+        }
+    );
+    // 1024: 576 fit beside — the view narrows rather than covering the controls.
+    assert_eq!(
+        layout(1024.0, 768.0, 1.0),
+        PanelLayout {
+            controls_width: 400.0,
+            controls_max_height: 744.0,
+            runs_right: 424.0,
+            runs_max_width: 588.0
+        }
+    );
+    // 800: not enough beside, so the whole width.
+    assert_eq!(
+        layout(800.0, 600.0, 1.0),
+        PanelLayout {
+            controls_width: 400.0,
+            controls_max_height: 576.0,
+            runs_right: 12.0,
+            runs_max_width: 776.0
+        }
+    );
+    // Scale 2 in 640: the controls shrink to the window.
+    assert_eq!(
+        layout(640.0, 480.0, 2.0),
+        PanelLayout {
+            controls_width: 592.0,
+            controls_max_height: 432.0,
+            runs_right: 24.0,
+            runs_max_width: 592.0
+        }
+    );
+    // 1920 at scale 2: 800 controls, 1048 beside, the view at 1440 at most.
+    let wide2 = layout(1920.0, 1080.0, 2.0);
+    assert_eq!(
+        (wide2.controls_width, wide2.runs_max_width),
+        (800.0, 1048.0)
+    );
+    // Degenerate: nothing negative.
+    let tiny = layout(10.0, 10.0, 4.0);
+    assert!(
+        tiny.controls_width >= 0.0 && tiny.runs_max_width >= 0.0,
+        "{tiny:?}"
+    );
+}
+
+/// Every node of a panel (its root and everything under it), in physical pixels.
+fn panel_rects(app: &mut App, root: Entity) -> (Rect, Vec<(Entity, Rect)>) {
+    let world = app.world_mut();
+    let rect = |world: &World, entity: Entity| {
+        let node = world.get::<ComputedNode>(entity)?;
+        let transform = world.get::<bevy::ui::UiGlobalTransform>(entity)?;
+        (node.size() != Vec2::ZERO)
+            .then(|| Rect::from_center_size(transform.translation, node.size()))
+    };
+    let root_rect = rect(world, root).expect("the panel is laid out");
+    let mut inside = Vec::new();
+    let mut stack = vec![root];
+    while let Some(entity) = stack.pop() {
+        if let Some(children) = world.get::<Children>(entity) {
+            stack.extend(children.iter());
+        }
+        if entity != root
+            && let Some(rect) = rect(world, entity)
+        {
+            inside.push((entity, rect));
+        }
+    }
+    (root_rect, inside)
+}
+
+/// At sizes from 640 × 480 to 3840 × 2160, portrait too, and overlay scales 1 to 3: every
+/// panel is inside the window, nothing in a panel is wider than the panel (a long card line
+/// once widened the runs list over its scrollbar), and the Runs view is beside the controls
+/// or over them — never half over them (it was, in every window under ~1150 px).
+#[test]
+fn the_overlay_fits_every_window() {
+    let base = crate::brp::tests::test_run_dir();
+    // Twelve finished runs, each with a capture, in a folder of the case's own (a case's run
+    // would be the next case's newest finished one).
+    let fake_runs = |runs_dir: &std::path::Path| {
+        for n in 0..12u64 {
+            let dir = runs_dir.join(format!("{}-15710", 1000 + n));
+            std::fs::create_dir_all(dir.join("captures")).unwrap();
+            let summary = json!({"notes": 12, "note_lines": [], "captures": 30, "annotations": 0,
+                             "recorded": true, "log": {"warnings": 4, "errors": 17}});
+            std::fs::write(
+                dir.join("run.json"),
+                json!({"started_unix_ms": 1000 + n, "ended_unix_ms": 99_000 + n, "exit": "error 3",
+                   "app_name": "a_game_with_a_rather_long_name", "summary": summary})
+                .to_string(),
+            )
+            .unwrap();
+            std::fs::write(runs_dir.join(format!("{}-15710.tar.zst", 1000 + n)), "").unwrap();
+            // Two, so the modal has its Previous and Next.
+            for stem in [
+                "1500-a_capture_label_long_enough_to_wrap",
+                "1501-human-plain",
+            ] {
+                image::RgbaImage::from_pixel(640, 360, image::Rgba([10, 200, 10, 255]))
+                    .save(dir.join(format!("captures/{stem}.png")))
+                    .unwrap();
+                std::fs::write(dir.join(format!("captures/{stem}.json")), "{}").unwrap();
+            }
+        }
+    };
+
+    for (size, scale) in [
+        (UVec2::new(640, 480), 1.0),
+        (UVec2::new(640, 480), 2.0),
+        (UVec2::new(800, 600), 1.0),
+        (UVec2::new(1024, 768), 1.0),
+        (UVec2::new(1024, 768), 2.0),
+        (UVec2::new(1366, 768), 1.0),
+        (UVec2::new(1920, 1080), 1.0),
+        (UVec2::new(1920, 1080), 2.0),
+        (UVec2::new(3840, 2160), 3.0),
+        (UVec2::new(720, 1280), 1.0),
+        (UVec2::new(720, 1280), 2.0),
+    ] {
+        let case = format!("{}x{}@{scale}", size.x, size.y);
+        let runs_dir = base.join(&case).join("runs");
+        fake_runs(&runs_dir);
+        let mut app = crate::brp::tests::no_render_app_with(|config| {
+            config.offscreen = crate::OffscreenMode::Owned(size);
+            config.run_dir = Some(runs_dir.join("9999999999999-1"));
+            config.overlay_scale = scale;
+        });
+        app.register_asset_loader(bevy::image::ImageLoader::new(
+            bevy::image::CompressedImageFormats::NONE,
+        ));
+        frames(&mut app, 3);
+        press_key(&mut app, "F4");
+        until(&mut app, "the Runs button", |app| {
+            element_center(app, "runs").is_some()
+        });
+        click(&mut app, "runs");
+        until(&mut app, "the runs listed", |app| {
+            element_center(app, "run-1").is_some()
+        });
+        // Selected by its action: in the smallest windows the second card is half out of
+        // the list.
+        super::runs::act(app.world_mut(), super::runs::RunsAction::Select(1));
+        frames(&mut app, 5);
+
+        let window = Rect::from_corners(Vec2::ZERO, size.as_vec2());
+        let roots = |app: &mut App, find: fn(EntityRef) -> bool| -> Vec<Entity> {
+            let world = app.world_mut();
+            world
+                .query::<EntityRef>()
+                .iter(world)
+                .filter(|entity| find(*entity))
+                .map(|entity| entity.id())
+                .collect()
+        };
+        let controls = roots(&mut app, |e| e.contains::<super::ControlsColumn>())[0];
+        let runs = roots(&mut app, |e| e.contains::<super::runs::RunsRoot>())[0];
+        // The modal, opened and laid out (its context is rendered once the capture's size
+        // is known).
+        super::runs::act(app.world_mut(), super::runs::RunsAction::Open(0));
+        until(
+            &mut app,
+            &format!("{case}: the modal close button"),
+            |app| element_center(app, "capture-close").is_some(),
+        );
+        frames(&mut app, 3);
+        let modal = roots(&mut app, |e| e.contains::<super::runs::CaptureModal>())[0];
+        for (name, root) in [("controls", controls), ("runs", runs), ("modal", modal)] {
+            let (panel, inside) = panel_rects(&mut app, root);
+            assert!(
+                window.contains(panel.min) && window.contains(panel.max),
+                "{case}: the {name} panel {panel:?} leaves the window"
+            );
+            for (entity, rect) in inside {
+                assert!(
+                    rect.min.x >= panel.min.x - 1.0 && rect.max.x <= panel.max.x + 1.0,
+                    "{case}: {entity} {rect:?} sticks out of the {name} panel {panel:?}"
+                );
+            }
+            // No text squeezed away (a zero-size node isn't in `inside`). A `min-width: 0`
+            // bar state shrank to nothing in a live 640 × 480 window; this app's text
+            // measures differently and kept it, so that case is checked live only.
+            let world = app.world_mut();
+            let mut texts = world.query::<(Entity, &Text, &ComputedNode)>();
+            let squeezed: Vec<_> = texts
+                .iter(world)
+                .filter(|(entity, text, node)| {
+                    !text.0.trim().is_empty()
+                        && node.size().x < 8.0
+                        && is_under(world, *entity, root)
+                })
+                .map(|(entity, text, node)| (entity, text.0.clone(), node.size()))
+                .collect();
+            assert!(
+                squeezed.is_empty(),
+                "{case}: text squeezed in {name}: {squeezed:?}"
+            );
+        }
+        let (controls_rect, _) = panel_rects(&mut app, controls);
+        let (runs_rect, _) = panel_rects(&mut app, runs);
+        let beside = runs_rect.max.x <= controls_rect.min.x;
+        let over = runs_rect.min.x <= controls_rect.min.x && runs_rect.max.x >= controls_rect.max.x;
+        assert!(
+            beside || over,
+            "{case}: the Runs view {runs_rect:?} half over the controls {controls_rect:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// A template string without the break opportunities `runs::breakable` adds.
+fn plain(value: &Value) -> String {
+    value.as_str().unwrap_or_default().replace('\u{200B}', "")
+}
+
+/// Paths and long words get break opportunities, and a short one is left alone.
+#[test]
+fn long_words_get_break_opportunities() {
+    use super::runs::breakable;
+    assert_eq!(breakable("2 notes"), "2 notes");
+    assert_eq!(breakable("Packed: x."), "Packed: x.");
+    assert_eq!(breakable("/tmp/a"), "/\u{200B}tmp/\u{200B}a");
+    let long =
+        breakable("https://example.com/a_very_long_unbroken_segment_xxxxxxxxxxxxxxxxxxxxxxxxxx");
+    for word in long.split(['\u{200B}', ' ']) {
+        assert!(word.chars().count() <= 16, "{word:?} in {long:?}");
+    }
+    assert_eq!(
+        long.replace('\u{200B}', ""),
+        "https://example.com/a_very_long_unbroken_segment_xxxxxxxxxxxxxxxxxxxxxxxxxx"
+    );
+}
+
+/// Whether `entity` is `root` or under it.
+fn is_under(world: &World, entity: Entity, root: Entity) -> bool {
+    let mut at = Some(entity);
+    while let Some(e) = at {
+        if e == root {
+            return true;
+        }
+        at = world.get::<ChildOf>(e).map(ChildOf::parent);
+    }
+    false
 }

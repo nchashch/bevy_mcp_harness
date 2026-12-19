@@ -1,7 +1,10 @@
 //! The overlay's Runs view: every run folder beside this one (`crate::run::list`), newest
-//! first, and the selected run's notes, capture thumbnails, a capture at a larger size, Pack
+//! first, and the selected run's notes, capture thumbnails, Pack
 //! (`crate::run::pack`, on a thread of its own) and Replay (the game started again with
-//! `--replay`, see [`relaunch_args`]).
+//! `--replay`, see [`relaunch_args`]). A thumbnail clicked opens the capture in a modal over
+//! the whole window, fitted to it and decoded at the window's resolution (`capture.html`):
+//! Previous / Next step through the run's captures; Close, Esc or a click on the image
+//! closes it.
 //!
 //! The folders are the only record: the view reads them when it opens and on Refresh. A
 //! capture is shown by decoding its PNG off the main thread into a thumbnail (or a larger
@@ -34,9 +37,9 @@ const MAX_NOTE_CHARS: usize = 2000;
 /// The thumbnail width in pixels, before the overlay's scale (`overlay.css` draws them at
 /// this width: keep them equal).
 const THUMB_WIDTH: u32 = 154;
-/// The enlarged capture's decoded width, before the scale: the panel's widest detail column
-/// (`overlay.css` draws it at the column's width, never larger than this).
-const LARGE_WIDTH: u32 = 720;
+/// The modal's decoded width when there is no window to measure (it decodes at the window's
+/// width otherwise, never past the capture's own).
+const LARGE_WIDTH: u32 = 1920;
 
 #[derive(Debug, Clone)]
 pub(super) enum RunsAction {
@@ -48,6 +51,8 @@ pub(super) enum RunsAction {
     Replay,
     Open(usize),
     Shut,
+    Previous,
+    Next,
 }
 
 impl RunsAction {
@@ -68,6 +73,8 @@ impl RunsAction {
             "harness:runs-replay" => Self::Replay,
             "harness:runs-open" => Self::Open(index()?),
             "harness:runs-shut" => Self::Shut,
+            "harness:runs-previous" => Self::Previous,
+            "harness:runs-next" => Self::Next,
             _ => return None,
         })
     }
@@ -82,6 +89,8 @@ pub(super) struct RunsRoot;
 struct RunsUi;
 
 type ImageTask = Task<Option<Vec<u8>>>;
+/// A decoded capture for the modal, with its size in pixels.
+type LargeTask = Task<Option<(Vec<u8>, UVec2)>>;
 
 struct CaptureView {
     path: PathBuf,
@@ -90,15 +99,28 @@ struct CaptureView {
     task: Option<ImageTask>,
 }
 
+/// The capture shown in the modal.
 struct Enlarged {
     index: usize,
     src: Option<String>,
-    task: Option<ImageTask>,
+    /// The decoded image's size in pixels, once decoded.
+    size: Option<UVec2>,
+    task: Option<LargeTask>,
 }
+
+/// The modal's root node (an [`OverlayRoot`], so closing the overlay takes it down).
+#[derive(Component)]
+pub(super) struct CaptureModal;
+
+/// The modal's template node.
+#[derive(Component)]
+struct CaptureModalUi;
 
 #[derive(Resource, Default)]
 pub(super) struct RunsView {
     pub(super) open: bool,
+    /// Too narrow for the list beside the run: the list goes above it (`place_panels`).
+    pub(super) narrow: bool,
     runs_dir: PathBuf,
     entries: Vec<RunEntry>,
     selected: Option<usize>,
@@ -127,12 +149,29 @@ impl RunsView {
     }
 }
 
+/// What the capture modal's template is shown, if it is open (for tests).
+#[cfg(test)]
+pub(super) fn modal_context(world: &mut World) -> Option<Value> {
+    let mut ui = world.query_filtered::<&TemplateContext, With<CaptureModalUi>>();
+    let context = ui.iter(world).next()?;
+    let mut out = serde_json::Map::new();
+    for key in ["label", "position", "count", "src", "width", "height"] {
+        let value = context
+            .get(key)
+            .and_then(|value| serde_json::to_value(value).ok())
+            .unwrap_or(Value::Null);
+        out.insert(key.to_owned(), value);
+    }
+    Some(Value::Object(out))
+}
+
 pub(super) fn install(app: &mut App) {
     app.init_resource::<RunsView>()
-        .add_systems(Update, poll_runs)
+        .add_systems(Update, (poll_runs, escape_closes_the_modal))
         .add_systems(
             PostUpdate,
-            update_context.before(bevy_markup::prelude::HtmlUiSystems::Render),
+            (update_context, update_modal_context)
+                .before(bevy_markup::prelude::HtmlUiSystems::Render),
         );
 }
 
@@ -146,7 +185,19 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::Pack => pack(world),
         RunsAction::Replay => replay(world),
         RunsAction::Open(index) => enlarge(world, index),
-        RunsAction::Shut => world.resource_mut::<RunsView>().enlarged = None,
+        RunsAction::Shut => shut_modal(world),
+        RunsAction::Previous | RunsAction::Next => {
+            let view = world.resource::<RunsView>();
+            let (Some(enlarged), count) = (&view.enlarged, view.captures.len()) else {
+                return;
+            };
+            let index = if matches!(action, RunsAction::Next) {
+                (enlarged.index + 1) % count
+            } else {
+                (enlarged.index + count - 1) % count
+            };
+            enlarge(world, index);
+        }
     }
 }
 
@@ -185,6 +236,7 @@ fn close_view(world: &mut World) {
     for root in roots {
         world.entity_mut(root).despawn();
     }
+    shut_modal(world);
     on_overlay_closed(world);
     let mut overlay = world.resource_mut::<super::Overlay>();
     overlay.select = std::mem::take(&mut overlay.select_before_runs);
@@ -309,6 +361,7 @@ fn select(world: &mut World, index: usize) {
         std::mem::take(&mut view.assets)
     };
     remove_assets(world, &old_assets);
+    shut_modal(world);
     scroll_detail_to_top(world);
 }
 
@@ -346,11 +399,44 @@ fn read_notes(dir: &Path) -> (Vec<Value>, usize) {
                 "frame": note["frame"],
                 "author": note["author"],
                 "press": note["kind"] == "press",
-                "text": text,
+                "text": breakable(&text),
             }));
         }
     }
     (notes, count)
+}
+
+/// The longest run of characters without a break the Runs view shows.
+const MAX_UNBROKEN: usize = 16;
+
+/// `text` with break opportunities (U+200B, zero-width space) after path separators and
+/// punctuation, and every [`MAX_UNBROKEN`] characters in a longer word: bevy_text breaks
+/// lines only where Unicode allows, a path is one word, and a word is never narrower than
+/// its text: a runs folder's path laid the header out past a small window's edge.
+/// bevy_markup has no `word-break`/`overflow-wrap`.
+pub(super) fn breakable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + text.len() / 8);
+    let mut unbroken = 0;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        out.push(c);
+        if c.is_whitespace() || c == '\u{200B}' {
+            unbroken = 0;
+            continue;
+        }
+        unbroken += 1;
+        // Not before a space or the end: a break is there already.
+        let breaks_next = chars.peek().is_none_or(|next| next.is_whitespace());
+        let after = matches!(
+            c,
+            '/' | '\\' | '_' | '-' | '.' | ',' | ':' | '=' | '&' | '?'
+        );
+        if !breaks_next && (after || unbroken >= MAX_UNBROKEN) {
+            out.push('\u{200B}');
+            unbroken = 0;
+        }
+    }
+    out
 }
 
 /// A capture decoded and scaled to `width` (never up), as PNG bytes; `None` if it can't be
@@ -366,19 +452,152 @@ fn scaled_png(path: &Path, width: u32) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
+/// A capture decoded and scaled to `width` (never up), as PNG bytes, with its size.
+fn scaled_png_sized(path: &Path, width: u32) -> Option<(Vec<u8>, UVec2)> {
+    let png = scaled_png(path, width)?;
+    let size = image::load_from_memory(&png).ok()?;
+    Some((png, UVec2::new(size.width(), size.height())))
+}
+
+/// Opens capture `index` of the selected run in the modal (spawning it if it isn't open).
 fn enlarge(world: &mut World, index: usize) {
-    let scale = world.resource::<OverlayScale>().0;
-    let mut view = world.resource_mut::<RunsView>();
-    let Some(capture) = view.captures.get(index) else {
+    let width = world
+        .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
+        .iter(world)
+        .next()
+        .map_or(LARGE_WIDTH, |window| window.physical_width().max(1));
+    {
+        let mut view = world.resource_mut::<RunsView>();
+        let Some(capture) = view.captures.get(index) else {
+            return;
+        };
+        let file = capture.path.clone();
+        view.enlarged = Some(Enlarged {
+            index,
+            src: None,
+            size: None,
+            task: Some(
+                AsyncComputeTaskPool::get().spawn(async move { scaled_png_sized(&file, width) }),
+            ),
+        });
+    }
+    if world
+        .query_filtered::<(), With<CaptureModal>>()
+        .iter(world)
+        .next()
+        .is_none()
+    {
+        spawn_modal(world);
+    }
+}
+
+/// The modal: the whole window, dimmed, above the Runs view.
+fn spawn_modal(world: &mut World) {
+    let assets = world.resource::<AssetServer>().clone();
+    let scale = *world.resource::<OverlayScale>();
+    world
+        .spawn((
+            OverlayRoot,
+            CaptureModal,
+            HarnessUi,
+            GlobalZIndex(i32::MAX - 6),
+            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
+            Node {
+                position_type: PositionType::Absolute,
+                top: Val::Px(0.0),
+                bottom: Val::Px(0.0),
+                left: Val::Px(0.0),
+                right: Val::Px(0.0),
+                padding: UiRect::all(scale.px(MODAL_PADDING)),
+                flex_direction: FlexDirection::Column,
+                ..default()
+            },
+        ))
+        .with_children(|root| {
+            root.spawn((
+                CaptureModalUi,
+                HarnessUi,
+                HtmlUi::new(assets.load("embedded://bevy_mcp_harness/overlay/capture.html")),
+                HtmlStylesheet(assets.load(STYLESHEET)),
+                TemplateContext::new(),
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    min_height: Val::Px(0.0),
+                    ..default()
+                },
+            ));
+        });
+}
+
+/// The modal's padding, before the overlay's scale.
+const MODAL_PADDING: f32 = 16.0;
+
+/// Closes the modal, if it is open.
+fn shut_modal(world: &mut World) {
+    world.resource_mut::<RunsView>().enlarged = None;
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<CaptureModal>>()
+        .iter(world)
+        .collect();
+    for root in roots {
+        world.entity_mut(root).despawn();
+    }
+}
+
+/// Esc closes the modal (the overlay's input isolation empties `ButtonInput`, not messages).
+fn escape_closes_the_modal(
+    mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    view: Res<RunsView>,
+    mut overlay: ResMut<super::Overlay>,
+) {
+    let escape = keys.read().any(|key| {
+        key.key_code == KeyCode::Escape && key.state == bevy::input::ButtonState::Pressed
+    });
+    if escape && view.enlarged.is_some() {
+        overlay.actions.push(super::Action::Runs(RunsAction::Shut));
+    }
+}
+
+/// The size the modal draws an image of `image` pixels at, in logical pixels: as large as
+/// fits in `room` (the window less the modal's padding and bar), keeping its aspect.
+pub(super) fn fit(image: UVec2, room: Vec2) -> Vec2 {
+    let image = image.as_vec2().max(Vec2::ONE);
+    let factor = (room.x / image.x).min(room.y / image.y).max(0.0);
+    (image * factor).floor()
+}
+
+/// The modal's values. The capture is fitted to the room its area (`#capture-image`, the
+/// window less the modal's padding, bar and hint) has once laid out — measured, not
+/// estimated: an estimate of the bar's height left the capture a third smaller than the
+/// room at `--overlay-scale 2`. Until the area is measured the capture isn't shown.
+fn update_modal_context(
+    view: Res<RunsView>,
+    areas: Query<(&bevy_markup::prelude::HtmlElement, &ComputedNode), With<HarnessUi>>,
+    mut ui: Query<&mut TemplateContext, With<CaptureModalUi>>,
+) {
+    let (Ok(mut context), Some(enlarged)) = (ui.single_mut(), &view.enlarged) else {
         return;
     };
-    let file = capture.path.clone();
-    let width = (LARGE_WIDTH as f32 * scale) as u32;
-    view.enlarged = Some(Enlarged {
-        index,
-        src: None,
-        task: Some(AsyncComputeTaskPool::get().spawn(async move { scaled_png(&file, width) })),
+    let room = areas
+        .iter()
+        .find(|(element, _)| element.id.as_deref() == Some("capture-image"))
+        .map(|(_, node)| node.size() * node.inverse_scale_factor())
+        .filter(|room| room.x > 0.0 && room.y > 0.0);
+    let shown = enlarged.size.zip(room).map(|(size, room)| fit(size, room));
+    let value = json!({
+        "label": view.captures.get(enlarged.index).map(|c| breakable(&c.label)),
+        "position": enlarged.index + 1,
+        "count": view.captures.len(),
+        "more": view.captures.len() > 1,
+        "src": enlarged.src.as_ref().filter(|_| shown.is_some()),
+        "width": shown.map(|s| s.x),
+        "height": shown.map(|s| s.y),
     });
+    let next = TemplateContext::from_serialize(&value);
+    if context.0 != next.0 {
+        *context = next;
+    }
 }
 
 fn selected_entry(world: &World) -> Option<RunEntry> {
@@ -549,14 +768,15 @@ fn poll_runs(mut view: ResMut<RunsView>, registry: Option<Res<EmbeddedAssetRegis
     }
     if let Some(enlarged) = view.enlarged.as_mut()
         && let Some(task) = enlarged.task.as_mut()
-        && let Some(png) = block_on(future::poll_once(task))
+        && let Some(decoded) = block_on(future::poll_once(task))
     {
         enlarged.task = None;
-        if let Some(png) = png {
+        if let Some((png, size)) = decoded {
             let name = format!("runs/{generation}/large-{}.png", enlarged.index);
             let path = format!("bevy_mcp_harness/overlay/{name}");
             registry.insert_asset(PathBuf::from(&path), Path::new(&path), png);
             enlarged.src = Some(name);
+            enlarged.size = Some(size);
             written.push(PathBuf::from(path));
         }
     }
@@ -582,6 +802,7 @@ fn update_context(
         scroll[id] = json!(state);
     }
     value["scroll"] = scroll;
+    value["narrow"] = json!(view.narrow);
     let next = TemplateContext::from_serialize(&value);
     if context.0 != next.0 {
         *context = next;
@@ -646,19 +867,19 @@ fn context_value(view: &RunsView) -> Value {
                 None => "Pack".to_owned(),
             };
             let pack_hint = if entry.packed {
-                Some(format!(
+                Some(breakable(&format!(
                     "Packed: {}",
                     crate::run::pack::archive_path(&entry.dir).display()
-                ))
+                )))
             } else if entry.current {
                 Some("This run can be packed after the game exits.".to_owned())
             } else {
                 None
             };
             json!({
-                "name": folder_name(&entry.dir),
-                "dir": entry.dir.display().to_string(),
-                "app": entry.record["app_name"].as_str().unwrap_or("?"),
+                "name": breakable(&folder_name(&entry.dir)),
+                "dir": breakable(&entry.dir.display().to_string()),
+                "app": breakable(entry.record["app_name"].as_str().unwrap_or("?")),
                 "started": started_text(entry.started_ms()),
                 "duration": duration_of(entry),
                 "frames": entry.record["frames"].as_u64().map_or("?".to_owned(), |f| f.to_string()),
@@ -668,34 +889,27 @@ fn context_value(view: &RunsView) -> Value {
                 "log": log,
                 "pack_label": pack_label,
                 "pack_hint": pack_hint,
-                "replay_hint": replay_blocker(view, entry),
+                "replay_hint": replay_blocker(view, entry).map(|hint| breakable(&hint)),
                 "notes_count": view.notes_count,
                 "notes": view.notes,
                 "captures_count": view.captures_count,
                 "captures_more": view.captures_count.saturating_sub(view.captures.len()),
                 "captures": view.captures.iter().enumerate().map(|(index, capture)| json!({
                     "index": index,
-                    "label": capture.label,
+                    "label": breakable(&capture.label),
                     "thumb": capture.thumb,
                 })).collect::<Vec<_>>(),
             })
         });
-    let enlarged = view.enlarged.as_ref().map(|enlarged| {
-        json!({
-            "label": view.captures.get(enlarged.index).map(|c| c.label.clone()),
-            "src": enlarged.src,
-        })
-    });
     json!({
-        "dir": view.runs_dir.display().to_string(),
+        "dir": breakable(&view.runs_dir.display().to_string()),
         "count": match view.entries.len() {
             1 => "1 run".to_owned(),
             n => format!("{n} runs"),
         },
         "runs": runs,
         "detail": detail,
-        "enlarged": enlarged,
-        "message": view.message,
+        "message": view.message.as_deref().map(breakable),
     })
 }
 
@@ -714,6 +928,25 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    /// The modal's capture is as large as the room allows, at the capture's aspect: limited
+    /// by the height for a wide room, by the width for a tall one, and scaled up when small.
+    #[test]
+    fn a_capture_fits_the_modal_keeping_its_aspect() {
+        assert_eq!(
+            fit(UVec2::new(1280, 800), Vec2::new(1248.0, 672.0)),
+            Vec2::new(1075.0, 672.0)
+        );
+        assert_eq!(
+            fit(UVec2::new(1280, 800), Vec2::new(600.0, 2000.0)),
+            Vec2::new(600.0, 375.0)
+        );
+        assert_eq!(
+            fit(UVec2::new(320, 200), Vec2::new(1280.0, 800.0)),
+            Vec2::new(1280.0, 800.0)
+        );
+        assert_eq!(fit(UVec2::new(0, 0), Vec2::new(-5.0, 100.0)), Vec2::ZERO);
     }
 
     /// The same flags, without recording or an earlier replay, then the run's recording.

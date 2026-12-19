@@ -65,7 +65,13 @@ The design history behind these changes lives in
   this build). A game started by Replay waits up to 10 s for the MCP port its parent is
   releasing. Select mode is off while the view is open, and back when it closes. The list
   and the selected run scroll, each with a scrollbar (wheel, drag the
-  thumb, or click the track).
+  thumb, or click the track). A thumbnail opens the capture over the whole window, as
+  large as it fits; Previous/Next step through the run's captures, Esc or a click closes it.
+- The overlay fits any window, from 640 × 480 to 4K and portrait, at every
+  `--overlay-scale`: the controls column shrinks to the window and scrolls, the Runs view
+  narrows beside the controls or covers them (it half-covered them under ~1150 px), and
+  stacks its list above the run when narrow; long paths and labels wrap. The demos take
+  `--size <w>x<h>`.
 - The overlay's select mode works in a game without mesh picking (`physics_3d`): it casts
   its own ray at the meshes under the pointer. It selected the window there — bevy_picking
   reports the window under every pointer, and that was the only hit.

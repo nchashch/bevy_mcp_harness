@@ -754,12 +754,30 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the track scroll. bevy_markup has no scrollbars of its own (its demo's are app code), and
   its element names are global — hence the `harness-` prefix. A scrolling area beside its
   track needs `min-width: 0`: a flex item is at least as wide as its content, and a long run
-  card widened the list over its own track, which then sat under the detail. The view's
-  root has left and right insets with a `max-width` of 720 px × scale, so it stays in the
-  window; the enlarged capture is `width: 100%` of the detail column. Select mode is off
+  card widened the list over its own track, which then sat under the detail. A thumbnail
+  opens its capture in a **modal** over the whole window (`capture.html`, `CaptureModal`),
+  decoded at the window's physical width and drawn at the largest size that keeps its
+  aspect (`runs::fit`) in the room `#capture-image` measures — an estimated chrome height
+  left it small; Previous/Next go through the run's captures, a click on it, Close or Esc
+  closes it. Select mode is off
   while the view is open (no click selects what is behind the pointer, no hover box follows
   it) and back as it was when the view closes; Select while it is open closes it and
   selects.
+- **The overlay fits the window** (`place_panels`, `PostUpdate` before `UiSystems::Layout`,
+  every frame from the UI camera's logical viewport; the layout is the pure
+  `panel_layout`). The controls column is at most the window less its margins, in both
+  axes, and scrolls (`ScrollArea`; its children `flex-shrink: 0`). The Runs view sits left
+  of the controls when 480 px × scale fit there (up to 720), otherwise over them at full
+  width — a fixed-width view half-covered the controls under ~1150 px; below 580 px × scale
+  it is `narrow`: the list above the run (2 : 3 of the height) and no folder path in the
+  header. Text from run folders goes through `runs::breakable` (U+200B after `/`, `_`, `-`,
+  `.` … and every 16 characters): bevy_text breaks only where Unicode allows, a path is one
+  word, and bevy_markup has no `word-break`. A `.bar` wraps and its `.state` shrinks to its
+  longest word — `min-width: 0` there shrank it to nothing. `the_overlay_fits_every_window`
+  checks 640 × 480 to 3840 × 2160, portrait and scales 1–3 (every panel and the modal in
+  the window, nothing wider than its panel, the Runs view beside or over the controls);
+  the render-less app measures text so that a squeezed bar or an unwrapped modal bar didn't
+  fail it — those two were checked live (the demos take `--size <w>x<h>`).
 - **The overlay's look**: its own stylesheet (`src/overlay/overlay.css`, embedded) and the
   bundled Iosevka registered in `FontFamilies` as `bevy-mcp-harness-mono` — the game's
   `DefaultStylesheet` and fonts are untouched. The agent's panel gets the same stylesheet.
