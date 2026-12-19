@@ -17,6 +17,7 @@
   <div id="runs-list" class="runs-list" is="harness-scroll">
     {% for run in runs %}
     <div id="run-{{ run.index }}" class="run{% if run.selected %} on{% endif %}" data-on-click="harness:runs-select" data-with='{"index": {{ run.index }}}'>
+      {% if run.title %}<p class="run-title">{{ run.title }}</p>{% endif %}
       <p class="run-when">{{ run.started }}</p>
       <p class="{{ run.end_class }}">{{ run.end }} · {{ run.duration }}</p>
       <p class="state">{{ run.counts }}</p>
@@ -28,7 +29,14 @@
   <div class="scroll-pane runs-detail-pane{% if narrow %} narrow{% endif %}">
   <div id="runs-detail" class="runs-detail" is="harness-scroll">
     {% if detail %}
+    {% if detail.title %}<p class="run-title">{{ detail.title }}</p>{% endif %}
     <p class="label">{{ detail.name }}</p>
+    <form id="run-name-form" class="row" data-on-submit="harness:runs-name">
+      <p class="state">{% if detail.title %}Rename{% else %}Name{% endif %}</p>
+      <input id="run-name" name="name">
+      <button type="submit" id="run-name-save">Save</button>
+      {% if detail.title %}<button type="button" id="run-unname" data-on-click="harness:runs-unname">Remove</button>{% endif %}
+    </form>
     <p class="state">{{ detail.app }} · {{ detail.started }} · {{ detail.duration }} · {{ detail.frames }} frames</p>
     <p class="{{ detail.end_class }}">{{ detail.end }}</p>
     {% if detail.calls %}<p class="state">{{ detail.calls }}</p>{% endif %}
@@ -42,10 +50,15 @@
     <p class="label">Notes ({{ detail.notes_count }})</p>
     {% for note in detail.notes %}
     <div class="note">
-      <p class="state">frame {{ note.frame }} · {{ note.author }}{% if note.press %} · pressed a button{% endif %}</p>
+      <p class="state">{% if note.frame %}frame {{ note.frame }} · {% endif %}{{ note.author }} on {{ note.on }}{% if note.later %} · added later{% endif %}{% if note.press %} · pressed a button{% endif %}</p>
       <p>{{ note.text }}</p>
     </div>
     {% endfor %}
+    <form id="run-note-form" data-on-submit="harness:runs-run-note">
+      <p class="state">A note on this run (Ctrl+Enter adds)</p>
+      <textarea id="run-note" name="text" rows="2"></textarea>
+      <div class="row"><button type="submit" id="run-note-add">Add note</button></div>
+    </form>
     <p class="label">Captures ({{ detail.captures_count }})</p>
     <div class="thumbs">
       {% for capture in detail.captures %}

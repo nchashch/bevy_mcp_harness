@@ -555,7 +555,21 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     image::RgbaImage::from_pixel(640, 360, image::Rgba([10, 200, 10, 255]))
         .save(old.join("captures/1500-human-plain.png"))
         .unwrap();
-    std::fs::write(old.join("captures/1500-human-plain.json"), "{}").unwrap();
+    // The capture's frame: a barrel inside a wall's box, and the gold counter.
+    std::fs::write(
+        old.join("captures/1500-human-plain.json"),
+        json!({
+            "frame": 1500,
+            "alignment": {"capture_size": [640, 360]},
+            "entities": [
+                {"entity": 42, "name": "barrel", "bounding_box": [100, 100, 80, 60]},
+                {"entity": 43, "name": "wall", "bounding_box": [50, 50, 300, 200]},
+            ],
+            "ui": [{"entity": 7, "rect": [400, 10, 100, 20], "text": "Gold 3"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
     image::RgbaImage::from_pixel(640, 360, image::Rgba([10, 10, 200, 255]))
         .save(old.join("captures/1501-human-depth.png"))
         .unwrap();
@@ -627,73 +641,164 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     );
 
     // A thumbnail opens the capture in the modal, fitted to the room its area has (the
-    // window less the modal's padding, bar and hint), at the capture's aspect.
+    // window less the modal's padding, bar and note box), at the capture's aspect.
     click(&mut app, "thumb-0");
-    until(&mut app, "the capture in the modal", |app| {
-        super::runs::modal_context(app.world_mut())
-            .is_some_and(|context| context["src"].is_string())
-            && element_center(app, "capture-close").is_some()
-    });
-    let modal = super::runs::modal_context(app.world_mut()).unwrap();
-    assert_eq!(plain(&modal["label"]), "1500-human-plain", "{modal}");
-    let area = {
+    let image_rect = |app: &mut App| -> Option<(Rect, Vec2)> {
         let world = app.world_mut();
-        let mut query = world.query::<(&HtmlElement, &ComputedNode)>();
-        query
-            .iter(world)
-            .find(|(element, _)| element.id.as_deref() == Some("capture-image"))
-            .map(|(_, node)| node.size())
-            .unwrap()
+        let mut images = world.query_filtered::<
+            (&ComputedNode, &bevy::ui::UiGlobalTransform, &ChildOf),
+            With<super::runs::CaptureImage>,
+        >();
+        let (node, transform, parent) = images.iter(world).next()?;
+        let area = world.get::<ComputedNode>(parent.parent())?.size();
+        (node.size().x > 0.0).then(|| {
+            (
+                Rect::from_center_size(transform.translation, node.size()),
+                area,
+            )
+        })
     };
-    let (width, height) = (
-        modal["width"].as_f64().unwrap() as f32,
-        modal["height"].as_f64().unwrap() as f32,
+    until(&mut app, "the capture in the modal", |app| {
+        image_rect(app).is_some() && element_center(app, "capture-close").is_some()
+    });
+    frames(&mut app, 3);
+    let modal = super::runs::modal_state(app.world_mut()).unwrap();
+    assert_eq!(plain(&modal["bar"]["label"]), "1500-human-plain", "{modal}");
+    assert_eq!(
+        (
+            modal["bar"]["position"].clone(),
+            modal["bar"]["count"].clone()
+        ),
+        (json!(1), json!(2))
     );
+    let (image, area) = image_rect(&mut app).unwrap();
+    let (width, height) = (image.width(), image.height());
     assert!(
         (width / height - 640.0 / 360.0).abs() < 0.01,
         "{width} × {height}"
     );
     assert!(
-        width <= area.x && height <= area.y,
+        width <= area.x + 0.5 && height <= area.y + 0.5,
         "{width} × {height} in {area}"
     );
     assert!(
-        width >= area.x - 1.0 || height >= area.y - 1.0,
+        width >= area.x - 1.5 || height >= area.y - 1.5,
         "fills the area one way: {width} × {height} in {area}"
     );
     assert!(
-        width > 1000.0,
+        width > 900.0,
         "near the window's size, not a panel's: {width}"
     );
+    {
+        let world = app.world_mut();
+        let handle = world
+            .query_filtered::<&ImageNode, With<super::runs::CaptureImage>>()
+            .iter(world)
+            .next()
+            .unwrap()
+            .image
+            .clone();
+        let decoded = world.resource::<Assets<Image>>().get(&handle).unwrap();
+        assert_eq!(
+            (decoded.width(), decoded.height()),
+            (640, 360),
+            "decoded at its own size (never up)"
+        );
+    }
+
+    // A click on the barrel picks it — the smallest box there; again, the wall behind it;
+    // Shift+click adds the gold counter. Each is outlined on the image.
+    let on_capture = |x: f32, y: f32| image.min + Vec2::new(x / 640.0, y / 360.0) * image.size();
+    let barrel = on_capture(140.0, 130.0);
+    press_at(&mut app, barrel.x, barrel.y);
+    let picked =
+        |app: &mut App| super::runs::modal_state(app.world_mut()).unwrap()["picked"].clone();
+    assert_eq!(picked(&mut app), json!(["barrel"]));
+    let state = super::runs::modal_state(app.world_mut()).unwrap();
+    assert!(
+        state["note"]["here"]
+            .as_str()
+            .unwrap()
+            .starts_with("1 of 2"),
+        "{state}"
+    );
+    press_at(&mut app, barrel.x, barrel.y);
+    assert_eq!(picked(&mut app), json!(["wall"]), "again: the one behind");
+    press_at(&mut app, barrel.x, barrel.y);
+    assert_eq!(picked(&mut app), json!(["barrel"]), "and round again");
+    let gold = on_capture(450.0, 20.0);
+    app.world_mut()
+        .resource_mut::<ButtonInput<bevy::input::keyboard::Key>>()
+        .press(bevy::input::keyboard::Key::Shift);
+    press_at(&mut app, gold.x, gold.y);
+    app.world_mut()
+        .resource_mut::<ButtonInput<bevy::input::keyboard::Key>>()
+        .release(bevy::input::keyboard::Key::Shift);
+    assert_eq!(picked(&mut app), json!(["barrel", "“Gold 3”"]));
+    frames(&mut app, 2);
+    let marks = {
+        let world = app.world_mut();
+        let mut images = world.query_filtered::<&Children, With<super::runs::CaptureImage>>();
+        images
+            .iter(world)
+            .next()
+            .map_or(0, |children| children.len())
+    };
+    assert_eq!(marks, 2, "one outline per pick");
+
+    // The note: typed in the box, added with the button, attached to the two picks in this
+    // capture, written to the old run's notes, listed in the modal and the run's detail.
+    click(&mut app, "capture-note");
+    call(&mut app, "game/type", json!({"text": "the barrel floats"}));
+    frames(&mut app, 3);
+    click(&mut app, "capture-add");
+    until(&mut app, "the note on the capture", |app| {
+        app.world().resource::<RunsView>().context()["detail"]["notes_count"] == json!(2)
+    });
+    let lines: Vec<Value> = std::fs::read_to_string(old.join("notes.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let about = &lines[1]["about"];
+    assert_eq!(lines[1]["text"], json!("the barrel floats"), "{lines:?}");
+    assert_eq!(about["capture"], json!("1500-human-plain.png"));
+    assert_eq!(about["frame"], json!(1500));
+    assert_eq!(about["entities"][0]["name"], json!("barrel"));
+    assert_eq!(about["entities"][1]["text"], json!("Gold 3"));
+    assert!(lines[1]["from_run"].is_string(), "{lines:?}");
+    let state = super::runs::modal_state(app.world_mut()).unwrap();
+    assert_eq!(state["picked"], json!([]), "picks cleared once noted");
     assert_eq!(
-        (modal["position"].clone(), modal["count"].clone()),
-        (json!(1), json!(2))
+        plain(&state["note"]["notes"][0]["text"]),
+        "the barrel floats",
+        "{state}"
     );
-    until(
-        &mut app,
-        "the capture drawn at its full decoded size",
-        |app| {
-            let world = app.world_mut();
-            let images: Vec<Handle<Image>> = world
-                .query::<&bevy::ui::widget::InlineImage>()
-                .iter(world)
-                .map(|node| node.image.clone())
-                .collect();
-            let assets = world.resource::<Assets<Image>>();
-            images
-                .iter()
-                .filter_map(|handle| assets.get(handle))
-                .any(|image| image.width() == 640 && image.height() == 360)
-        },
+    let detail = app.world().resource::<RunsView>().context()["detail"].clone();
+    assert_eq!(
+        plain(&detail["notes"][1]["on"]),
+        "barrel, “Gold 3” in 1500-human-plain",
+        "{detail}"
     );
+    assert_eq!(detail["notes"][1]["later"], json!(true));
+    assert_eq!(plain(&detail["notes"][0]["on"]), "the run");
+    let typed: Vec<String> = app
+        .world_mut()
+        .query::<&bevy::text::EditableText>()
+        .iter(app.world())
+        .map(|text| text.value().to_string())
+        .filter(|text| !text.is_empty())
+        .collect();
+    assert!(typed.is_empty(), "the box is emptied: {typed:?}");
+
     click(&mut app, "capture-next");
     until(&mut app, "the next capture", |app| {
-        super::runs::modal_context(app.world_mut())
-            .is_some_and(|context| plain(&context["label"]) == "1501-human-depth")
+        super::runs::modal_state(app.world_mut())
+            .is_some_and(|state| plain(&state["bar"]["label"]) == "1501-human-depth")
     });
     press_key(&mut app, "Escape");
     until(&mut app, "Esc closes the modal", |app| {
-        super::runs::modal_context(app.world_mut()).is_none()
+        super::runs::modal_state(app.world_mut()).is_none()
     });
     assert!(
         app.world().resource::<Overlay>().open,
@@ -705,9 +810,37 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     });
     click(&mut app, "capture-close");
     until(&mut app, "the detail again", |app| {
-        super::runs::modal_context(app.world_mut()).is_none()
+        super::runs::modal_state(app.world_mut()).is_none()
             && element_center(app, "run-pack").is_some()
     });
+
+    // A note on the run itself, and a name for it, both from its detail.
+    click(&mut app, "run-note");
+    call(&mut app, "game/type", json!({"text": "report this one"}));
+    frames(&mut app, 3);
+    click(&mut app, "run-note-add");
+    until(&mut app, "the note on the run", |app| {
+        app.world().resource::<RunsView>().context()["detail"]["notes_count"] == json!(3)
+    });
+    let last: Value = serde_json::from_str(
+        std::fs::read_to_string(old.join("notes.jsonl"))
+            .unwrap()
+            .lines()
+            .last()
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(last["about"], json!({"run": "1000-15710"}), "{last}");
+    click(&mut app, "run-name");
+    call(&mut app, "game/type", json!({"text": "gate bug"}));
+    frames(&mut app, 3);
+    click(&mut app, "run-name-save");
+    until(&mut app, "the run named", |app| {
+        app.world().resource::<RunsView>().context()["runs"][1]["title"] == json!("gate bug")
+    });
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(old.join("run.json")).unwrap()).unwrap();
+    assert_eq!(record["name"], json!("gate bug"));
 
     click(&mut app, "run-pack");
     until(&mut app, "the run is packed", |app| {

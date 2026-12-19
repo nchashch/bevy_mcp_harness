@@ -39,9 +39,15 @@ pub(super) fn install(app: &mut App) {
         .add_observer(press_track)
         .add_systems(
             PostUpdate,
-            update_scrollbars.before(bevy_markup::prelude::HtmlUiSystems::Render),
+            update_scrollbars
+                .in_set(ScrollbarsMeasured)
+                .before(bevy_markup::prelude::HtmlUiSystems::Render),
         );
 }
+
+/// [`Scrollbars`] is measured for this frame: templates that show it run after.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct ScrollbarsMeasured;
 
 /// Every overlay scrollbar's template values, by its target's `id`.
 #[derive(Resource, Default)]

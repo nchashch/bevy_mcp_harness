@@ -139,6 +139,9 @@ struct Overlay {
     capture: CaptureJob,
     /// The plain capture of the last finished capture job, for the next note.
     last_capture: Option<String>,
+    /// A note about the selection waiting for its capture: a note about entities is about
+    /// them in a capture, so one sent without a Capture takes a plain one first.
+    pending_note: Option<String>,
     status: Option<String>,
 }
 
@@ -342,6 +345,7 @@ pub(crate) fn install(app: &mut App, scale: f32) {
     embedded_asset!(app, "panel_header.html");
     embedded_asset!(app, "runs.html");
     embedded_asset!(app, "capture.html");
+    embedded_asset!(app, "capture_note.html");
     embedded_asset!(app, "overlay.css");
     let scale = OverlayScale::new(scale);
     if scale.0 != 1.0 {
@@ -1291,6 +1295,14 @@ fn capture_views(world: &World) -> (VecDeque<&'static str>, Option<String>) {
     (views, skipped)
 }
 
+/// Just the plain view: the capture a note about the selection is attached to.
+fn start_plain_capture(world: &mut World) {
+    world.resource_mut::<Overlay>().capture = CaptureJob {
+        queue: VecDeque::from(["plain"]),
+        ..default()
+    };
+}
+
 fn start_capture(world: &mut World) {
     if world.contains_resource::<crate::NoRenderMode>() {
         world.resource_mut::<Overlay>().status =
@@ -1323,7 +1335,15 @@ fn advance_capture(world: &mut World) {
             params["debug_view"] = json!(view);
         }
         let Some(result) = call(world, "game/screenshot", params) else {
-            world.resource_mut::<Overlay>().capture.queue.clear();
+            let pending = {
+                let mut overlay = world.resource_mut::<Overlay>();
+                overlay.capture.queue.clear();
+                overlay.pending_note.take()
+            };
+            // No capture to attach it to: the note is about the run, with the selection.
+            if let Some(text) = pending {
+                send_note_now(world, text);
+            }
             return;
         };
         if let Some(path) = result.get("path").and_then(Value::as_str) {
@@ -1353,10 +1373,17 @@ fn advance_capture(world: &mut World) {
             still.push(path);
         }
     }
-    let mut overlay = world.resource_mut::<Overlay>();
-    overlay.capture.unpolled = still;
-    if overlay.capture.unpolled.is_empty() {
+    let pending = {
+        let mut overlay = world.resource_mut::<Overlay>();
+        overlay.capture.unpolled = still;
+        if !overlay.capture.unpolled.is_empty() {
+            return;
+        }
         overlay.last_capture = overlay.capture.taken.first().map(|(_, path)| path.clone());
+        overlay.pending_note.take()
+    };
+    if let Some(text) = pending {
+        send_note(world, text);
     }
 }
 
@@ -1365,6 +1392,26 @@ fn send_note(world: &mut World, text: String) {
         world.resource_mut::<Overlay>().status = Some("type a note first".to_owned());
         return;
     }
+    let needs_capture = {
+        let overlay = world.resource::<Overlay>();
+        !overlay.selected.is_empty()
+            && overlay.last_capture.is_none()
+            && overlay.capture.queue.is_empty()
+            && overlay.capture.unpolled.is_empty()
+    };
+    if needs_capture && !world.contains_resource::<crate::NoRenderMode>() {
+        start_plain_capture(world);
+        let mut overlay = world.resource_mut::<Overlay>();
+        overlay.pending_note = Some(text);
+        overlay.status = Some("capturing the selection for the note…".to_owned());
+        clear_note_field(world);
+        return;
+    }
+    send_note_now(world, text);
+}
+
+/// Sends the note: about the last finished Capture (and the selection in it), else the run.
+fn send_note_now(world: &mut World, text: String) {
     // The last finished Capture: its plain file as `capture`, every view's file in `views`.
     let (entities, capture, views) = {
         let overlay = world.resource::<Overlay>();

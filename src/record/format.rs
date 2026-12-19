@@ -125,7 +125,8 @@ pub(crate) enum Entry {
         ok: bool,
     },
     /// A note (`game/note`), or a press on a button in the agent's panel.
-    Note(super::Note),
+    /// Boxed: with what it is about, a note is many times the other entries' size.
+    Note(Box<super::Note>),
     /// The overlay opened or closed.
     Overlay { open: bool },
 }

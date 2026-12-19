@@ -52,10 +52,9 @@ pub(crate) struct RunPaths {
 }
 
 impl RunPaths {
-    /// The notes file (`game/note` appends to it).
-    #[cfg_attr(not(feature = "record"), allow(dead_code))]
-    pub(crate) fn notes(&self) -> PathBuf {
-        self.dir.join("notes.jsonl")
+    /// The folder holding the run folders: this one's parent.
+    pub(crate) fn runs(&self) -> Option<&Path> {
+        self.dir.parent()
     }
 
     /// The recording's directory (`--record`).
@@ -68,6 +67,82 @@ impl RunPaths {
     pub(crate) fn log(&self) -> PathBuf {
         self.dir.join("log.txt")
     }
+}
+
+/// A run folder's notes file.
+pub(crate) const NOTES_FILE: &str = "notes.jsonl";
+
+/// The longest run name.
+pub(crate) const MAX_RUN_NAME: usize = 80;
+
+/// A run folder's name (`<ms>-<port>`).
+pub(crate) fn folder_name(dir: &Path) -> String {
+    dir.file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The run folder `name` beside this one: one plain path component, holding a `run.json`.
+/// Caller input: never a path that leaves the runs folder.
+/// Whether a run name from the network is one plain folder name: joined to the runs folder,
+/// it names a folder in it, never the folder itself, its parent or a path elsewhere.
+pub(crate) fn plain_folder_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 128
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\', '\0'])
+}
+
+pub(crate) fn run_dir_named(
+    paths: &RunPaths,
+    name: &str,
+) -> Result<PathBuf, crate::dispatch::MethodError> {
+    let plain = plain_folder_name(name);
+    let dir = paths
+        .runs()
+        .filter(|_| plain)
+        .map(|runs| runs.join(name))
+        .filter(|dir| dir.join("run.json").is_file());
+    dir.ok_or_else(|| {
+        crate::brp::invalid_params(format!("run: no run folder {name:?} beside this one"))
+    })
+}
+
+/// Where a capture is: the run folder whose `captures/` holds it (this run's capture
+/// directory counts, wherever the host put it), its file name and its resolved path. `None`
+/// for a file that doesn't exist or lies anywhere else.
+#[cfg_attr(not(feature = "record"), allow(dead_code))]
+pub(crate) struct CaptureAt {
+    pub(crate) run: PathBuf,
+    pub(crate) file: String,
+    pub(crate) path: PathBuf,
+}
+
+#[cfg_attr(not(feature = "record"), allow(dead_code))]
+pub(crate) fn locate_capture(paths: &RunPaths, capture: &str) -> Option<CaptureAt> {
+    let path = std::fs::canonicalize(capture).ok()?;
+    let file = path.file_name()?.to_str()?.to_owned();
+    let parent = path.parent()?;
+    if std::fs::canonicalize(&paths.captures).is_ok_and(|captures| captures == parent) {
+        return Some(CaptureAt {
+            run: paths.dir.clone(),
+            file,
+            path,
+        });
+    }
+    let runs = std::fs::canonicalize(paths.runs()?).ok()?;
+    let run = parent.parent()?;
+    if parent.file_name()? != "captures" || run.parent()? != runs {
+        return None;
+    }
+    // This run by its own path, so a note's folder compares equal to `RunPaths::dir`.
+    let run = if std::fs::canonicalize(&paths.dir).is_ok_and(|dir| dir == run) {
+        paths.dir.clone()
+    } else {
+        run.to_path_buf()
+    };
+    Some(CaptureAt { run, file, path })
 }
 
 /// `run.json`, kept to be written again when the app is dropped.
@@ -170,12 +245,77 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
         // this plugin. What was logged before is held and written first.
         .add_systems(PreStartup, open_log_file)
         .add_systems(Last, track_run);
+    crate::dispatch::register(app, "game/run_name", run_name_method);
     #[cfg(feature = "record")]
     app.add_systems(
         crate::dispatch::HarnessDispatch,
         count_tool_calls.after(crate::dispatch::DispatchRun),
     );
     paths
+}
+
+#[derive(serde::Deserialize)]
+struct RunNameParams {
+    run: Option<String>,
+    name: Option<String>,
+}
+
+/// `game/run_name` — names a run, for a person sorting their runs: `name` (at most 80
+/// characters, no control characters; empty or `null` removes it) in the `run.json` of
+/// `run` (a run folder beside this one; default this run). This run's name is also kept in
+/// [`RunRecord`], so its final `run.json` keeps it. A game still running in another process
+/// writes its own `run.json` when it exits, without the name. Answers `{run, name}`.
+pub(crate) fn run_name_method(
+    params: In<Option<Value>>,
+    world: &mut World,
+) -> crate::dispatch::MethodResult {
+    let RunNameParams { run, name } = crate::brp::parse_params(params.0)?;
+    let name = name
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty());
+    if let Some(name) = &name {
+        if name.chars().count() > MAX_RUN_NAME {
+            return Err(crate::brp::invalid_params(format!(
+                "name: at most {MAX_RUN_NAME} characters"
+            )));
+        }
+        if name.chars().any(char::is_control) {
+            return Err(crate::brp::invalid_params(
+                "name: no control characters (one line)",
+            ));
+        }
+    }
+    let paths = world.resource::<RunPaths>().clone();
+    let dir = match run {
+        Some(run) => run_dir_named(&paths, &run)?,
+        None => paths.dir.clone(),
+    };
+    let value = name.clone().map_or(Value::Null, Value::String);
+    let written = if dir == paths.dir {
+        let mut record = world.resource_mut::<RunRecord>();
+        record.record["name"] = value;
+        write_json(&record.path, &record.record)
+    } else {
+        let path = dir.join("run.json");
+        std::fs::read(&path)
+            .and_then(|bytes| {
+                serde_json::from_slice::<Value>(&bytes).map_err(std::io::Error::other)
+            })
+            .and_then(|mut record| {
+                if !record.is_object() {
+                    return Err(std::io::Error::other("not a JSON object"));
+                }
+                record["name"] = value;
+                write_json(&path, &record)
+            })
+    };
+    written.map_err(|error| {
+        crate::dispatch::MethodError::internal(format!(
+            "{}: {error}",
+            dir.join("run.json").display()
+        ))
+    })?;
+    Ok(json!({"run": folder_name(&dir), "name": name}))
 }
 
 /// Counts the frame's tool calls by caller — those the recording lists, not polls.

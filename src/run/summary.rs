@@ -50,11 +50,23 @@ pub(crate) struct LogCounts {
     pub(crate) errors: u64,
 }
 
+/// How many notes the folder's notes file holds (lines that parse).
+#[cfg_attr(not(feature = "overlay"), allow(dead_code))]
+pub(crate) fn count_notes(dir: &Path) -> usize {
+    std::fs::File::open(dir.join(crate::run::NOTES_FILE)).map_or(0, |file| {
+        BufReader::new(file)
+            .lines()
+            .map_while(Result::ok)
+            .filter(|line| serde_json::from_str::<serde::de::IgnoredAny>(line).is_ok())
+            .count()
+    })
+}
+
 /// Reads the folder's notes, captures and recording. A file that can't be read counts as
 /// empty: a summary is a description, never a reason to fail.
 pub(crate) fn summarize(dir: &Path, captures: &Path) -> Summary {
     let mut summary = Summary::default();
-    if let Ok(file) = std::fs::File::open(dir.join("notes.jsonl")) {
+    if let Ok(file) = std::fs::File::open(dir.join(crate::run::NOTES_FILE)) {
         for line in BufReader::new(file).lines().map_while(Result::ok) {
             let Ok(note) = serde_json::from_str::<Value>(&line) else {
                 continue;

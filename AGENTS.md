@@ -92,8 +92,9 @@ Two layers, in one process, and no BRP (ADR 0020):
    steps with scripted inputs, recorded values and a stop condition), `game/logs` (the
    captured log), `game/annotate` + `game/annotate/get` (an SVG overlay drawn onto a copy of
    a capture), `game/plan_check` (pre-flight for an intended call sequence against
-   declared preconditions); with feature `record`, `game/note` + `game/notes`; with
-   `overlay`, `game/panel`. One module per surface (`info`, `screenshot` + `marks` +
+   declared preconditions), `game/run_name` (a person's name for a run, in its `run.json`);
+   with feature `record`, `game/note` + `game/notes`; with `overlay`, `game/panel`.
+   `game/note` and `game/run_name` have no MCP tool: the overlay calls them in-process. One module per surface (`info`, `screenshot` + `marks` +
    `render_debug`, `annotate`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all
    re-exported at `crate::brp` (the directory keeps its old name); `brp/mod.rs` keeps the
    shared helpers. A method is a one-shot system `In<Option<Value>> -> MethodResult`
@@ -305,7 +306,12 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   captures (PNGs with a sidecar), annotated copies (PNGs with an SVG), whether recorded —
   read from the folder, so a crashed run is summarized the same way by whoever reads it —
   plus what only the running game knows: tool calls by caller, polls left out like the
-  recording does (`record`), and the log's warning and error counts (with the log layer)),
+  recording does (`record`), and the log's warning and error counts (with the log layer);
+  and `name` once a person named the run (`game/run_name`: ≤ 80 characters, one line; for
+  this run kept in `RunRecord` so the final `run.json` has it, for a run beside it
+  rewritten in place — `run_dir_named` takes one plain folder name that holds a
+  `run.json`, never a path; a game still running elsewhere loses it when it writes its own
+  at exit)),
   `log.txt`, `captures/`, `notes.jsonl`, `recording/`. The paths are the
   `RunPaths` resource, which every writer reads; tests give each app a temp `run_dir`
   (`brp::tests::test_run_dir`), or it would write into the working directory. A folder that
@@ -678,6 +684,18 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `kind: press` with the button's `data-with` — clicks and submits only; the panel's
   other signals (enter, leave, press, release) are renamed and dropped. A note's `frame` is the `FrameCount` (captures
   use it too); the session's line index is one less for a note sent from the overlay.
+  **Every note is attached to something** (`about`, `record::About`, resolved by
+  `resolve_about`): no `capture` is the run (`run`: this one, or a run folder beside it by
+  name); a `capture` is that capture, in the run whose `captures/` holds it
+  (`run::locate_capture`: this run's capture directory wherever the host put it, else
+  `<runs>/<run>/captures/`, by canonical path — a capture anywhere else is this run's, by
+  the path given, with no sidecar read); with live `entities` (this run's captures only) or
+  `picked` (ids from the capture's sidecar, any run's) and `at`, those entities in it,
+  their sidecar rows copied with `table: entities|ui`. The note goes to the notes file of
+  the run it is about, and a note about another run carries `from_run`. A live overlay
+  note with a selection and no Capture takes a plain capture first (`pending_note`): a
+  note on entities is about them in a capture; if the capture fails it goes out about the
+  run.
 - **The overlay calls methods, never reaches around them**: pause/resume/step are
   `game/time`, Capture is `game/screenshot` once per view this build has (plain, then
   `depth`/`normals`/`wireframe` with `render_debug` — the status says so without it —,
@@ -755,11 +773,27 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   its element names are global — hence the `harness-` prefix. A scrolling area beside its
   track needs `min-width: 0`: a flex item is at least as wide as its content, and a long run
   card widened the list over its own track, which then sat under the detail. A thumbnail
-  opens its capture in a **modal** over the whole window (`capture.html`, `CaptureModal`),
-  decoded at the window's physical width and drawn at the largest size that keeps its
-  aspect (`runs::fit`) in the room `#capture-image` measures — an estimated chrome height
-  left it small; Previous/Next go through the run's captures, a click on it, Close or Esc
-  closes it. Select mode is off
+  opens its capture in a **modal** over the whole window (`src/overlay/runs/modal.rs`):
+  decoded with its sidecar at the window's physical width into `Assets<Image>`, drawn as an
+  `ImageNode` between the bar (`capture.html`) and the note box (`capture_note.html`), at
+  the largest size that keeps its aspect (`fit`) in the room its area measured at the last
+  layout — an estimated chrome height left it small. A click on the image **picks** from
+  the sidecar (`candidates`): UI rows with text or a name, then entity boxes, each
+  smallest first, boxes over 90 % of the capture left out; again at the same spot (≤ 4
+  capture px) takes the next, Shift+click adds or removes. Picks are outlined yellow and
+  entities other notes on the capture are about blue — children of the image placed in
+  percent, so nothing is measured. The note box's "n of m things here" line is always
+  there: when it appeared after the first pick, the image shrank and the second click
+  missed. Add note is `game/note` with `capture`, `picked` and `at`. Previous/Next go
+  through the run's captures; a click beside the image, Close or Esc closes it. The
+  detail names the run (Save; an empty Save is refused — bevy_markup reads an `<input>`'s
+  `value` only when it is built, so the field can't show the name, which sits above it;
+  Remove deletes it), adds a note on the run, and lists every note with what it is about
+  (`read_notes`: `on`, `later`). A finished run's note count is recounted from its file
+  (`summary::count_notes`), and an archive older than its `run.json` or notes is
+  `pack_stale` ("packed (out of date)"). The detail's template is filled after the
+  scrollbars are measured (`ScrollbarsMeasured`): in either order it was a frame behind.
+  Select mode is off
   while the view is open (no click selects what is behind the pointer, no hover box follows
   it) and back as it was when the view closes; Select while it is open closes it and
   selects.
@@ -802,6 +836,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the module, not the game's `MeshPickingPlugin`); a sprite needs the game's sprite picking.
   In a window the overlay vanishes for the frames a capture takes. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.
+  Picking in a capture's modal works on the sidecar's boxes, not its pixels: a box is the
+  screen bounds of a shape, so the smallest box under the click is a guess at what is in
+  front (a pixel-exact entity-id view is planned), and an entity without a `Name` —
+  most children, like a gate's bars — is listed as `entity <id>`.
 - Replay reproduces input, frame times, pauses and speed, not `game/set` writes or anything
   outside the frame loop; a game with gameplay outside `FixedUpdate`-style determinism (an
   unseeded RNG — use `RecordSeed` — or wall-clock reads) diverges, and the digest says where.

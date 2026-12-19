@@ -246,3 +246,214 @@ fn a_note_names_every_view_of_its_capture() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A run folder beside the test app's, with a finished `run.json` and one capture whose
+/// sidecar has a 3D entity and a UI node.
+fn past_run(runs: &Path, name: &str) -> PathBuf {
+    let dir = runs.join(name);
+    std::fs::create_dir_all(dir.join("captures")).unwrap();
+    std::fs::write(
+        dir.join("run.json"),
+        json!({"started_unix_ms": 1, "ended_unix_ms": 2, "exit": "success"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("captures/1500-human-plain.png"), b"png").unwrap();
+    std::fs::write(
+        dir.join("captures/1500-human-plain.json"),
+        json!({
+            "frame": 77,
+            "entities": [{"entity": 42, "name": "barrel", "bounding_box": [10, 20, 30, 40],
+                          "depth": 5.0}],
+            "ui": [{"entity": 7, "rect": [0, 0, 100, 20], "text": "Gold 3"}],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    dir
+}
+
+fn read_lines(path: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// Every note is attached to a run, a capture or entities in a capture: the default is this
+/// run; a capture in another run folder sends the note to that run's file, with the picked
+/// entities' sidecar rows; mistakes are refused by name.
+#[test]
+fn notes_are_attached_to_a_run_a_capture_or_its_entities() {
+    let base = crate::brp::tests::test_run_dir();
+    let runs = base.join("runs");
+    let this = runs.join("9999-1");
+    let past = past_run(&runs, "1000-15710");
+    let mut app =
+        crate::brp::tests::no_render_app_with(|config| config.run_dir = Some(this.clone()));
+    app.update();
+    let world = app.world_mut();
+
+    // This run.
+    run(world, "game/note", Some(json!({"text": "slow start"}))).unwrap();
+    // Another run: the whole run, then a capture of it, then two entities picked in it.
+    run(
+        world,
+        "game/note",
+        Some(json!({"text": "the good one", "run": "1000-15710"})),
+    )
+    .unwrap();
+    let capture = past.join("captures/1500-human-plain.png");
+    let capture = capture.display().to_string();
+    run(
+        world,
+        "game/note",
+        Some(json!({"text": "too dark", "capture": capture})),
+    )
+    .unwrap();
+    let answer = run(
+        world,
+        "game/note",
+        Some(json!({"text": "floats", "capture": capture, "picked": [42, 7], "at": [25.0, 30.0]})),
+    )
+    .unwrap();
+    assert_eq!(
+        answer["file"],
+        json!(past.join("notes.jsonl").display().to_string())
+    );
+
+    let mine = read_lines(&this.join("notes.jsonl"));
+    assert_eq!(mine.len(), 1, "{mine:?}");
+    assert_eq!(mine[0]["about"], json!({"run": "9999-1"}));
+    let theirs = read_lines(&past.join("notes.jsonl"));
+    assert_eq!(theirs.len(), 3, "{theirs:?}");
+    assert_eq!(theirs[0]["about"], json!({"run": "1000-15710"}));
+    assert_eq!(
+        theirs[1]["about"],
+        json!({"run": "1000-15710", "capture": "1500-human-plain.png", "frame": 77})
+    );
+    assert_eq!(theirs[1]["from_run"], json!("9999-1"));
+    let about = &theirs[2]["about"];
+    assert_eq!(about["at"], json!([25.0, 30.0]));
+    assert_eq!(about["entities"][0]["name"], json!("barrel"));
+    assert_eq!(about["entities"][0]["table"], json!("entities"));
+    assert_eq!(about["entities"][1]["text"], json!("Gold 3"));
+    assert_eq!(about["entities"][1]["table"], json!("ui"));
+    // The agent reads them all, each with what it is about.
+    let read = run(world, "game/notes", Some(json!({"from": "agent"}))).unwrap();
+    assert_eq!(read["notes"].as_array().unwrap().len(), 4, "{read}");
+    assert_eq!(
+        read["notes"][3]["about"]["entities"][0]["entity"],
+        json!(42)
+    );
+
+    for (params, needle) in [
+        (json!({"text": "x", "run": "../9999-1"}), "run:"),
+        (json!({"text": "x", "run": "nope"}), "run:"),
+        (json!({"text": "x", "picked": [42]}), "capture"),
+        (json!({"text": "x", "at": [1.0, 2.0]}), "capture"),
+        (
+            json!({"text": "x", "capture": capture, "picked": [99]}),
+            "isn't in the capture's sidecar",
+        ),
+        (
+            json!({"text": "x", "capture": capture, "run": "9999-1"}),
+            "the capture is 1000-15710's",
+        ),
+        (
+            json!({"text": "x", "capture": capture, "at": [f64::MAX, 0.0]}),
+            "at:",
+        ),
+        (
+            json!({"text": "x", "capture": "/etc/passwd", "picked": [1]}),
+            "no sidecar",
+        ),
+    ] {
+        let error = run(world, "game/note", Some(params.clone())).unwrap_err();
+        assert_eq!(error.code, crate::dispatch::MethodError::INVALID_PARAMS);
+        assert!(
+            error.message.contains(needle),
+            "{params}: {}",
+            error.message
+        );
+    }
+    // Live entities are this run's: not for another run's capture.
+    let live = world.spawn(Name::new("crate")).id().to_bits();
+    let error = run(
+        world,
+        "game/note",
+        Some(json!({"text": "x", "capture": capture, "entities": [live]})),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("live entities"), "{}", error.message);
+    assert_eq!(
+        read_lines(&past.join("notes.jsonl")).len(),
+        3,
+        "nothing refused was written"
+    );
+    drop(app);
+    let _ = std::fs::remove_dir_all(base);
+}
+
+/// A person names runs: this one (kept in its final `run.json`) and one beside it; an empty
+/// name removes it; a name too long, on two lines or for a folder outside the runs is refused.
+#[test]
+fn runs_get_names_that_last() {
+    let base = crate::brp::tests::test_run_dir();
+    let runs = base.join("runs");
+    let this = runs.join("9999-1");
+    let past = past_run(&runs, "1000-15710");
+    let mut app =
+        crate::brp::tests::no_render_app_with(|config| config.run_dir = Some(this.clone()));
+    app.update();
+    let world = app.world_mut();
+    let named = run(
+        world,
+        "game/run_name",
+        Some(json!({"name": "  boss fight  "})),
+    )
+    .unwrap();
+    assert_eq!(named, json!({"run": "9999-1", "name": "boss fight"}));
+    run(
+        world,
+        "game/run_name",
+        Some(json!({"run": "1000-15710", "name": "gate bug, report this"})),
+    )
+    .unwrap();
+    let record = |dir: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join("run.json")).unwrap()).unwrap()
+    };
+    assert_eq!(record(&this)["name"], json!("boss fight"));
+    assert_eq!(record(&past)["name"], json!("gate bug, report this"));
+    assert_eq!(record(&past)["exit"], json!("success"), "the rest is kept");
+    for params in [
+        json!({"name": "x".repeat(81)}),
+        json!({"name": "two\nlines"}),
+        json!({"run": "..", "name": "x"}),
+        json!({"run": "../../etc", "name": "x"}),
+    ] {
+        let error = run(world, "game/run_name", Some(params.clone())).unwrap_err();
+        assert_eq!(
+            error.code,
+            crate::dispatch::MethodError::INVALID_PARAMS,
+            "{params}"
+        );
+    }
+    run(
+        world,
+        "game/run_name",
+        Some(json!({"run": "1000-15710", "name": ""})),
+    )
+    .unwrap();
+    assert_eq!(record(&past)["name"], json!(null));
+    world.write_message(AppExit::Success);
+    app.update();
+    drop(app);
+    assert_eq!(
+        record(&this)["name"],
+        json!("boss fight"),
+        "the final run.json keeps it"
+    );
+    assert_eq!(record(&this)["exit"], json!("success"));
+    let _ = std::fs::remove_dir_all(base);
+}

@@ -1,12 +1,11 @@
 <div class="modal-bar">
-  <p class="modal-title">{{ label }} · {{ position }} of {{ count }}</p>
+  <p class="modal-title">{{ label }} · {{ position }} of {{ count }}{% if loading %} · loading…{% endif %}</p>
+  {% if picked %}
+  <button id="capture-unpick" data-on-click="harness:runs-unpick">Clear picks</button>
+  {% endif %}
   {% if more %}
   <button id="capture-previous" data-on-click="harness:runs-previous">&lt; Previous</button>
   <button id="capture-next" data-on-click="harness:runs-next">Next &gt;</button>
   {% endif %}
   <button id="capture-close" data-on-click="harness:runs-shut">Close</button>
 </div>
-<div id="capture-image" class="modal-image" data-on-click="harness:runs-shut">
-  {% if src %}<img src="{{ src }}" style="width: {{ width }}px; height: {{ height }}px">{% else %}<p class="hint">loading…</p>{% endif %}
-</div>
-<p class="modal-hint">Click the capture or press Esc to close.</p>

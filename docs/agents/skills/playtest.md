@@ -173,7 +173,7 @@ The methods (the host may register more — §11), with the tool that calls each
 | `game/annotate` + `game/annotate/get` (MCP `annotate`, group `report`) | `{"svg":"<rect x='{{e:enemy_0.x}}' …/>", "path":<capture>, "label":"annotated"}`; poll `{"path":<result>, "max_dimension", "crop"}` | Draws a checked SVG subset, positioned by anchors into the capture's sidecar tables, onto a copy of a capture: `<capture>-<label>.png` (+ the drawn `.svg`). The poll answers `ready:false` while it renders off-thread, then the image (view-shaped), `size` and `warnings` (text past an edge, or past the panel behind it). See §6a |
 | `utc_now` (MCP only, group `report`) | — | The current date and time in UTC from the game process's clock: `{utc: "2026-12-16 14:05:09 UTC", iso8601, unix_secs}`. For report dates and stamps when you have no shell — and instead of ever writing a time by hand. See §6a, §9 |
 | `plan_check` | `{"calls":["game/trigger",{"method":"game/input","params":{...}}]}` | Pre-flight check an intended call sequence: per-call `ok`/`reason` against **declared preconditions** (unknown methods reported with the registered list). Methods without a declared precondition report `ok: true, precondition: "none"` — the harness vouches only for what the host declared. See §10 step 6 |
-| `game/note` / `game/notes` (feature `record`; MCP `read_notes`) | `{"text":"…","entities":[ids],"capture":"<path>"}` / `{"from":"human"\|"agent"\|"all"}` | Notes at a frame, with snapshots of the entities they're about; `notes` answers what this session hasn't read yet. See §9a |
+| `game/note` / `game/notes` (feature `record`; MCP `read_notes`) | `{"text":"…","entities":[ids],"capture":"<path>","picked":[sidecar ids],"at":[x,y],"run":"<folder>"}` / `{"from":"human"\|"agent"\|"all"}` | Notes attached to a run, a capture or entities in a capture (`about`), with snapshots of live entities; `notes` answers what this session hasn't read yet. See §9a |
 | `game/panel` (feature `overlay`; MCP `post_instructions`) | `{"markup":"…","format":"markdown"}`, `{}`, `{"clear":true}` | Your panel in the person's playtest overlay. See §9a |
 | `game_assert` (MCP only) | `{"expectations":[{"source":"game_state","path":"hit_points","op":"eq","value":100},{"source":"game_ui","text_contains":"Paused"}]}` | **Declarative verification — write expectations instead of reading full dumps and reasoning over them.** ops: `eq`/`ne`/`gt`/`gte`/`lt`/`lte` (numeric-lenient) over a `path` into the payload, `exists`, and `text_contains` (game_ui, case-insensitive). Returns `{passed, passed_count, failed_count, failures: [{expectation, actual}], payloads}` — only the mismatches come back with actuals, so verification is one compact call. Pairs with `plan_check` (plan says "this should work"; assert says "it did") and `wait_until` (wait for it, then assert it) |
 
@@ -880,6 +880,13 @@ in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
   moment, by name (`plain`, `depth`, `normals`, `wireframe`, `physics`), each a PNG named
   `<ms>-human-<view>.png` with a `.json` sidecar of the view, state, entities and UI for that
   frame — `annotate` it for a report.
+- Every note's `about` says what it is attached to: `{"run": …}` alone is the whole run;
+  with `capture` (a file in that run's `captures/`) and `frame`, that capture; with
+  `entities` (rows of the capture's sidecar: `entity`, `name`, `bounding_box` or `rect`,
+  `depth`) and `at` (the clicked pixel), those things in it — what to box in an
+  `annotate` call. A note with `from_run` was added later, from the Runs view of another
+  game, to an earlier run's capture: the run in `about.run` is the one it is about, not
+  yours. An entity id there is that run's; in your game it may name something else.
 - While the overlay is open your input tools still run, but the game sees none of the
   person's input; it resumes when they close it (F4 or Close).
 - Everything a run produced is in its folder, `run_dir` in `client_info`
@@ -890,8 +897,9 @@ in the note box, Ctrl+Enter sends). `enable_tools {"groups":["human"]}`:
   `--replay <dir>` plays it back in the same build. Cite the run folder and frame in a
   report. Everything is uncompressed while the game runs; `scripts/pack-run.sh <run folder>`
   makes it one `.tar.zst` to keep or send (about a tenth of the size). The person has the
-  same in the overlay's **Runs** view: every run with how it ended, its notes and captures
-  (a thumbnail opens full-window), Pack, and Replay (the game starts again replaying the selected recording — this game
+  same in the overlay's **Runs** view: every run with how it ended and its name, its notes
+  and captures (a thumbnail opens full-window, where they pick things in it and note them
+  after the fact), Pack, and Replay (the game starts again replaying the selected recording — this game
   exits, and your MCP session with it).
 
 ## 10. Practical flow summary

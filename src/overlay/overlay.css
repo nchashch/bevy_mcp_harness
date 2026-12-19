@@ -232,6 +232,30 @@ textarea:focus-visible {
   color: #e6e6e6;
 }
 
+/* A name a person gave the run. */
+.run-title {
+  color: #f0b429;
+  font-weight: bold;
+}
+
+input {
+  color: #ffffff;
+  caret-color: #7fdbff;
+  background-color: #1c232b;
+  border: 1px solid #3a4a5a;
+  border-radius: 4px;
+  padding: 2px 8px;
+  flex-grow: 1;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+/* The capture modal's note box, under the capture. */
+.modal-note {
+  flex-direction: column;
+  gap: 4px;
+}
+
 .ok {
   color: #7ee787;
 }

@@ -41,6 +41,7 @@ fn the_method_list_is_the_documented_surface() {
             "game/logs",
             "game/mouse",
             "game/plan_check",
+            "game/run_name",
             "game/screenshot",
             "game/screenshot/get",
             "game/set",

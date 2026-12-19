@@ -2,9 +2,9 @@
 //! first, and the selected run's notes, capture thumbnails, Pack
 //! (`crate::run::pack`, on a thread of its own) and Replay (the game started again with
 //! `--replay`, see [`relaunch_args`]). A thumbnail clicked opens the capture in a modal over
-//! the whole window, fitted to it and decoded at the window's resolution (`capture.html`):
-//! Previous / Next step through the run's captures; Close, Esc or a click on the image
-//! closes it.
+//! the whole window ([`modal`]), where a person picks what it shows and writes a note about
+//! it. A run is named (`game/run_name`, kept in its `run.json`) and gets notes of its own in
+//! its detail; every note is listed with what it is about.
 //!
 //! The folders are the only record: the view reads them when it opens and on Refresh. A
 //! capture is shown by decoding its PNG off the main thread into a thumbnail (or a larger
@@ -29,6 +29,11 @@ use crate::run::RunPaths;
 use crate::run::list::{RunEntry, duration_text, list_runs, read_run, started_text};
 use crate::run::pack::PackJob;
 
+mod modal;
+use modal::ModalNote;
+#[cfg(test)]
+pub(super) use modal::{CaptureImage, CaptureModal, modal_state};
+
 /// The most captures a run's detail shows (the rest are counted).
 const MAX_THUMBNAILS: usize = 60;
 /// The most notes a run's detail shows, and the longest note text shown.
@@ -37,9 +42,6 @@ const MAX_NOTE_CHARS: usize = 2000;
 /// The thumbnail width in pixels, before the overlay's scale (`overlay.css` draws them at
 /// this width: keep them equal).
 const THUMB_WIDTH: u32 = 154;
-/// The modal's decoded width when there is no window to measure (it decodes at the window's
-/// width otherwise, never past the capture's own).
-const LARGE_WIDTH: u32 = 1920;
 
 #[derive(Debug, Clone)]
 pub(super) enum RunsAction {
@@ -53,6 +55,16 @@ pub(super) enum RunsAction {
     Shut,
     Previous,
     Next,
+    /// A note in the modal, about its capture or the picks in it.
+    Annotate(String),
+    /// Clear the modal's picks.
+    Unpick,
+    /// A note about the selected run.
+    RunNote(String),
+    /// The selected run's name.
+    Name(String),
+    /// Remove the selected run's name.
+    Unname,
 }
 
 impl RunsAction {
@@ -64,8 +76,21 @@ impl RunsAction {
                 .and_then(Value::as_u64)
                 .map(|i| i as usize)
         };
+        let text = |field: &str| {
+            payload
+                .get(field)
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .trim()
+                .to_owned()
+        };
         Some(match name {
             "harness:runs" => Self::Toggle,
+            "harness:runs-annotate" => Self::Annotate(text("text")),
+            "harness:runs-unpick" => Self::Unpick,
+            "harness:runs-run-note" => Self::RunNote(text("text")),
+            "harness:runs-name" => Self::Name(text("name")),
+            "harness:runs-unname" => Self::Unname,
             "harness:runs-close" => Self::Close,
             "harness:runs-refresh" => Self::Refresh,
             "harness:runs-select" => Self::Select(index()?),
@@ -89,8 +114,6 @@ pub(super) struct RunsRoot;
 struct RunsUi;
 
 type ImageTask = Task<Option<Vec<u8>>>;
-/// A decoded capture for the modal, with its size in pixels.
-type LargeTask = Task<Option<(Vec<u8>, UVec2)>>;
 
 struct CaptureView {
     path: PathBuf,
@@ -98,23 +121,6 @@ struct CaptureView {
     thumb: Option<String>,
     task: Option<ImageTask>,
 }
-
-/// The capture shown in the modal.
-struct Enlarged {
-    index: usize,
-    src: Option<String>,
-    /// The decoded image's size in pixels, once decoded.
-    size: Option<UVec2>,
-    task: Option<LargeTask>,
-}
-
-/// The modal's root node (an [`OverlayRoot`], so closing the overlay takes it down).
-#[derive(Component)]
-pub(super) struct CaptureModal;
-
-/// The modal's template node.
-#[derive(Component)]
-struct CaptureModalUi;
 
 #[derive(Resource, Default)]
 pub(super) struct RunsView {
@@ -128,7 +134,7 @@ pub(super) struct RunsView {
     notes_count: usize,
     captures: Vec<CaptureView>,
     captures_count: usize,
-    enlarged: Option<Enlarged>,
+    enlarged: Option<modal::Enlarged>,
     generation: u64,
     /// Embedded files written for the current generation, removed with it.
     assets: Vec<PathBuf>,
@@ -149,30 +155,18 @@ impl RunsView {
     }
 }
 
-/// What the capture modal's template is shown, if it is open (for tests).
-#[cfg(test)]
-pub(super) fn modal_context(world: &mut World) -> Option<Value> {
-    let mut ui = world.query_filtered::<&TemplateContext, With<CaptureModalUi>>();
-    let context = ui.iter(world).next()?;
-    let mut out = serde_json::Map::new();
-    for key in ["label", "position", "count", "src", "width", "height"] {
-        let value = context
-            .get(key)
-            .and_then(|value| serde_json::to_value(value).ok())
-            .unwrap_or(Value::Null);
-        out.insert(key.to_owned(), value);
-    }
-    Some(Value::Object(out))
-}
-
 pub(super) fn install(app: &mut App) {
     app.init_resource::<RunsView>()
-        .add_systems(Update, (poll_runs, escape_closes_the_modal))
+        .add_systems(Update, (poll_runs, add_on_ctrl_enter))
         .add_systems(
             PostUpdate,
-            (update_context, update_modal_context)
+            // After the scrollbars are measured: in either order the template was a frame
+            // behind, and which one ran first changed when systems were added.
+            update_context
+                .after(super::scroll::ScrollbarsMeasured)
                 .before(bevy_markup::prelude::HtmlUiSystems::Render),
         );
+    modal::install(app);
 }
 
 pub(super) fn act(world: &mut World, action: RunsAction) {
@@ -184,8 +178,33 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::Select(index) => select(world, index),
         RunsAction::Pack => pack(world),
         RunsAction::Replay => replay(world),
-        RunsAction::Open(index) => enlarge(world, index),
-        RunsAction::Shut => shut_modal(world),
+        RunsAction::Open(index) => modal::enlarge(world, index),
+        RunsAction::Shut => modal::shut_modal(world),
+        RunsAction::Unpick => {
+            if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
+                enlarged.picked.clear();
+            }
+        }
+        RunsAction::Annotate(text) => {
+            if text.is_empty() {
+                world.resource_mut::<RunsView>().message = Some("Type a note first.".into());
+            } else if modal::annotate(world, text).is_some() {
+                noted(world, "Note added to the capture.");
+                clear_field::<ModalNote>(world, "capture-note");
+            }
+        }
+        RunsAction::RunNote(text) => run_note(world, text),
+        RunsAction::Name(name) if name.is_empty() => {
+            world.resource_mut::<RunsView>().message = Some("Type a name first.".into());
+        }
+        RunsAction::Name(name) => {
+            if name_run(world, &name) {
+                clear_field::<RunsUi>(world, "run-name");
+            }
+        }
+        RunsAction::Unname => {
+            name_run(world, "");
+        }
         RunsAction::Previous | RunsAction::Next => {
             let view = world.resource::<RunsView>();
             let (Some(enlarged), count) = (&view.enlarged, view.captures.len()) else {
@@ -196,8 +215,154 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
             } else {
                 (enlarged.index + count - 1) % count
             };
-            enlarge(world, index);
+            modal::enlarge(world, index);
         }
+    }
+}
+
+/// A method call for the view, as the person: an error is the view's message.
+fn call(world: &mut World, method: &str, params: Value) -> Option<Value> {
+    match crate::dispatch::run_as(world, method, Some(params), Some("human")) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            world.resource_mut::<RunsView>().message = Some(error.message);
+            None
+        }
+    }
+}
+
+/// A note was written: the selected run's notes read again, and `message` said.
+fn noted(world: &mut World, message: &str) {
+    let dir = selected_entry(world).map(|entry| entry.dir);
+    let mut view = world.resource_mut::<RunsView>();
+    if let Some(dir) = dir {
+        let (notes, count) = read_notes(&dir);
+        view.notes = notes;
+        view.notes_count = count;
+    }
+    let count = view.notes_count;
+    if let Some(index) = view.selected
+        && let Some(entry) = view.entries.get_mut(index)
+    {
+        entry.summary.notes = count;
+    }
+    view.message = Some(message.to_owned());
+}
+
+fn run_note(world: &mut World, text: String) {
+    let Some(entry) = selected_entry(world) else {
+        return;
+    };
+    if text.is_empty() {
+        world.resource_mut::<RunsView>().message = Some("Type a note first.".into());
+        return;
+    }
+    let run = crate::run::folder_name(&entry.dir);
+    if call(
+        world,
+        "game/note",
+        json!({"text": text, "run": run, "client": "human"}),
+    )
+    .is_some()
+    {
+        noted(world, "Note added to the run.");
+        clear_field::<RunsUi>(world, "run-note");
+    }
+}
+
+/// Names the selected run (`""` removes the name); whether it took.
+fn name_run(world: &mut World, name: &str) -> bool {
+    let Some(entry) = selected_entry(world) else {
+        return false;
+    };
+    let run = crate::run::folder_name(&entry.dir);
+    if call(world, "game/run_name", json!({"run": run, "name": name})).is_none() {
+        return false;
+    }
+    let current = world
+        .get_resource::<RunPaths>()
+        .map(|paths| paths.dir.clone())
+        .unwrap_or_default();
+    let mut view = world.resource_mut::<RunsView>();
+    if let Some(index) = view.selected
+        && let Some(fresh) = read_run(&entry.dir, &current)
+    {
+        view.entries[index] = fresh;
+    }
+    view.message = Some(if name.is_empty() {
+        "Name removed.".to_owned()
+    } else {
+        "Named.".to_owned()
+    });
+    true
+}
+
+/// Empties the field `id` of the template under `T` (after its note was added). `clear`
+/// keeps a `<textarea>` multi-line.
+fn clear_field<T: Component>(world: &mut World, id: &str) {
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<T>>()
+        .iter(world)
+        .collect();
+    let mut state =
+        bevy::ecs::system::SystemState::<bevy_markup::prelude::HtmlElements>::new(world);
+    let field = state
+        .get(world)
+        .ok()
+        .and_then(|elements| roots.iter().find_map(|&root| elements.by_id(root, id)));
+    if let Some(field) = field
+        && let Some(mut text) = world.get_mut::<bevy::text::EditableText>(field)
+    {
+        text.clear();
+    }
+}
+
+/// The modal's and the Runs view's roots, each saying whether it is the modal.
+type NoteRoots<'w, 's> =
+    Query<'w, 's, (Entity, Has<ModalNote>), Or<(With<ModalNote>, With<RunsUi>)>>;
+
+/// Ctrl+Enter (Cmd+Enter) in the modal's note box or the run's adds the note, as their
+/// buttons do: the boxes are `<textarea>`s, where Enter is a newline.
+fn add_on_ctrl_enter(
+    mut overlay: ResMut<super::Overlay>,
+    mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    logical: Res<ButtonInput<bevy::input::keyboard::Key>>,
+    focus: Option<Res<bevy::input_focus::InputFocus>>,
+    roots: NoteRoots,
+    elements: bevy_markup::prelude::HtmlElements,
+    fields: Query<&bevy::text::EditableText>,
+) {
+    let add = keys.read().any(|key| {
+        key.state == bevy::input::ButtonState::Pressed
+            && key.logical_key == bevy::input::keyboard::Key::Enter
+            && (logical.pressed(bevy::input::keyboard::Key::Control)
+                || logical.pressed(bevy::input::keyboard::Key::Super))
+    });
+    let Some(focused) = focus.and_then(|focus| focus.get()) else {
+        return;
+    };
+    if !add {
+        return;
+    }
+    let text = || {
+        fields
+            .get(focused)
+            .map(|text| text.value().to_string().trim().to_owned())
+            .unwrap_or_default()
+    };
+    let field = |id, in_modal| {
+        roots
+            .iter()
+            .any(|(root, modal)| modal == in_modal && elements.by_id(root, id) == Some(focused))
+    };
+    if field("capture-note", true) {
+        overlay
+            .actions
+            .push(super::Action::Runs(RunsAction::Annotate(text())));
+    } else if field("run-note", false) {
+        overlay
+            .actions
+            .push(super::Action::Runs(RunsAction::RunNote(text())));
     }
 }
 
@@ -236,7 +401,7 @@ fn close_view(world: &mut World) {
     for root in roots {
         world.entity_mut(root).despawn();
     }
-    shut_modal(world);
+    modal::shut_modal(world);
     on_overlay_closed(world);
     let mut overlay = world.resource_mut::<super::Overlay>();
     overlay.select = std::mem::take(&mut overlay.select_before_runs);
@@ -361,7 +526,7 @@ fn select(world: &mut World, index: usize) {
         std::mem::take(&mut view.assets)
     };
     remove_assets(world, &old_assets);
-    shut_modal(world);
+    modal::shut_modal(world);
     scroll_detail_to_top(world);
 }
 
@@ -378,7 +543,7 @@ fn scroll_detail_to_top(world: &mut World) {
 /// The run's notes, oldest first (at most [`MAX_NOTES`]), and how many it has.
 fn read_notes(dir: &Path) -> (Vec<Value>, usize) {
     use std::io::BufRead;
-    let Ok(file) = std::fs::File::open(dir.join("notes.jsonl")) else {
+    let Ok(file) = std::fs::File::open(dir.join(crate::run::NOTES_FILE)) else {
         return (Vec::new(), 0);
     };
     let mut notes = Vec::new();
@@ -395,11 +560,44 @@ fn read_notes(dir: &Path) -> (Vec<Value>, usize) {
             } else {
                 text.to_owned()
             };
+            let about = &note["about"];
+            // The capture by file name: `about`, else a note from before it (`capture`, a path).
+            let capture = about["capture"]
+                .as_str()
+                .or_else(|| note["capture"].as_str())
+                .map(|capture| {
+                    Path::new(capture)
+                        .file_name()
+                        .map_or(capture.to_owned(), |f| f.to_string_lossy().into_owned())
+                });
+            let entities = about["entities"].as_array().cloned().unwrap_or_default();
+            let stem = capture
+                .as_deref()
+                .map(|c| c.strip_suffix(".png").unwrap_or(c).to_owned());
+            let on = match (&stem, entities.as_slice()) {
+                (None, _) => "the run".to_owned(),
+                (Some(stem), []) => format!("capture {stem}"),
+                (Some(stem), rows) => {
+                    let labels: Vec<String> = rows.iter().map(modal::label_of).collect();
+                    format!("{} in {stem}", labels.join(", "))
+                }
+            };
+            let later = note["from_run"].is_string();
+            // A note added later was written at another run's frame: the capture's says more.
+            let frame = if later {
+                about["frame"].clone()
+            } else {
+                note["frame"].clone()
+            };
             notes.push(json!({
-                "frame": note["frame"],
+                "frame": frame,
                 "author": note["author"],
                 "press": note["kind"] == "press",
                 "text": breakable(&text),
+                "on": breakable(&on),
+                "later": later,
+                "capture": capture,
+                "entities": entities,
             }));
         }
     }
@@ -452,154 +650,6 @@ fn scaled_png(path: &Path, width: u32) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// A capture decoded and scaled to `width` (never up), as PNG bytes, with its size.
-fn scaled_png_sized(path: &Path, width: u32) -> Option<(Vec<u8>, UVec2)> {
-    let png = scaled_png(path, width)?;
-    let size = image::load_from_memory(&png).ok()?;
-    Some((png, UVec2::new(size.width(), size.height())))
-}
-
-/// Opens capture `index` of the selected run in the modal (spawning it if it isn't open).
-fn enlarge(world: &mut World, index: usize) {
-    let width = world
-        .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
-        .iter(world)
-        .next()
-        .map_or(LARGE_WIDTH, |window| window.physical_width().max(1));
-    {
-        let mut view = world.resource_mut::<RunsView>();
-        let Some(capture) = view.captures.get(index) else {
-            return;
-        };
-        let file = capture.path.clone();
-        view.enlarged = Some(Enlarged {
-            index,
-            src: None,
-            size: None,
-            task: Some(
-                AsyncComputeTaskPool::get().spawn(async move { scaled_png_sized(&file, width) }),
-            ),
-        });
-    }
-    if world
-        .query_filtered::<(), With<CaptureModal>>()
-        .iter(world)
-        .next()
-        .is_none()
-    {
-        spawn_modal(world);
-    }
-}
-
-/// The modal: the whole window, dimmed, above the Runs view.
-fn spawn_modal(world: &mut World) {
-    let assets = world.resource::<AssetServer>().clone();
-    let scale = *world.resource::<OverlayScale>();
-    world
-        .spawn((
-            OverlayRoot,
-            CaptureModal,
-            HarnessUi,
-            GlobalZIndex(i32::MAX - 6),
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
-            Node {
-                position_type: PositionType::Absolute,
-                top: Val::Px(0.0),
-                bottom: Val::Px(0.0),
-                left: Val::Px(0.0),
-                right: Val::Px(0.0),
-                padding: UiRect::all(scale.px(MODAL_PADDING)),
-                flex_direction: FlexDirection::Column,
-                ..default()
-            },
-        ))
-        .with_children(|root| {
-            root.spawn((
-                CaptureModalUi,
-                HarnessUi,
-                HtmlUi::new(assets.load("embedded://bevy_mcp_harness/overlay/capture.html")),
-                HtmlStylesheet(assets.load(STYLESHEET)),
-                TemplateContext::new(),
-                Node {
-                    flex_direction: FlexDirection::Column,
-                    flex_grow: 1.0,
-                    min_height: Val::Px(0.0),
-                    ..default()
-                },
-            ));
-        });
-}
-
-/// The modal's padding, before the overlay's scale.
-const MODAL_PADDING: f32 = 16.0;
-
-/// Closes the modal, if it is open.
-fn shut_modal(world: &mut World) {
-    world.resource_mut::<RunsView>().enlarged = None;
-    let roots: Vec<Entity> = world
-        .query_filtered::<Entity, With<CaptureModal>>()
-        .iter(world)
-        .collect();
-    for root in roots {
-        world.entity_mut(root).despawn();
-    }
-}
-
-/// Esc closes the modal (the overlay's input isolation empties `ButtonInput`, not messages).
-fn escape_closes_the_modal(
-    mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    view: Res<RunsView>,
-    mut overlay: ResMut<super::Overlay>,
-) {
-    let escape = keys.read().any(|key| {
-        key.key_code == KeyCode::Escape && key.state == bevy::input::ButtonState::Pressed
-    });
-    if escape && view.enlarged.is_some() {
-        overlay.actions.push(super::Action::Runs(RunsAction::Shut));
-    }
-}
-
-/// The size the modal draws an image of `image` pixels at, in logical pixels: as large as
-/// fits in `room` (the window less the modal's padding and bar), keeping its aspect.
-pub(super) fn fit(image: UVec2, room: Vec2) -> Vec2 {
-    let image = image.as_vec2().max(Vec2::ONE);
-    let factor = (room.x / image.x).min(room.y / image.y).max(0.0);
-    (image * factor).floor()
-}
-
-/// The modal's values. The capture is fitted to the room its area (`#capture-image`, the
-/// window less the modal's padding, bar and hint) has once laid out — measured, not
-/// estimated: an estimate of the bar's height left the capture a third smaller than the
-/// room at `--overlay-scale 2`. Until the area is measured the capture isn't shown.
-fn update_modal_context(
-    view: Res<RunsView>,
-    areas: Query<(&bevy_markup::prelude::HtmlElement, &ComputedNode), With<HarnessUi>>,
-    mut ui: Query<&mut TemplateContext, With<CaptureModalUi>>,
-) {
-    let (Ok(mut context), Some(enlarged)) = (ui.single_mut(), &view.enlarged) else {
-        return;
-    };
-    let room = areas
-        .iter()
-        .find(|(element, _)| element.id.as_deref() == Some("capture-image"))
-        .map(|(_, node)| node.size() * node.inverse_scale_factor())
-        .filter(|room| room.x > 0.0 && room.y > 0.0);
-    let shown = enlarged.size.zip(room).map(|(size, room)| fit(size, room));
-    let value = json!({
-        "label": view.captures.get(enlarged.index).map(|c| breakable(&c.label)),
-        "position": enlarged.index + 1,
-        "count": view.captures.len(),
-        "more": view.captures.len() > 1,
-        "src": enlarged.src.as_ref().filter(|_| shown.is_some()),
-        "width": shown.map(|s| s.x),
-        "height": shown.map(|s| s.y),
-    });
-    let next = TemplateContext::from_serialize(&value);
-    if context.0 != next.0 {
-        *context = next;
-    }
-}
-
 fn selected_entry(world: &World) -> Option<RunEntry> {
     let view = world.resource::<RunsView>();
     view.selected.and_then(|i| view.entries.get(i)).cloned()
@@ -616,14 +666,8 @@ fn pack(world: &mut World) {
         "A run is being packed already.".to_owned()
     } else {
         view.pack = Some(PackJob::start(entry.dir.clone()));
-        format!("Packing {}…", folder_name(&entry.dir))
+        format!("Packing {}…", crate::run::folder_name(&entry.dir))
     });
-}
-
-fn folder_name(dir: &Path) -> String {
-    dir.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
 }
 
 /// Why the selected run can't be replayed now, or `None` when it can.
@@ -766,20 +810,6 @@ fn poll_runs(mut view: ResMut<RunsView>, registry: Option<Res<EmbeddedAssetRegis
             }
         }
     }
-    if let Some(enlarged) = view.enlarged.as_mut()
-        && let Some(task) = enlarged.task.as_mut()
-        && let Some(decoded) = block_on(future::poll_once(task))
-    {
-        enlarged.task = None;
-        if let Some((png, size)) = decoded {
-            let name = format!("runs/{generation}/large-{}.png", enlarged.index);
-            let path = format!("bevy_mcp_harness/overlay/{name}");
-            registry.insert_asset(PathBuf::from(&path), Path::new(&path), png);
-            enlarged.src = Some(name);
-            enlarged.size = Some(size);
-            written.push(PathBuf::from(path));
-        }
-    }
     view.assets.extend(written);
 }
 
@@ -829,12 +859,15 @@ fn context_value(view: &RunsView) -> Value {
             if s.recorded {
                 counts.push("recorded".to_owned());
             }
-            if entry.packed {
+            if entry.pack_stale {
+                counts.push("packed (out of date)".to_owned());
+            } else if entry.packed {
                 counts.push("packed".to_owned());
             }
             json!({
                 "index": index,
                 "selected": view.selected == Some(index),
+                "title": entry.name().map(breakable),
                 "started": started_text(entry.started_ms()),
                 "duration": duration_of(entry),
                 "end": end,
@@ -867,8 +900,13 @@ fn context_value(view: &RunsView) -> Value {
                 None => "Pack".to_owned(),
             };
             let pack_hint = if entry.packed {
+                let stale = if entry.pack_stale {
+                    " (out of date: named or noted since; Pack again)"
+                } else {
+                    ""
+                };
                 Some(breakable(&format!(
-                    "Packed: {}",
+                    "Packed: {}{stale}",
                     crate::run::pack::archive_path(&entry.dir).display()
                 )))
             } else if entry.current {
@@ -877,7 +915,8 @@ fn context_value(view: &RunsView) -> Value {
                 None
             };
             json!({
-                "name": breakable(&folder_name(&entry.dir)),
+                "title": entry.name().map(breakable),
+                "name": breakable(&crate::run::folder_name(&entry.dir)),
                 "dir": breakable(&entry.dir.display().to_string()),
                 "app": breakable(entry.record["app_name"].as_str().unwrap_or("?")),
                 "started": started_text(entry.started_ms()),
@@ -928,25 +967,6 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_owned()).collect()
-    }
-
-    /// The modal's capture is as large as the room allows, at the capture's aspect: limited
-    /// by the height for a wide room, by the width for a tall one, and scaled up when small.
-    #[test]
-    fn a_capture_fits_the_modal_keeping_its_aspect() {
-        assert_eq!(
-            fit(UVec2::new(1280, 800), Vec2::new(1248.0, 672.0)),
-            Vec2::new(1075.0, 672.0)
-        );
-        assert_eq!(
-            fit(UVec2::new(1280, 800), Vec2::new(600.0, 2000.0)),
-            Vec2::new(600.0, 375.0)
-        );
-        assert_eq!(
-            fit(UVec2::new(320, 200), Vec2::new(1280.0, 800.0)),
-            Vec2::new(1280.0, 800.0)
-        );
-        assert_eq!(fit(UVec2::new(0, 0), Vec2::new(-5.0, 100.0)), Vec2::ZERO);
     }
 
     /// The same flags, without recording or an earlier replay, then the run's recording.

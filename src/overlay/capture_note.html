@@ -1,0 +1,14 @@
+<form id="capture-note-form" class="modal-note" data-on-submit="harness:runs-annotate">
+  <p class="label">{{ about }} (Ctrl+Enter adds)</p>
+  <!-- Always one line: picking must not move the capture under the pointer. -->
+  <p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
+  <textarea id="capture-note" name="text" rows="2"></textarea>
+  <div class="row">
+    <button type="submit" id="capture-add">Add note</button>
+  </div>
+</form>
+{% for note in notes %}
+<p class="state">{{ note.who }} on {{ note.on }}: {{ note.text }}</p>
+{% endfor %}
+{% if more %}<p class="state">and {{ more }} more in the run's notes</p>{% endif %}
+<p class="modal-hint">{{ hint }} Esc closes.</p>

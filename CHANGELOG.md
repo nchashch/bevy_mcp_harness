@@ -67,6 +67,14 @@ The design history behind these changes lives in
   and the selected run scroll, each with a scrollbar (wheel, drag the
   thumb, or click the track). A thumbnail opens the capture over the whole window, as
   large as it fits; Previous/Next step through the run's captures, Esc or a click closes it.
+- Every note is attached to something: the run, a capture, or entities in a capture
+  (`about` in `notes.jsonl` and `read_notes`). A live overlay note about a selection takes
+  a capture first. In the Runs view a capture's modal picks what it shows from its sidecar
+  — click, click again for the one behind, Shift+click for more — and adds a note about
+  them after the fact, written to that run's notes (`from_run` says from where); a run's
+  detail adds a note on the run and lists every note with what it is about. A run can be
+  named (`name` in its `run.json`, shown on its card); a pack made before a name or note
+  says it is out of date.
 - The overlay fits any window, from 640 × 480 to 4K and portrait, at every
   `--overlay-scale`: the controls column shrinks to the window and scrolls, the Runs view
   narrows beside the controls or covers them (it half-covered them under ~1150 px), and

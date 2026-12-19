@@ -230,6 +230,38 @@ pub(crate) struct Note {
     /// A press's `data-with` payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+    /// What the note is attached to: a run, a capture, or entities in a capture. Every note
+    /// has one (a line written before it existed reads as about its file's run).
+    #[serde(default)]
+    pub about: About,
+    /// The run that wrote it, when that isn't [`About::run`]: a note added later, from the
+    /// Runs view of another run, to a run's capture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_run: Option<String>,
+}
+
+/// What a note is attached to. No capture: the run. A capture and no entities: the capture.
+/// Both: those entities as that capture shows them.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub(crate) struct About {
+    /// The run's folder name (`<ms>-<port>`).
+    pub run: String,
+    /// The capture: its file name in the run's `captures/`, else the path as given (a host's
+    /// own screenshots directory).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    /// The capture's frame, from its sidecar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<u32>,
+    /// The entities in the capture: each one's row from the capture's sidecar (`entity`,
+    /// `name`, `bounding_box`/`rect`, `depth`, …; `table`: `entities` or `ui`), copied so
+    /// the note says what was picked without the sidecar, or `{entity, name}` when the
+    /// sidecar has no row for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entities: Vec<Value>,
+    /// Where in the capture (its pixels) the person picked them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[f32; 2]>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -256,6 +288,120 @@ const MAX_CAPTURE_PATH: usize = 1024;
 pub(crate) struct NoteCaptures {
     pub capture: Option<String>,
     pub views: BTreeMap<String, String>,
+}
+
+/// The largest sidecar read for a note's `about`.
+const MAX_SIDECAR_BYTES: u64 = 16 << 20;
+
+/// A capture's sidecar (`<capture>.json`), if it can be read.
+fn read_sidecar(capture: &Path) -> Option<Value> {
+    let path = capture.with_extension("json");
+    if std::fs::metadata(&path).ok()?.len() > MAX_SIDECAR_BYTES {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// The sidecar row of `entity`: from its `entities` table (3D, 2D), else its `ui` rows,
+/// with `table` saying which.
+fn sidecar_row(sidecar: &Value, entity: u64) -> Option<Value> {
+    ["entities", "ui"].into_iter().find_map(|table| {
+        let mut row = sidecar[table]
+            .as_array()?
+            .iter()
+            .find(|row| row["entity"].as_u64() == Some(entity))?
+            .clone();
+        row["table"] = json!(table);
+        Some(row)
+    })
+}
+
+/// What a note is about, from `game/note`'s `run`, `capture`, `picked` and `at`, and the
+/// live entities it snapshots. Also the folder the note goes to.
+fn resolve_about(
+    world: &World,
+    run: Option<&str>,
+    capture: Option<&str>,
+    picked: &[u64],
+    at: Option<[f32; 2]>,
+    live: &[EntitySnapshot],
+) -> Result<(About, PathBuf), crate::dispatch::MethodError> {
+    let paths = world.resource::<crate::run::RunPaths>();
+    let current = crate::run::folder_name(&paths.dir);
+    let named = run
+        .map(|name| crate::run::run_dir_named(paths, name))
+        .transpose()?;
+    let Some(capture) = capture else {
+        if !picked.is_empty() || at.is_some() {
+            return Err(invalid_params(
+                "picked, at: entities and points are in a capture: name it in `capture`",
+            ));
+        }
+        let dir = named.unwrap_or_else(|| paths.dir.clone());
+        let about = About {
+            run: crate::run::folder_name(&dir),
+            ..default()
+        };
+        return Ok((about, dir));
+    };
+    let located = crate::run::locate_capture(paths, capture);
+    let (dir, name, sidecar) = match &located {
+        Some(found) => (
+            found.run.clone(),
+            found.file.clone(),
+            read_sidecar(&found.path),
+        ),
+        // A capture outside the run folders (a host's own directory): this run's, by path.
+        None => (paths.dir.clone(), capture.to_owned(), None),
+    };
+    let run_name = crate::run::folder_name(&dir);
+    if let Some(named) = &named
+        && crate::run::folder_name(named) != run_name
+    {
+        return Err(invalid_params(format!(
+            "run: the capture is {run_name}'s, not {}",
+            crate::run::folder_name(named)
+        )));
+    }
+    if run_name != current && !live.is_empty() {
+        return Err(invalid_params(
+            "entities: live entities are this run's; for another run's capture name its              sidecar's entities in `picked`",
+        ));
+    }
+    if !picked.is_empty() && sidecar.is_none() {
+        return Err(invalid_params(
+            "picked: the capture has no sidecar to pick from (a capture in a run folder, \
+             polled once)",
+        ));
+    }
+    let mut entities = Vec::new();
+    for &entity in picked {
+        let row = sidecar
+            .as_ref()
+            .and_then(|sidecar| sidecar_row(sidecar, entity))
+            .ok_or_else(|| {
+                invalid_params(format!("picked: {entity} isn't in the capture's sidecar"))
+            })?;
+        entities.push(row);
+    }
+    for snapshot in live {
+        let row = sidecar
+            .as_ref()
+            .and_then(|sidecar| sidecar_row(sidecar, snapshot.id))
+            .unwrap_or_else(|| json!({"entity": snapshot.id, "name": snapshot.name}));
+        entities.push(row);
+    }
+    let about = About {
+        run: run_name,
+        capture: Some(name),
+        frame: sidecar
+            .as_ref()
+            .and_then(|sidecar| sidecar["frame"].as_u64())
+            .and_then(|frame| u32::try_from(frame).ok()),
+        entities,
+        at,
+    };
+    Ok((about, dir))
 }
 
 /// Notes, and how far each reader has read.
@@ -303,8 +449,9 @@ pub(crate) fn frame_now(world: &World) -> u32 {
         .map_or(0, |frame| frame.0)
 }
 
-/// Records a note: snapshots its entities, keeps it for `game/notes`, writes it to the
-/// session. Returns its `seq`.
+/// Records a note about this run (a press on the agent's panel): snapshots its entities,
+/// keeps it for `game/notes`, writes it to the session. Returns its `seq`.
+#[cfg_attr(not(feature = "overlay"), allow(dead_code))]
 pub(crate) fn add_note(
     world: &mut World,
     author: &str,
@@ -318,6 +465,31 @@ pub(crate) fn add_note(
         .iter()
         .filter_map(|&entity| snapshot::entity(world, entity))
         .collect();
+    let dir = world.resource::<crate::run::RunPaths>().dir.clone();
+    let about = About {
+        run: crate::run::folder_name(&dir),
+        ..default()
+    };
+    add_note_about(
+        world, author, kind, text, snapshots, captures, data, about, &dir,
+    )
+}
+
+/// Records a note attached to `about`, into the notes file of the run folder `dir`.
+#[allow(clippy::too_many_arguments)]
+fn add_note_about(
+    world: &mut World,
+    author: &str,
+    kind: NoteKind,
+    text: String,
+    snapshots: Vec<EntitySnapshot>,
+    captures: NoteCaptures,
+    data: Option<Value>,
+    about: About,
+    dir: &Path,
+) -> u64 {
+    let current = crate::run::folder_name(&world.resource::<crate::run::RunPaths>().dir);
+    let from_run = (about.run != current).then_some(current);
     let mut note = Note {
         seq: 0,
         frame: frame_now(world),
@@ -328,10 +500,12 @@ pub(crate) fn add_note(
         capture: captures.capture,
         views: captures.views,
         data,
+        about,
+        from_run,
     };
     let seq = world.resource_mut::<Notes>().add(note.clone());
     note.seq = seq;
-    persist(world, &note);
+    persist(world, &note, dir);
     let names: Vec<_> = note
         .entities
         .iter()
@@ -346,7 +520,7 @@ pub(crate) fn add_note(
         },
         note.text
     );
-    push_entry(world, Entry::Note(note));
+    push_entry(world, Entry::Note(Box::new(note)));
     seq
 }
 
@@ -358,21 +532,35 @@ struct NoteParams {
     capture: Option<String>,
     #[serde(default)]
     views: BTreeMap<String, String>,
+    run: Option<String>,
+    #[serde(default)]
+    picked: Vec<u64>,
+    at: Option<[f32; 2]>,
     client: Option<String>,
 }
 
-/// `game/note` — records a note at this frame: `text` (at most 4000 characters), optional
-/// `entities` (ids, at most 32; each is snapshotted with its reflected components and the
-/// game's description), `capture` (a capture path the note is about) and `views` (every view of
-/// that moment by name, `{"plain": path, "depth": path, …}`, at most 16). Author `human` when
-/// the overlay sends it (`client: "human"`), `agent` otherwise. Answers `{seq, frame, file}`
-/// (`file`: this run's notes file).
+/// `game/note` — records a note: `text` (at most 4000 characters), attached to a run, a
+/// capture, or entities in a capture ([`About`]):
+/// - nothing more: this run; `run`: the run folder of that name beside this one;
+/// - `capture` (a capture path): that capture, in the run whose `captures/` holds it;
+/// - and `entities` (live ids, at most 32; each snapshotted with its reflected components and
+///   the game's description; this run's captures only) or `picked` (ids from the capture's
+///   sidecar, any run's, at most 32), with `at` (the point in the capture's pixels): those
+///   entities in that capture, their sidecar rows copied.
+///
+/// `views` names every view of that moment, `{"plain": path, "depth": path, …}`, at most 16.
+/// The note goes to the notes file of the run it is about. Author `human` when the overlay
+/// sends it (`client: "human"`), `agent` otherwise. Answers `{seq, frame, file}` (`file`: the
+/// notes file written).
 pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> MethodResult {
     let NoteParams {
         text,
         entities,
         capture,
         views,
+        run,
+        picked,
+        at,
         client,
     } = parse_params(params.0)?;
     let client = client_key(client)?;
@@ -384,10 +572,13 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
             "text: at most {MAX_NOTE_TEXT} characters"
         )));
     }
-    if entities.len() > MAX_NOTE_ENTITIES {
+    if entities.len() > MAX_NOTE_ENTITIES || picked.len() > MAX_NOTE_ENTITIES {
         return Err(invalid_params(format!(
-            "entities: at most {MAX_NOTE_ENTITIES}"
+            "entities, picked: at most {MAX_NOTE_ENTITIES} each"
         )));
+    }
+    if at.is_some_and(|at| at.iter().any(|v| !v.is_finite() || v.abs() > 1e6)) {
+        return Err(invalid_params("at: two finite pixel coordinates"));
     }
     if capture
         .as_ref()
@@ -418,17 +609,32 @@ pub(crate) fn note_method(params: In<Option<Value>>, world: &mut World) -> Metho
             missing.to_bits()
         )));
     }
+    let snapshots: Vec<EntitySnapshot> = entities
+        .iter()
+        .filter_map(|&entity| snapshot::entity(world, entity))
+        .collect();
+    let (about, dir) = resolve_about(
+        world,
+        run.as_deref(),
+        capture.as_deref(),
+        &picked,
+        at,
+        &snapshots,
+    )?;
     let author = if client == "human" { "human" } else { "agent" };
-    let seq = add_note(
+    let seq = add_note_about(
         world,
         author,
         NoteKind::Note,
         text,
-        &entities,
+        snapshots,
         NoteCaptures { capture, views },
         None,
+        about,
+        &dir,
     );
-    Ok(json!({"seq": seq, "frame": frame_now(world), "file": notes_file(world)}))
+    let file = dir.join(crate::run::NOTES_FILE);
+    Ok(json!({"seq": seq, "frame": frame_now(world), "file": file.display().to_string()}))
 }
 
 #[derive(Deserialize)]
@@ -458,17 +664,18 @@ pub(crate) fn notes_method(params: In<Option<Value>>, world: &mut World) -> Meth
     Ok(json!({"notes": notes, "frame": frame_now(world), "file": notes_file(world)}))
 }
 
-/// Appends `note` to this run's notes file (see the module docs). Synchronous: a note is one
-/// short line, written when a person or an agent sends one, not every frame. A failure is
-/// logged once and never fails the note.
-fn persist(world: &mut World, note: &Note) {
+/// Appends `note` to the notes file of the run folder `dir` — this run's, or the run it is
+/// about (see the module docs). Synchronous: a note is one short line, written when a person
+/// or an agent sends one, not every frame. A failure is logged once and never fails the note.
+fn persist(world: &mut World, note: &Note, dir: &Path) {
     let Some(run) = world.get_resource::<crate::run::RunPaths>() else {
         return;
     };
-    let (dir, path) = (run.dir.clone(), run.notes());
+    let this_run = run.dir == dir;
+    let path = dir.join(crate::run::NOTES_FILE);
     let mut notes = world.resource_mut::<Notes>();
-    let first = notes.file.replace(path.clone()).is_none();
-    match append_line(&dir, &path, note) {
+    let first = this_run && notes.file.replace(path.clone()).is_none();
+    match append_line(dir, &path, note) {
         Ok(()) if first => info!("notes are written to {}", path.display()),
         Ok(()) => {}
         Err(error) if !notes.file_warned => {

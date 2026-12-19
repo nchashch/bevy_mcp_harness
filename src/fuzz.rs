@@ -1623,6 +1623,16 @@ fn check_labels_and_crops(u: &mut Unstructured) -> ArbResult<()> {
         assert!(w > 0 && h > 0, "a parsed crop has an area");
     }
     let _ = ui_filter(Some(&Value::Object(arbitrary_object(u, 1)?)));
+    // A run name (`game/note` `run`, `game/run_name`) never leaves the runs folder.
+    let name: String = u.arbitrary()?;
+    if plain_folder_name(&name) {
+        let mut parts = std::path::Path::new(&name).components();
+        assert!(
+            matches!(parts.next(), Some(std::path::Component::Normal(part)) if part == name.as_str())
+                && parts.next().is_none(),
+            "run name {name:?} is more than one folder"
+        );
+    }
     Ok(())
 }
 
@@ -1775,6 +1785,10 @@ pub fn read_guide(guide: Option<String>, section: Option<String>) -> Result<Stri
 
 pub fn markdown_sections(doc: &str) -> Vec<(String, String)> {
     crate::mcp::markdown_sections(doc)
+}
+
+pub fn plain_folder_name(name: &str) -> bool {
+    crate::run::plain_folder_name(name)
 }
 
 pub fn sanitize_label(label: &str) -> String {

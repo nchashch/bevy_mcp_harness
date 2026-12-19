@@ -517,7 +517,7 @@ impl Playtest {
                 json!({"text": text, "entities": entities.iter().map(|e| e.id).collect::<Vec<_>>(),
                        "capture": views["plain"], "views": views, "client": "human"}),
             ));
-            out.entries.push(Entry::Note(Note {
+            out.entries.push(Entry::Note(Box::new(Note {
                 seq: self.note_seq,
                 frame: self.frame as u32,
                 author: "human".to_owned(),
@@ -527,7 +527,10 @@ impl Playtest {
                 capture: Some(views["plain"].clone()),
                 views,
                 data: None,
-            }));
+                // The mirror types carry no `about`: the generated notes leave it empty.
+                about: Default::default(),
+                from_run: None,
+            })));
         }
         if self.rng.chance(1.0 / 3000.0) {
             let markup = format!(
@@ -1005,7 +1008,7 @@ mod binary {
                             params: params.as_deref().map(value),
                             ok,
                         },
-                        BEntry::Note(note) => Entry::Note(Note {
+                        BEntry::Note(note) => Entry::Note(Box::new(Note {
                             seq: note.seq,
                             frame: note.frame,
                             author: note.author,
@@ -1029,7 +1032,9 @@ mod binary {
                             capture: note.capture,
                             views: note.views,
                             data: note.data.as_deref().map(value),
-                        }),
+                            about: Default::default(),
+                            from_run: None,
+                        })),
                         BEntry::Overlay { open } => Entry::Overlay { open },
                     })
                     .collect(),

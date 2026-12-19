@@ -235,9 +235,12 @@ it down.";
 pub(super) const READ_NOTES: &str = "\
 Notes since you last read: what the human playtester wrote in the overlay (with snapshots of the \
 entities they selected, `capture` and `views`: each view of their capture by name, \
-plain/depth/normals/…) and presses on your panel's buttons. from: \
-human (default), agent, all. `file`: this run's notes file (every note, kept after the game \
-exits).";
+plain/depth/normals/…) and presses on your panel's buttons. Every note's `about` says what it is \
+attached to: `run` (a run folder's name) alone is the whole run; with `capture` (a file in that \
+run's captures/) and `frame`, that capture; with `entities` (the capture sidecar's rows: entity, \
+name, bounding_box or rect, depth) and `at` (the clicked pixel), those entities in it. A note \
+with `from_run` was added later, from the Runs view, to an earlier run's capture. from: human \
+(default), agent, all. `file`: this run's notes file (every note, kept after the game exits).";
 
 pub(super) const WAIT_FOR_HUMAN: &str = "\
 Wait until the human playtester sends a note or presses a button on your panel, then return the \

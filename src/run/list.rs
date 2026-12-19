@@ -21,6 +21,9 @@ pub(crate) struct RunEntry {
     pub(crate) current: bool,
     /// `<run>.tar.zst` exists beside it.
     pub(crate) packed: bool,
+    /// The archive is older than the folder's `run.json` or notes: a name or a note was
+    /// added after it was packed.
+    pub(crate) pack_stale: bool,
 }
 
 impl RunEntry {
@@ -55,6 +58,11 @@ impl RunEntry {
         }
     }
 
+    /// The name a person gave it (`game/run_name`).
+    pub(crate) fn name(&self) -> Option<&str> {
+        self.record["name"].as_str().filter(|name| !name.is_empty())
+    }
+
     /// The recording's directory, when the run has one.
     pub(crate) fn recording(&self) -> Option<PathBuf> {
         self.summary.recorded.then(|| self.dir.join("recording"))
@@ -85,12 +93,25 @@ pub(crate) fn read_run(dir: &Path, current: &Path) -> Option<RunEntry> {
     let record: Value = serde_json::from_slice(&std::fs::read(dir.join("run.json")).ok()?).ok()?;
     let current = dir == current;
     let summary = match serde_json::from_value::<Summary>(record["summary"].clone()) {
-        Ok(summary) if !current => summary,
+        // Notes can be added after the run ended (to its captures, from the Runs view).
+        Ok(mut summary) if !current => {
+            summary.notes = summary::count_notes(dir);
+            summary
+        }
         _ => summary::summarize(dir, &dir.join("captures")),
     };
+    let modified = |path: PathBuf| std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let archive = modified(super::pack::archive_path(dir));
+    let changed = [dir.join("run.json"), dir.join(super::NOTES_FILE)]
+        .into_iter()
+        .filter_map(modified)
+        .max();
     Some(RunEntry {
         dir: dir.to_owned(),
-        packed: super::pack::archive_path(dir).exists(),
+        packed: archive.is_some(),
+        pack_stale: archive
+            .zip(changed)
+            .is_some_and(|(archive, changed)| changed > archive),
         record,
         summary,
         current,
@@ -162,6 +183,19 @@ mod tests {
         std::fs::write(runs.join("1000-15710.tar.zst"), "").unwrap();
 
         let entries = list_runs(&runs, &current);
+        // A note added after packing makes the archive out of date.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(
+            runs.join("1000-15710/notes.jsonl"),
+            format!(
+                "{}\n",
+                json!({"text": "later", "about": {"run": "1000-15710"}})
+            ),
+        )
+        .unwrap();
+        let later = read_run(&runs.join("1000-15710"), &current).unwrap();
+        assert!(later.pack_stale);
+        assert_eq!(later.summary.notes, 1);
         let names: Vec<_> = entries
             .iter()
             .map(|e| e.dir.file_name().unwrap().to_str().unwrap())
@@ -176,7 +210,15 @@ mod tests {
         assert_eq!(entries[1].summary.notes, 1, "summarized from its files");
         assert_eq!(entries[2].end(), ("stopped (Ctrl+C)".to_owned(), "ok"));
         assert!(entries[2].packed);
-        assert_eq!(entries[2].summary.notes, 3, "its own summary");
+        assert_eq!(entries[2].summary.captures, 2, "its own summary");
+        assert_eq!(
+            entries[2].summary.notes, 0,
+            "notes are counted in the folder: notes can be added after the run ended"
+        );
+        assert!(
+            !entries[2].pack_stale,
+            "nothing changed since it was packed"
+        );
         assert_eq!(
             entries[2].recording(),
             Some(runs.join("1000-15710/recording"))

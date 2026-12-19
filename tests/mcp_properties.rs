@@ -444,6 +444,27 @@ proptest! {
         prop_assert!(clean.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'));
         prop_assert_eq!(fuzz::sanitize_label(&clean), clean.clone());
     }
+
+    /// A run name is accepted exactly when it is one path component naming a folder in the
+    /// runs folder: never a path, the folder itself or its parent.
+    #[test]
+    fn run_names_stay_in_the_runs_folder(
+        name in prop_oneof![
+            "\\PC{0,20}",
+            "[a-z0-9./\\\\-]{0,12}",
+            Just(".".to_owned()),
+            Just("..".to_owned()),
+            Just("a\0b".to_owned()),
+            "[a-z]{129,140}",
+        ]
+    ) {
+        let mut parts = std::path::Path::new(&name).components();
+        let one_folder = matches!(parts.next(), Some(std::path::Component::Normal(part)) if part == name.as_str())
+            && parts.next().is_none()
+            && !name.contains(['\\', '\0'])
+            && name.len() <= 128;
+        prop_assert_eq!(fuzz::plain_folder_name(&name), one_folder, "{:?}", name);
+    }
 }
 
 // ---------------------------------------------------------------------------
