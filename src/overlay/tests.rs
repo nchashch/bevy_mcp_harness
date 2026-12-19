@@ -856,7 +856,8 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         json!(1),
         "the thumbnail's count"
     );
-    // A click on the link (bevy_markup's `open` signal) marks the wall on the capture.
+    // A click on the link (bevy_markup's `open` signal) picks the wall, as a click on it
+    // would; Clear picks drops it again.
     let marks = |app: &mut App| {
         let world = app.world_mut();
         let mut images = world.query_filtered::<&Children, With<super::runs::CaptureImage>>();
@@ -871,7 +872,16 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         .actions
         .push(super::Action::Runs(super::runs::RunsAction::ShowEntity(43)));
     frames(&mut app, 3);
-    assert_eq!(marks(&mut app), before + 1, "the linked entity is marked");
+    assert_eq!(
+        picked(&mut app),
+        json!(["wall"]),
+        "the link picks what it names"
+    );
+    assert_eq!(marks(&mut app), before + 1, "outlined like a pick");
+    click(&mut app, "capture-unpick");
+    frames(&mut app, 2);
+    assert_eq!(picked(&mut app), json!([]), "and can be unpicked");
+    assert_eq!(marks(&mut app), before);
 
     // The capture gets a name in the rename box (Enter saves), kept in its sidecar.
     click(&mut app, "capture-rename");

@@ -56,8 +56,6 @@ pub(super) struct Enlarged {
     /// Link mode (the editor's Link…): clicks pick what to link instead.
     linking: bool,
     links: Vec<Pick>,
-    /// The entity whose link was clicked in a note.
-    shown: Option<u64>,
     /// The last click, in capture pixels, and how many candidates it had.
     at: Option<Vec2>,
     here: usize,
@@ -115,7 +113,7 @@ enum Mark {
     /// What another note on the capture is about.
     Noted,
     Picked,
-    /// Being picked to link, or shown from a link in a note.
+    /// Being picked to link.
     Link,
 }
 
@@ -258,7 +256,6 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             picked: Vec::new(),
             linking: false,
             links: Vec::new(),
-            shown: None,
             at: None,
             here: 0,
             cycle: 0,
@@ -726,15 +723,6 @@ fn update_marks(
             .collect()
     };
     marks.extend(picks);
-    if let Some(shown) = enlarged.shown
-        && let Some(rect) = loaded
-            .sidecar
-            .as_ref()
-            .and_then(|sidecar| crate::record::sidecar_row(sidecar, shown))
-            .and_then(|row| row_rect(&row))
-    {
-        marks.push((percent(rect), Mark::Link));
-    }
     if drawn.0 == marks {
         return;
     }
@@ -832,12 +820,31 @@ pub(super) fn take_links(world: &mut World) -> Vec<String> {
     links
 }
 
-/// An entity link in a note was clicked: the entity is marked in the open capture.
+/// An entity link in a note was clicked: the entity is picked in the open capture, as a
+/// click on it would (Clear picks, or a click elsewhere, drops it). A separate mark for
+/// it couldn't be taken away again.
 pub(super) fn show_entity(world: &mut World, entity: u64) {
     let mut view = world.resource_mut::<RunsView>();
-    match view.enlarged.as_mut() {
-        Some(enlarged) => enlarged.shown = Some(entity),
-        None => {
+    let pick = view.enlarged.as_ref().and_then(|enlarged| {
+        let sidecar = enlarged.loaded.as_ref()?.sidecar.as_ref()?;
+        let row = crate::record::sidecar_row(sidecar, entity)?;
+        let rect = rect_of(&row["bounding_box"]).or_else(|| rect_of(&row["rect"]))?;
+        Some(Pick {
+            entity,
+            label: label_of(&row),
+            rect,
+        })
+    });
+    match (view.enlarged.as_mut(), pick) {
+        (Some(enlarged), Some(pick)) if !enlarged.linking => {
+            enlarged.picked = vec![pick];
+            enlarged.here = 0;
+            enlarged.at = None;
+            view.message = None;
+        }
+        (Some(enlarged), Some(_)) if enlarged.linking => {}
+        (Some(_), _) => view.message = Some(format!("entity:{entity} isn't in this capture.")),
+        (None, _) => {
             view.message = Some(format!(
                 "entity:{entity} is a live entity of that run: it is in no capture to show."
             ))

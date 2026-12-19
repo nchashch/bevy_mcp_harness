@@ -55,7 +55,7 @@ The design history behind these changes lives in
   link as its text and address; a typed line break is a line break. A note links entities
   with `[label](entity:<id>)`: Link… in the editor inserts links to what is picked in the
   capture (or selected in the game), `game/note` resolves each to its sidecar row (or the
-  live entity) under `links`, and a click on one marks the entity in the capture. Every
+  live entity) under `links`, and a click on one picks the entity in the capture. Every
   note records when it was written (`utc_ms`), shown beside its frame.
 - Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
   (the physics view stays separate: it builds avian3d into the game).

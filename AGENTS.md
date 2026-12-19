@@ -709,7 +709,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   elements only — raw HTML becomes escaped text (so a note can't put a `data-on-click`
   button in the overlay), an image its alt text, a web link its text and address, an
   entity link stays `<a href="entity:N">` (bevy_markup's `open` signal; `filter_signals`
-  turns it into marking the entity in the open capture). A typed line break is a newline
+  turns it into picking the entity in the open capture, like a click on it). A typed line break is a newline
   (bevy_markup draws no `<br>`; `.md p, .md li` are `pre-wrap`). A proptest checks the
   output uses only the allowed tags.
 - **The overlay calls methods, never reaches around them**: pause/resume/step are
@@ -814,7 +814,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   smallest first, boxes over 90 % of the capture left out; again at the same spot (≤ 4
   capture px) takes the next, Shift+click adds or removes. Picks are outlined yellow and
   entities other notes on the capture are about blue — children of the image placed in
-  percent, so nothing is measured; a clicked entity link is outlined orange. The panel's
+  percent, so nothing is measured; a clicked entity link in a note picks its entity (Clear picks drops it). The panel's
   "n of m things here" line is always there: when it appeared after the first pick, the
   image shrank and the second click missed. Write a note… opens the editor on the picks;
   its Add is `game/note` with `capture`, `picked` and `at`. Previous/Next go through the
