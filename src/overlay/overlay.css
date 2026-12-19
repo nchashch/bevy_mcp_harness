@@ -111,8 +111,27 @@ textarea:focus-visible {
   min-height: 0;
 }
 
+/* A scrolling area and its scrollbar side by side; the row stretches both to the body's
+   height, which the area's content then overflows. */
+.scroll-pane {
+  flex-direction: row;
+  gap: 4px;
+  min-height: 0;
+}
+
+.runs-list-pane {
+  width: 266px;
+}
+
+.runs-detail-pane {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 0;
+}
+
 .runs-list {
-  width: 250px;
+  flex-grow: 1;
   gap: 4px;
   overflow-y: scroll;
   min-height: 0;
@@ -126,6 +145,31 @@ textarea:focus-visible {
   flex-basis: 0;
   min-height: 0;
   min-width: 0;
+}
+
+/* `is="harness-scrollbar"`: the thumb's top and height come from the template's inline
+   style (`overlay/scroll.rs`); hidden while the area doesn't overflow. */
+.scrollbar {
+  width: 12px;
+  flex-shrink: 0;
+  background-color: #1c232b;
+  border-radius: 6px;
+}
+
+.scrollbar.scroll-off {
+  display: none;
+}
+
+.scroll-thumb {
+  position: absolute;
+  left: 0px;
+  width: 12px;
+  background-color: #3a4a5a;
+  border-radius: 6px;
+}
+
+.scroll-thumb:hover, .scroll-thumb:active, .scroll-thumb.dragging {
+  background-color: #f0b429;
 }
 
 .run {

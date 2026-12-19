@@ -36,6 +36,7 @@
 //! ([`check_panel_sources`]).
 
 mod runs;
+mod scroll;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -144,6 +145,8 @@ struct CaptureJob {
     queue: VecDeque<&'static str>,
     taken: Vec<(&'static str, String)>,
     unpolled: Vec<String>,
+    /// A view this build has that the game can't show, and why (said after the capture).
+    skipped: Option<String>,
 }
 
 /// The agent's panel.
@@ -266,6 +269,7 @@ pub(crate) fn install(app: &mut App, scale: f32) {
                 .before(bevy::ui::UiSystems::Prepare),
         )
         .add_systems(HarnessDispatch, run_actions.before(DispatchRun));
+    scroll::install(app);
     runs::install(app);
 }
 
@@ -757,7 +761,15 @@ fn update_controls(
             let name = Path::new(path)
                 .file_name()
                 .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
-            format!("captured {} → {name}{MISSING_VIEWS}", views.join(", "))
+            let skipped = overlay
+                .capture
+                .skipped
+                .as_ref()
+                .map_or_else(String::new, |why| format!(" ({why})"));
+            format!(
+                "captured {} → {name}{MISSING_VIEWS}{skipped}",
+                views.join(", ")
+            )
         })
     } else {
         None
@@ -1066,17 +1078,30 @@ const MISSING_VIEWS: &str = if cfg!(feature = "render_debug") {
 /// The views Capture takes. Motion vectors are left out: the overlay pauses the game, and a
 /// paused frame's are all zero. The deferred buffers need a deferred camera, which most games
 /// don't use.
-fn capture_views(world: &World) -> VecDeque<&'static str> {
+///
+/// A build with the physics view whose game doesn't run avian3d with its `PhysicsDebugPlugin`
+/// (every demo but `physics_3d`) takes no physics capture, and the second value says so —
+/// otherwise the view went missing without a word.
+fn capture_views(world: &World) -> (VecDeque<&'static str>, Option<String>) {
     #[cfg_attr(not(any(feature = "render_debug", physics_view)), allow(unused_mut))]
     let mut views = VecDeque::from(["plain"]);
+    #[cfg_attr(not(physics_view), allow(unused_mut))]
+    let mut skipped = None;
     #[cfg(feature = "render_debug")]
     views.extend(["depth", "normals", "wireframe"]);
     #[cfg(physics_view)]
-    if crate::brp::physics_debug::check_available(world).is_ok() {
-        views.push_back("physics");
+    match crate::brp::physics_debug::check_available(world) {
+        Ok(()) => views.push_back("physics"),
+        Err(error) => {
+            info!("playtest overlay: no physics capture: {}", error.message);
+            skipped = Some(
+                "no physics view: the game doesn't run avian3d with its PhysicsDebugPlugin"
+                    .to_owned(),
+            );
+        }
     }
     let _ = world;
-    views
+    (views, skipped)
 }
 
 fn start_capture(world: &mut World) {
@@ -1085,13 +1110,14 @@ fn start_capture(world: &mut World) {
             Some("this run doesn't render: no captures".to_owned());
         return;
     }
-    let views = capture_views(world);
+    let (views, skipped) = capture_views(world);
     let mut overlay = world.resource_mut::<Overlay>();
     if !overlay.capture.queue.is_empty() || !overlay.capture.unpolled.is_empty() {
         return;
     }
     overlay.capture = CaptureJob {
         queue: views,
+        skipped,
         ..default()
     };
     overlay.last_capture = None;

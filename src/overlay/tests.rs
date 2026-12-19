@@ -668,3 +668,183 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     );
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
+
+/// The scroll position of the overlay element with this `id`.
+fn scrolled(app: &mut App, id: &str) -> f32 {
+    let world = app.world_mut();
+    let mut query = world.query::<(&HtmlElement, &ScrollPosition)>();
+    query
+        .iter(world)
+        .find(|(element, _)| element.id.as_deref() == Some(id))
+        .map_or(f32::NAN, |(_, position)| position.y)
+}
+
+/// A list of runs taller than the view scrolls by the wheel, its scrollbar shows and follows,
+/// and pressing the track below the thumb pages down. The detail fits: no scrollbar.
+#[test]
+fn the_runs_list_scrolls_with_a_scrollbar() {
+    let runs = crate::brp::tests::test_run_dir().join("runs");
+    for n in 0..40u64 {
+        let dir = runs.join(format!("{}-15710", 1000 + n));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("run.json"),
+            json!({"started_unix_ms": 1000 + n, "ended_unix_ms": 2000 + n, "exit": "success"})
+                .to_string(),
+        )
+        .unwrap();
+    }
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(runs.join("9999999999999-1"));
+    });
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the Runs button", |app| {
+        element_center(app, "runs").is_some()
+    });
+    click(&mut app, "runs");
+    let scrollbar = |app: &App, id: &str| {
+        app.world()
+            .resource::<super::scroll::Scrollbars>()
+            .states
+            .get(id)
+            .copied()
+    };
+    until(&mut app, "the list's scrollbar", |app| {
+        scrollbar(app, "runs-list").is_some_and(|bar| bar.show)
+    });
+    let bar = scrollbar(&app, "runs-list").unwrap();
+    assert_eq!(bar.top, 0.0);
+    assert!(bar.height < 50.0, "41 runs don't fit: {bar:?}");
+    assert!(
+        !scrollbar(&app, "runs-detail").unwrap().show,
+        "the detail fits"
+    );
+
+    let list = element_center(&mut app, "run-2").unwrap();
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": list.x, "y": list.y}),
+    );
+    frames(&mut app, 2);
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "wheel", "x": 0, "y": -3}),
+    );
+    frames(&mut app, 3);
+    let after_wheel = scrolled(&mut app, "runs-list");
+    assert!(
+        after_wheel > 0.0,
+        "the wheel scrolls the list: {after_wheel}"
+    );
+    until(&mut app, "the thumb follows", |app| {
+        scrollbar(app, "runs-list").is_some_and(|bar| bar.top > 0.0)
+    });
+
+    // The track, near its bottom: below the thumb, so it pages down.
+    let track = {
+        let world = app.world_mut();
+        let mut query =
+            world.query::<(&HtmlElement, &bevy::ui::UiGlobalTransform, &ComputedNode)>();
+        query
+            .iter(world)
+            .find(|(element, _, node)| {
+                element.classes.iter().any(|class| class == "scrollbar")
+                    && node.size() != Vec2::ZERO
+            })
+            .map(|(_, transform, node)| {
+                transform.translation + Vec2::new(0.0, node.size().y * 0.45)
+            })
+            .unwrap()
+    };
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": track.x, "y": track.y}),
+    );
+    frames(&mut app, 2);
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "button", "button": "Left", "pressed": true}),
+    );
+    app.update();
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "button", "button": "Left", "pressed": false}),
+    );
+    frames(&mut app, 2);
+    let after_page = scrolled(&mut app, "runs-list");
+    assert!(
+        after_page > after_wheel,
+        "the track pages down: {after_wheel} → {after_page}"
+    );
+
+    // Dragging the thumb up scrolls back toward the top.
+    frames(&mut app, 2);
+    let thumb = {
+        let world = app.world_mut();
+        let mut query =
+            world.query::<(&HtmlElement, &bevy::ui::UiGlobalTransform, &ComputedNode)>();
+        // The list's: the detail's track is hidden (no size).
+        query
+            .iter(world)
+            .find(|(element, _, node)| {
+                element.classes.iter().any(|class| class == "scroll-thumb")
+                    && node.size() != Vec2::ZERO
+            })
+            .map(|(_, transform, _)| transform.translation)
+            .unwrap()
+    };
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": thumb.x, "y": thumb.y}),
+    );
+    frames(&mut app, 2);
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "button", "button": "Left", "pressed": true}),
+    );
+    frames(&mut app, 2);
+    for step in 1..=4 {
+        call(
+            &mut app,
+            "game/mouse",
+            json!({"input": "move_to", "x": thumb.x, "y": thumb.y - 10.0 * step as f32}),
+        );
+        frames(&mut app, 1);
+    }
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "button", "button": "Left", "pressed": false}),
+    );
+    frames(&mut app, 2);
+    let after_drag = scrolled(&mut app, "runs-list");
+    assert!(
+        after_drag < after_page,
+        "dragging the thumb up: {after_page} → {after_drag}"
+    );
+    let _ = std::fs::remove_dir_all(runs.parent().unwrap());
+}
+
+/// A build with the physics view, in a game without avian3d: Capture takes the other views
+/// and says why there is no physics one.
+#[cfg(physics_view)]
+#[test]
+fn capture_says_why_there_is_no_physics_view() {
+    let world = World::new();
+    let (views, skipped) = super::capture_views(&world);
+    assert!(!views.contains(&"physics"), "{views:?}");
+    assert!(
+        skipped
+            .as_deref()
+            .is_some_and(|why| why.contains("PhysicsDebugPlugin")),
+        "{skipped:?}"
+    );
+}

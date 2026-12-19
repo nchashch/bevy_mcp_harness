@@ -298,6 +298,17 @@ fn select(world: &mut World, index: usize) {
         std::mem::take(&mut view.assets)
     };
     remove_assets(world, &old_assets);
+    scroll_detail_to_top(world);
+}
+
+/// Another run's detail starts at its top.
+fn scroll_detail_to_top(world: &mut World) {
+    let mut areas = world.query_filtered::<(&bevy_markup::prelude::HtmlElement, &mut ScrollPosition), With<HarnessUi>>();
+    for (element, mut position) in areas.iter_mut(world) {
+        if element.id.as_deref() == Some("runs-detail") {
+            *position = ScrollPosition::default();
+        }
+    }
 }
 
 /// The run's notes, oldest first (at most [`MAX_NOTES`]), and how many it has.
@@ -542,11 +553,25 @@ fn poll_runs(mut view: ResMut<RunsView>, registry: Option<Res<EmbeddedAssetRegis
 }
 
 /// The template's values, written when they change.
-fn update_context(view: Res<RunsView>, mut ui: Query<&mut TemplateContext, With<RunsUi>>) {
+fn update_context(
+    view: Res<RunsView>,
+    scrollbars: Res<super::scroll::Scrollbars>,
+    mut ui: Query<&mut TemplateContext, With<RunsUi>>,
+) {
     let Ok(mut context) = ui.single_mut() else {
         return;
     };
-    let next = TemplateContext::from_serialize(&context_value(&view));
+    let mut value = context_value(&view);
+    // Both scrollbars, hidden until measured: the template indexes them before they exist.
+    let mut scroll = json!({
+        "runs-list": super::scroll::ScrollbarState::default(),
+        "runs-detail": super::scroll::ScrollbarState::default(),
+    });
+    for (id, state) in &scrollbars.states {
+        scroll[id] = json!(state);
+    }
+    value["scroll"] = scroll;
+    let next = TemplateContext::from_serialize(&value);
     if context.0 != next.0 {
         *context = next;
     }

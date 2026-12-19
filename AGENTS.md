@@ -682,7 +682,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `game/time`, Capture is `game/screenshot` once per view this build has (plain, then
   `depth`/`normals`/`wireframe` with `render_debug` — the status says so without it —,
   `physics` when available; not motion vectors, all zero in the paused frame the overlay
-  shows), one at a
+  shows; a build with the physics view in a game without avian3d's `PhysicsDebugPlugin`
+  says after the capture why there is no physics one), one at a
   time, labelled `human-<view>`, each then polled with `game/screenshot/get` so its sidecar is
   written; the note is `game/note` with the selection, the plain file as `capture` and every
   view's file in `views` (`{"plain": …, "depth": …}`) — the files of one Capture were told
@@ -745,7 +746,13 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   writes `AppExit::Success`. Only with that variable does `serve_mcp` retry an `AddrInUse`
   bind (100 ms, up to 10 s): otherwise a stale process holding the port is an error at once.
   A host whose config doesn't read the flags (`from_env`) won't replay. Text from run
-  folders reaches the template through `{{ }}`, which escapes it.
+  folders reaches the template through `{{ }}`, which escapes it. The list and the detail
+  scroll (`src/overlay/scroll.rs`): `is="harness-scroll"` adds `ScrollArea` (the harness
+  adds `ScrollAreaPlugin` if the game lacks it), `is="harness-scrollbar"
+  data-target="<id>"` is a track whose `.scroll-thumb` position the template takes from
+  `scroll["<id>"]`, measured each frame into `Scrollbars`; dragging the thumb and pressing
+  the track scroll. bevy_markup has no scrollbars of its own (its demo's are app code), and
+  its element names are global — hence the `harness-` prefix.
 - **The overlay's look**: its own stylesheet (`src/overlay/overlay.css`, embedded) and the
   bundled Iosevka registered in `FontFamilies` as `bevy-mcp-harness-mono` — the game's
   `DefaultStylesheet` and fonts are untouched. The agent's panel gets the same stylesheet.

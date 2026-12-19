@@ -63,7 +63,11 @@ The design history behind these changes lives in
   own; not the run still being written) and **Replay** (the game starts again with the
   same flags and `--replay <run>/recording`, and this one exits; only a recording made by
   this build). A game started by Replay waits up to 10 s for the MCP port its parent is
-  releasing.
+  releasing. The list and the selected run scroll, each with a scrollbar (wheel, drag the
+  thumb, or click the track).
+- The overlay's Capture says when a build with the physics view takes no physics capture
+  because the game doesn't run avian3d's `PhysicsDebugPlugin` (it skipped the view without
+  a word).
 - `scripts/pack-run.sh`: a finished run folder as one `<run>.tar.zst` (zstd -19), for
   keeping or sending — a run writes uncompressed while the game plays. 10 hours of recording,
   278 MB, pack to 28 MB in 13 s on 16 cores. `scripts/recording-bench.sh` measures the

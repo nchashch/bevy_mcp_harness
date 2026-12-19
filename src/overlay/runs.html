@@ -7,8 +7,14 @@
   <button id="runs-close" data-on-click="harness:runs-close">Close</button>
 </div>
 {% if message %}<p class="hint">{{ message }}</p>{% endif %}
+{% macro scrollbar(target, bar) -%}
+<div class="scrollbar{% if not bar.show %} scroll-off{% endif %}" is="harness-scrollbar" data-target="{{ target }}">
+  <div class="scroll-thumb{% if bar.dragging %} dragging{% endif %}" style="top: {{ bar.top }}%; height: {{ bar.height }}%"></div>
+</div>
+{%- endmacro %}
 <div class="runs-body">
-  <div class="runs-list">
+  <div class="scroll-pane runs-list-pane">
+  <div id="runs-list" class="runs-list" is="harness-scroll">
     {% for run in runs %}
     <div id="run-{{ run.index }}" class="run{% if run.selected %} on{% endif %}" data-on-click="harness:runs-select" data-with='{"index": {{ run.index }}}'>
       <p class="run-when">{{ run.started }}</p>
@@ -17,7 +23,10 @@
     </div>
     {% endfor %}
   </div>
-  <div class="runs-detail">
+  {{ scrollbar("runs-list", scroll["runs-list"]) }}
+  </div>
+  <div class="scroll-pane runs-detail-pane">
+  <div id="runs-detail" class="runs-detail" is="harness-scroll">
     {% if enlarged %}
     <div class="row">
       <button id="capture-back" data-on-click="harness:runs-shut">Back</button>
@@ -57,5 +66,7 @@
     {% else %}
     <p class="hint">No runs yet.</p>
     {% endif %}
+  </div>
+  {{ scrollbar("runs-detail", scroll["runs-detail"]) }}
   </div>
 </div>
