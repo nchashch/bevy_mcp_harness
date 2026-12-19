@@ -837,7 +837,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   twice the panel, `lay_out_modal` — at 640 px and scale 2 the panel alone was wider than
   the window), at the largest size that keeps its aspect (`fit`) in the room its area
   measured at the last layout — an estimated chrome height left it small. The side panel
-  lists the capture's notes, rendered, in a scroll pane of at least 96 px × scale (under
+  lists the capture's notes, rendered, each under a line naming what it is about (`on_html`:
+  the entities as `entity:` links, which pick them like a note's own links), in a scroll pane of at least 96 px × scale (under
   the image the panel's other lines left the list no height — the note on a capture that
   seemed missing in the modal). A click on the image **picks** from
   the sidecar (`candidates`): UI rows with text or a name, then entity boxes, each

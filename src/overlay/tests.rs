@@ -853,6 +853,14 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         plain(&listed["html"]).contains("<a href=\"entity:43\">wall</a>"),
         "{state}"
     );
+    // The line over the note names what it is about as links that pick it, like a note's
+    // own (the label's quotes escaped, the capture plain text).
+    assert_eq!(
+        plain(&listed["on_html"]),
+        "<a href=\"entity:42\">barrel</a>, <a href=\"entity:7\">“Gold 3”</a> in \
+         1500-human-plain",
+        "{state}"
+    );
     let detail = app.world().resource::<RunsView>().context()["detail"].clone();
     assert_eq!(
         detail["notes_count"],

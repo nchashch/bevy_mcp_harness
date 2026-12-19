@@ -764,7 +764,7 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         .take(MAX_LISTED)
         .rev()
         .map(|note| {
-            json!({"on": note["on"], "who": note["author"], "text": note["text"],
+            json!({"on": note["on"], "on_html": note["on_html"], "who": note["author"], "text": note["text"],
                    "html": note["html"], "when": note["when"], "later": note["later"]})
         })
         .collect();

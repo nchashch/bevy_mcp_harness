@@ -275,6 +275,11 @@ textarea:focus-visible {
   color: #8b949e;
 }
 
+/* The entities a note on a capture is about: links that pick them, as in a note. */
+.note-meta a {
+  color: #ff8c3a;
+}
+
 /* A capture a person named, and how many notes are on it. */
 .thumb-name {
   color: #f0b429;

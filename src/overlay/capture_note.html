@@ -23,7 +23,7 @@
   <div id="capture-notes" class="side-notes" is="harness-scroll">
     {% for note in notes %}
     <div class="note">
-      <p class="note-meta">{% if note.when %}{{ note.when }} · {% endif %}{{ note.who }} on {{ note.on }}{% if note.later %} · added later{% endif %}</p>
+      <p class="note-meta">{% if note.when %}{{ note.when }} · {% endif %}{{ note.who }} on {{ note.on_html | safe }}{% if note.later %} · added later{% endif %}</p>
       {{ note.html | safe }}
     </div>
     {% endfor %}

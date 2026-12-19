@@ -560,6 +560,15 @@ fn read_notes(dir: &Path) -> (Vec<Value>, usize) {
                     format!("{} in {stem}", labels.join(", "))
                 }
             };
+            // The same, with each entity an `entity:` link (as a note's links render):
+            // a click picks it in the capture modal.
+            let on_html = match (&stem, entities.as_slice()) {
+                (Some(stem), rows) if !rows.is_empty() => {
+                    let links: Vec<String> = rows.iter().map(entity_link_html).collect();
+                    format!("{} in {}", links.join(", "), escape_html(&breakable(stem)))
+                }
+                _ => escape_html(&breakable(&on)),
+            };
             let later = note["from_run"].is_string();
             // A note added later was written at another run's frame: the capture's says more.
             let frame = if later {
@@ -576,6 +585,7 @@ fn read_notes(dir: &Path) -> (Vec<Value>, usize) {
                 "text": breakable(&text),
                 "html": super::markdown::note_html(&text),
                 "on": breakable(&on),
+                "on_html": on_html,
                 "later": later,
                 "capture": capture,
                 "entities": entities,
@@ -583,6 +593,35 @@ fn read_notes(dir: &Path) -> (Vec<Value>, usize) {
         }
     }
     (notes, count)
+}
+
+/// `text` safe inside HTML.
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// A note's sidecar row as an `entity:` link with its label; its label alone, escaped,
+/// when it has no id.
+fn entity_link_html(row: &Value) -> String {
+    let label = escape_html(&breakable(&modal::label_of(row)));
+    match row["entity"].as_u64() {
+        Some(entity) => format!(
+            "<a href=\"{}{entity}\">{label}</a>",
+            crate::record::ENTITY_LINK
+        ),
+        None => label,
+    }
 }
 
 /// The longest run of characters without a break the Runs view shows.
