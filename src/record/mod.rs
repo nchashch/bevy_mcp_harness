@@ -24,6 +24,8 @@
 //! - [`crate::dispatch::HarnessDispatch`]: the tool calls run, then the frame's line is sent to
 //!   the writer thread.
 
+#[cfg(test)]
+mod bench;
 mod format;
 mod recorder;
 mod replay;

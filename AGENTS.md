@@ -200,6 +200,7 @@ VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
 scripts/fuzz-<libfuzzer|honggfuzz|fuzzcheck|test-fuzz>.sh <brp|pure|mcp> [seconds]   # nightly + the driver
 scripts/fuzz-triage.sh [run-id]        # decrypt, replay and group a Nightly fuzz run's findings (age key)
 scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutants.out/
+scripts/recording-bench.sh [10m,1h,10h] [formats]   # recording formats compared: target/recording-bench/results.md
 cargo deny check advisories            # RustSec advisories against Cargo.lock (deny.toml: accepted ones)
 ```
 
@@ -636,15 +637,25 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 
 ## Recording and the playtest overlay (features `record`, `overlay`; ADR 0019)
 
-- **A session** (`src/record/`) is `session.json` + `frames.jsonl`, a line per frame: the
+- **A session** (`src/record/`) is `session.json` + `frames.jsonl.zst`, a JSON line per
+  frame through a zstd stream (`zstdcat` reads it): the
   real-time delta, `paused`/`speed` of `Time<Virtual>` as bevy's time update used them
   (sampled in `First` after `TimeSystems`), the input the game saw (a person's and the
   agent's mocks alike — after the overlay rewrote its own), entries (tool calls with `by`
   `mcp`/`human`, minus pure reads — `game/notes`, `game/logs`, the polls; notes; the overlay
   opening and closing; `record_message` messages) and every 60 frames the game's digest. The
-  line is flushed after the frame's tool calls (`HarnessDispatch`, after `DispatchRun`), on a
-  writer thread. `serde_json/float_roundtrip` is on with `record`: a digest read back one
-  ulp off was a divergence that wasn't there.
+  line is sent after the frame's tool calls (`HarnessDispatch`, after `DispatchRun`) to a
+  writer thread, which compresses at zstd level 9 and flushes the stream every 60 lines or
+  after a second without one; the app's drop (a clean exit, a panic) finishes it, and a
+  stream cut short (a kill) reads to its last flush. **Chosen by measurement**
+  (`src/record/bench.rs`, `scripts/recording-bench.sh`: a generated playtest in the
+  recorder's own types, in JSON Lines, MessagePack, postcard and bitcode, uncompressed,
+  gzip, lz4, zstd 1–19, flushed per frame or per second, each decoded again and compared):
+  encoding costs under 0.2 µs a frame in every format but bitcode (0.55), so size decides —
+  28 MB an hour plain, 3.6 this way, 3.1 for postcard compressed alike, which isn't worth
+  positional mirror types and an unreadable file; flushing every frame doubled the size
+  whatever the format (each flush ends a block). `serde_json/float_roundtrip` is on with
+  `record`: a digest read back one ulp off was a divergence that wasn't there.
 - **Replay** (`--replay <dir>`) refuses another build (a hash of the executable), then per
   frame, before `TimeSystems`: `ManualDuration(recorded dt)`, the recorded pause and speed,
   live input dropped, the recorded input injected. Tool calls are not run again — their input

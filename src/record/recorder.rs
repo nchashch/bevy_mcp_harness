@@ -3,9 +3,9 @@
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{Sender, channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bevy::input::keyboard::{KeyboardFocusLost, KeyboardInput};
 use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseWheel};
@@ -67,7 +67,7 @@ pub(super) fn install(app: &mut App, dir: &Path, app_name: &str) {
             )
         })
         .unwrap_or_else(|err| exit_with(&format!("{}: {err}", dir.display())));
-    let writer = spawn_line_writer(dir.join("frames.jsonl"));
+    let writer = spawn_line_writer(dir.join(format::FRAMES_FILE));
 
     app.insert_resource(RecordSeed(header.seed))
         .insert_resource(Phase::Recording)
@@ -254,8 +254,17 @@ fn send_line(writer: &LineWriter, index: u64, frame: &FrameRecord) {
     }
 }
 
-/// Writes each line as it comes and flushes when the channel is empty, so a crash loses at
-/// most the frame being written.
+/// The frames' zstd level: 9 was the best size for its cost in `scripts/recording-bench.sh`
+/// (19 was 17 % smaller at 30× the writer's time; 3 was 20 % larger).
+const ZSTD_LEVEL: i32 = 9;
+/// The writer flushes the stream every this many frames, and after a second without one: a
+/// game killed outright loses at most its last second. Flushing every frame, as the writer
+/// did, ends a zstd block each time and doubled the file (see `format.rs`).
+pub(super) const FLUSH_EVERY: u32 = 60;
+const FLUSH_AFTER: Duration = Duration::from_secs(1);
+
+/// Writes each line into the zstd stream as it comes, flushes per [`FLUSH_EVERY`], and
+/// finishes the stream when the channel closes (the app dropped, on a clean exit or a panic).
 fn spawn_line_writer(path: PathBuf) -> LineWriter {
     let (sender, receiver) = channel::<String>();
     let file = std::fs::File::create(&path)
@@ -263,22 +272,11 @@ fn spawn_line_writer(path: PathBuf) -> LineWriter {
     let thread = std::thread::Builder::new()
         .name("session-writer".into())
         .spawn(move || {
-            let mut out = std::io::BufWriter::new(file);
-            while let Ok(line) = receiver.recv() {
-                let written = writeln!(out, "{line}")
-                    .and_then(|()| {
-                        receiver
-                            .try_iter()
-                            .try_for_each(|line| writeln!(out, "{line}"))
-                    })
-                    .and_then(|()| out.flush());
-                if let Err(err) = written {
-                    eprintln!(
-                        "bevy_mcp_harness: writing {}: {err}; recording stopped",
-                        path.display()
-                    );
-                    return;
-                }
+            if let Err(err) = write_lines(file, &receiver) {
+                eprintln!(
+                    "bevy_mcp_harness: writing {}: {err}; recording stopped",
+                    path.display()
+                );
             }
         })
         .unwrap_or_else(|err| exit_with(&format!("starting the session writer: {err}")));
@@ -286,6 +284,29 @@ fn spawn_line_writer(path: PathBuf) -> LineWriter {
         sender: Some(sender),
         thread: Some(thread),
     }
+}
+
+fn write_lines(file: std::fs::File, receiver: &Receiver<String>) -> std::io::Result<()> {
+    let mut out = zstd::stream::write::Encoder::new(std::io::BufWriter::new(file), ZSTD_LEVEL)?;
+    let mut unflushed = 0;
+    let mut flushed_at = Instant::now();
+    loop {
+        match receiver.recv_timeout(FLUSH_AFTER) {
+            Ok(line) => {
+                writeln!(out, "{line}")?;
+                unflushed += 1;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        if unflushed >= FLUSH_EVERY || (unflushed > 0 && flushed_at.elapsed() >= FLUSH_AFTER) {
+            // Ends a zstd block and writes it through the `BufWriter` to the file.
+            out.flush()?;
+            unflushed = 0;
+            flushed_at = Instant::now();
+        }
+    }
+    out.finish()?.flush()
 }
 
 pub(super) fn unix_ms() -> u64 {
