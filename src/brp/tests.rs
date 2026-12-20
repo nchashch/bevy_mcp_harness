@@ -568,6 +568,11 @@ pub(crate) fn no_render_app_with(edit: impl FnOnce(&mut crate::McpHarnessConfig)
         run_dir: Some(test_run_dir()),
         ..Default::default()
     };
+    // The person's saved bindings live in the working directory: not a test's to read.
+    #[cfg(feature = "overlay")]
+    {
+        config.overlay_bindings.file = None;
+    }
     edit(&mut config);
     let mut app = App::new();
     app.add_plugins((

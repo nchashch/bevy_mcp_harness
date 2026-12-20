@@ -514,7 +514,7 @@ fn f5_is_a_quick_capture() {
     };
     frames(&mut app, 2);
     assert!(
-        notice(&mut app).is_some_and(|text| text.starts_with("F5: ")),
+        notice(&mut app).is_some_and(|text| text.starts_with("Quick capture: ")),
         "shown while the overlay is closed"
     );
 
@@ -546,6 +546,84 @@ fn f5_is_a_quick_capture() {
     assert!(
         app.world().resource::<Overlay>().paused_it,
         "and resumes it on close"
+    );
+}
+
+/// A person rebinds in the overlay: Keys, a slot, then the input — here a gamepad button,
+/// from the agent's virtual pad (the same raw events bevy_gilrs writes). Bound, it takes a
+/// quick capture with the overlay closed, and the game never sees the button.
+#[test]
+fn a_gamepad_button_bound_in_the_overlay_takes_a_quick_capture() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "keys").is_some()
+    });
+    click(&mut app, "keys");
+    until(&mut app, "the Keys section", |app| {
+        element_center(app, "key-quick_capture-1").is_some()
+    });
+    click(&mut app, "key-quick_capture-1");
+    until(&mut app, "waiting for an input", |app| {
+        element_center(app, "keys-cancel").is_some()
+    });
+    let pad = |app: &mut App, pressed: bool| {
+        call(
+            app,
+            "game/gamepad",
+            json!({"input": "button", "button": "Select", "pressed": pressed}),
+        );
+        frames(app, 2);
+    };
+    pad(&mut app, true);
+    pad(&mut app, false);
+    until(&mut app, "the slot bound", |app| {
+        element_center(app, "keys-cancel").is_none()
+    });
+    let label = app
+        .world()
+        .resource::<super::bindings::Bindings>()
+        .label(super::bindings::Bound::QuickCapture);
+    assert_eq!(label.as_deref(), Some("F5"), "slot 1 keeps F5");
+    assert!(
+        app.world().resource::<Overlay>().open,
+        "binding doesn't act"
+    );
+    press_key(&mut app, "F4");
+    until(&mut app, "closed", |app| {
+        !app.world().resource::<Overlay>().open
+    });
+
+    pad(&mut app, true);
+    let pressed = |app: &mut App| {
+        let world = app.world_mut();
+        world.query::<&Gamepad>().iter(world).any(|pad| {
+            pad.pressed(GamepadButton::Select)
+                || pad.get(GamepadButton::Select).unwrap_or(0.0) > 0.0
+        })
+    };
+    assert!(!pressed(&mut app), "the game never sees the bound button");
+    let toast = app.world().resource::<Overlay>().toast.clone();
+    assert!(
+        toast
+            .as_ref()
+            .is_some_and(|(line, _)| line.starts_with("Quick capture: ")),
+        "{toast:?}"
+    );
+    pad(&mut app, false);
+    // An unbound button is the game's.
+    call(
+        &mut app,
+        "game/gamepad",
+        json!({"input": "button", "button": "South", "pressed": true}),
+    );
+    frames(&mut app, 2);
+    let world = app.world_mut();
+    assert!(
+        world
+            .query::<&Gamepad>()
+            .iter(world)
+            .any(|pad| pad.pressed(GamepadButton::South))
     );
 }
 

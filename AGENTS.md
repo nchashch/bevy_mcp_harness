@@ -58,7 +58,7 @@ file in the same change; do not append changelog entries. Release-facing changes
   private modules; what a host uses is re-exported at the root (the plugin and its config,
   `register_game_method*`, `HarnessClient`/`HarnessTool`, `MethodResult`/`MethodError`,
   `McpAuth`, `log_capture_layer`, `CaptureComponents` and the `Salient` attribute, the `record` feature's `RecordMode`/`RecordSeed`/
-  `RecordAppExt`, the headless
+  `RecordAppExt`, the `overlay` feature's `OverlayBindings`, the headless
   marker types, the hook type aliases, a few constants; `schemars`/`serde_json`, which the
   hook and tool signatures use). Every public item is a semver promise: a tool's argument
   struct once was one, so each new argument was formally a breaking change. Make a new item
@@ -295,7 +295,8 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   `mcp_harness/mcp_token`, 0600), `Fixed(String)`, `None` (no token — loopback only, any
   local page can call it).
 - `--mcp-port` / `--no-render` / `--no-listener` (and, with `record`, `--record` /
-  `--replay <dir>`; with `overlay`, `--overlay-scale <factor>`) are read by `McpHarnessConfig::from_env` /
+  `--replay <dir>`; with `overlay`, `--overlay-scale <factor>`, `--overlay-key <inputs>`,
+  `--quick-capture-key <inputs>`) are read by `McpHarnessConfig::from_env` /
   `from_env_with_default_port(mcp)` (servers with their own conventions).
 - **`run_dir: Option<PathBuf>`: one folder per run** (`src/run.rs`; a run is one start of
   the game to its exit). `None` = a new `<cwd>/mcp_harness/runs/<unix ms>-<port>/` (no
@@ -330,6 +331,12 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   `recording/`), `Replay { dir }`.
 - `overlay_scale: f32` (feature `overlay`, default 1, clamped 0.5–4): the playtest
   overlay's size, on top of the window's scale factor.
+- `overlay_bindings: OverlayBindings` (feature `overlay`): what opens the overlay (`toggle`,
+  default `F4`) and takes a quick capture (`quick_capture`, default `F5`), as strings —
+  `"Shift+F5"`, `"Q"`, `"Mouse:Back"`, `"Wheel:Down"`, `"Gamepad:Select"` — two per action;
+  and `file` (default `mcp_harness/overlay_bindings.json` under the working directory),
+  where the person's own bindings are kept, which win over the config at the next start
+  (Reset to defaults deletes it). Test apps set `file: None`.
 - Feature `playtest` = `overlay` (+ `record`) + `render_debug`; not the physics view, which
   builds avian3d into the game at the game's precision — an avian3d game adds
   `physics_debug` (f32) or `physics_debug_f64` alongside.
@@ -799,9 +806,30 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   Pause/Resume, Step, Capture, Runs, Close, and in a window the black-screen toggle) — a capture is frozen, keeps the components,
   and with the ids view picks exactly; the note is written beside it. All through `dispatch::run_as(…,
   Some("human"))` in `HarnessDispatch`, so they are recorded like an agent's.
-- **The overlay's input is not the game's.** F4 and F5 are rewritten in `First`
-  (`MessageMutator`, the typed message and its `WindowEvent` copy) into
-  `KeyCode::Unidentified`. While open: mouse buttons off the overlay become
+- **The overlay's key bindings** (`overlay/bindings.rs`; F4 and F5 below are the
+  defaults): each action has two slots, each an input — a key with the modifiers held for it
+  (exactly those: with Shift held, a plain `F4` binding doesn't fire and F4 is the game's),
+  a modifier alone, a mouse button but `Left` (the overlay's click), a wheel direction (one
+  action per turn: events under 0.3 s apart are one), a gamepad button (pressed from 0.75,
+  released under 0.65, as `GamepadSettings`' defaults). `Escape` isn't bindable (it cancels
+  and closes dialogs). The Keys section sets them like a game's options: click a slot, and
+  the next input is bound (a modifier alone on its release; the left button stays a click,
+  so Cancel and Unbind work); an input bound elsewhere moves, the overlay's last toggle
+  can't be removed (a file without one gets the default back). Modifiers are tracked from the
+  key messages (`ButtonInput` is emptied while open). A key that types text goes to a
+  focused text field (the editor, `InputFocus` on an `EditableText`) unless Ctrl, Alt or
+  Super is held. The wheel over the open overlay scrolls it, bound or not. Gamepads are
+  intercepted in `PreUpdate` (`intercept_gamepad`, in `InputSystems` before
+  `gamepad_event_processing_system`: bevy_gilrs and the agent's virtual pad write raw events
+  there, after `First`), the value zeroed on `RawGamepadEvent` and bevy_gilrs' separate
+  `RawGamepadButtonChangedEvent`; the recorder records no gamepads. Hints, the notice and
+  the quick capture's line name the current bindings. Checked live in a window
+  (`--quick-capture-key Wheel:Down,Mouse:Back --overlay-key F4,Gamepad:Select`): each drove
+  its action.
+- **The overlay's input is not the game's.** Its bound inputs (F4 and F5 by default) are
+  rewritten in `First` (`MessageMutator`, the typed message and its `WindowEvent` copy;
+  gamepads in `PreUpdate`, above) — keys into `KeyCode::Unidentified`, mouse buttons into
+  `MouseButton::Other(u16::MAX)`, wheel events zeroed — their releases too. While open: mouse buttons off the overlay become
   `MouseButton::Other(u16::MAX)` (picking skips it), motion is zeroed, the wheel off the overlay zeroed, and
   `ButtonInput<KeyCode/MouseButton>` are `reset_all` after `InputSystems` (text input reads
   messages, so the editor types). **Notes are written in the editor** (`overlay/dialogs.rs`,
@@ -947,8 +975,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   release, submit, enter, leave — is renamed before a game's `Update` reader; an activation
   is emitted where the game calls `HtmlFocus::activate`, so one the game itself triggers (its
   own bindings, e.g. a gamepad's, which the overlay doesn't empty) on a focused panel element
-  can be read before the rename. It takes F4 (bevy_dev_tools has F1–F3) and F5 (many games'
-  quicksave), which a game that binds them no longer sees. In a window the overlay vanishes for the frames a capture takes.
+  can be read before the rename. By default it takes F4 (bevy_dev_tools has F1–F3) and F5 (many games'
+  quicksave), which a game that binds them no longer sees — rebind them (`overlay_bindings`,
+  the Keys section) when a game needs them. In a window the overlay vanishes for the frames a capture takes.
   A window the compositor hides (another desktop, minimized, covered) is throttled to about
   one frame a second (seen under XWayland), so an agent driving a hidden window waits. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.

@@ -39,6 +39,7 @@
 //! network, no path out of the root). The markup may not name another asset source
 //! ([`check_panel_sources`]).
 
+mod bindings;
 mod dialogs;
 mod markdown;
 mod runs;
@@ -72,10 +73,7 @@ use crate::brp::{
 use crate::dispatch::{DispatchRun, HarnessDispatch, MethodResult, run_as};
 use crate::record::{NoteCaptures, NoteKind, OverlayHasInput, RecordSystems, add_note, frame_now};
 
-/// The key that opens and closes the overlay.
-const TOGGLE_KEY: KeyCode = KeyCode::F4;
-/// The quick capture: pause, every view, resume — with the overlay open or not.
-const QUICK_CAPTURE_KEY: KeyCode = KeyCode::F5;
+pub use bindings::OverlayBindings;
 /// How long the line saying what a quick capture took stays up, in seconds.
 const TOAST_SECONDS: f64 = 4.0;
 /// A mouse button no game binds and picking ignores.
@@ -124,6 +122,7 @@ enum Action {
     },
     Runs(runs::RunsAction),
     Dialog(dialogs::DialogAction),
+    Keys(bindings::KeysAction),
 }
 
 #[derive(Resource, Default)]
@@ -345,7 +344,7 @@ fn scale_css(css: &str, scale: f32) -> String {
     out
 }
 
-pub(crate) fn install(app: &mut App, scale: f32) {
+pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     if !app.world().contains_resource::<AssetServer>() {
         warn!("playtest overlay: no AssetPlugin, so no overlay (bevy_markup loads its templates)");
         return;
@@ -377,6 +376,15 @@ pub(crate) fn install(app: &mut App, scale: f32) {
     }
     app.insert_resource(scale);
     crate::dispatch::register(app, "game/panel", panel_method);
+    app.insert_resource(bindings::Bindings::load(keys))
+        .init_resource::<bindings::BindState>()
+        .add_systems(
+            PreUpdate,
+            bindings::intercept_gamepad
+                .in_set(InputSystems)
+                .before(bevy::input::gamepad::gamepad_event_processing_system)
+                .run_if(resource_exists::<Messages<bevy::input::gamepad::RawGamepadEvent>>),
+        );
     app.init_resource::<Overlay>()
         .init_resource::<AgentPanel>()
         .insert_resource(DeferPlainCaptures)
@@ -444,10 +452,15 @@ fn over_overlay(hover: Option<&HoverMap>, ui: &Query<(), With<HarnessUi>>) -> bo
         .is_some_and(|hits| hits.keys().any(|entity| ui.contains(*entity)))
 }
 
-/// See the module docs: F4, and the person's input while the overlay is open.
+/// See the module docs: the bound inputs, and the person's input while the overlay is open.
 #[allow(clippy::too_many_arguments)]
 fn intercept(
     mut overlay: ResMut<Overlay>,
+    mut bindings: ResMut<bindings::Bindings>,
+    mut keys: ResMut<bindings::BindState>,
+    real: Option<Res<Time<Real>>>,
+    focus: Option<Res<bevy::input_focus::InputFocus>>,
+    fields: Query<(), With<bevy::text::EditableText>>,
     hover: Option<Res<HoverMap>>,
     ui: Query<(), With<HarnessUi>>,
     mut keyboard: MessageMutator<KeyboardInput>,
@@ -458,19 +471,25 @@ fn intercept(
 ) {
     let open = overlay.open;
     let over = over_overlay(hover.as_deref(), &ui);
+    // A focused text field (the note editor) types its letters, bound or not.
+    let in_field = focus
+        .and_then(|focus| focus.get())
+        .is_some_and(|entity| fields.contains(entity));
+    let now = real.map_or(0.0, |real| real.elapsed_secs_f64());
+    keys.begin_frame();
+    let mut hits = Vec::new();
     for key in keyboard.read() {
-        let action = match key.key_code {
-            TOGGLE_KEY => Action::Toggle,
-            QUICK_CAPTURE_KEY => Action::QuickCapture,
-            _ => continue,
-        };
-        if key.state == ButtonState::Pressed && !key.repeat {
-            overlay.actions.push(action);
+        let typing = in_field && key.text.is_some();
+        let (taken, hit) = keys.key(&bindings, key.key_code, key.state, key.repeat, typing);
+        hits.extend(hit);
+        if taken {
+            neutralize_key(key);
         }
-        neutralize_key(key);
     }
     for button in buttons.read() {
-        if open && !over {
+        let (taken, hit) = keys.button(&bindings, button.button, button.state);
+        hits.extend(hit);
+        if taken || (open && !over) {
             button.button = NEUTRAL_BUTTON;
         }
     }
@@ -480,23 +499,33 @@ fn intercept(
         }
     }
     for wheel in wheel.read() {
-        if open && !over {
+        // Over the open overlay the wheel scrolls it, bound or not.
+        let (taken, hit) = if open && over {
+            (false, None)
+        } else {
+            keys.wheel(&bindings, wheel.x, wheel.y, now)
+        };
+        hits.extend(hit);
+        if taken || (open && !over) {
             wheel.x = 0.0;
             wheel.y = 0.0;
         }
     }
+    for hit in hits {
+        bindings::apply(hit, &mut bindings, &mut keys, &mut overlay);
+    }
     for event in window_events.read() {
         match event {
-            WindowEvent::KeyboardInput(key)
-                if matches!(key.key_code, TOGGLE_KEY | QUICK_CAPTURE_KEY) =>
-            {
+            WindowEvent::KeyboardInput(key) if keys.key_taken(key.key_code, key.state) => {
                 neutralize_key(key)
             }
-            WindowEvent::MouseButtonInput(button) if open && !over => {
+            WindowEvent::MouseButtonInput(button)
+                if (open && !over) || keys.button_taken(button.button, button.state) =>
+            {
                 button.button = NEUTRAL_BUTTON;
             }
             WindowEvent::MouseMotion(motion) if open => motion.delta = Vec2::ZERO,
-            WindowEvent::MouseWheel(wheel) if open && !over => {
+            WindowEvent::MouseWheel(wheel) if (open && !over) || keys.wheel_taken() => {
                 wheel.x = 0.0;
                 wheel.y = 0.0;
             }
@@ -591,7 +620,10 @@ fn read_signals(
                 Some(action) => Action::Runs(action),
                 None => match dialogs::DialogAction::from_signal(name, &signal.payload) {
                     Some(action) => Action::Dialog(action),
-                    None => continue,
+                    None => match bindings::KeysAction::from_signal(name, &signal.payload) {
+                        Some(action) => Action::Keys(action),
+                        None => continue,
+                    },
                 },
             },
         };
@@ -618,6 +650,7 @@ fn run_actions(world: &mut World) {
             Action::Toggle => open(world),
             Action::Close => close(world),
             Action::Runs(action) => runs::act(world, action),
+            Action::Keys(action) => bindings::run(world, action),
             Action::Pause => {
                 call(world, "game/time", json!({"action": "pause"}));
                 // The person paused it: closing leaves it paused.
@@ -707,7 +740,7 @@ fn open(world: &mut World) {
     world.resource_mut::<OverlayHasInput>().0 = true;
     crate::record::push_entry(world, crate::record::Entry::Overlay { open: true });
     spawn_overlay(world);
-    info!("playtest overlay open (F4 closes it)");
+    info!("playtest overlay open ({} closes it)", toggle_label(world));
 }
 
 fn close(world: &mut World) {
@@ -792,8 +825,19 @@ fn spawn_overlay(world: &mut World) {
 
 /// The controls' template values, written when they change (an equal render is a no-op in
 /// bevy_markup, but the context write itself is change detection).
+/// What opens the overlay, for messages ("F4 → Runs").
+fn toggle_label(world: &World) -> String {
+    world
+        .get_resource::<bindings::Bindings>()
+        .and_then(|keys| keys.label(bindings::Bound::Toggle))
+        .unwrap_or_else(|| "the overlay's key".to_owned())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn update_controls(
     overlay: Res<Overlay>,
+    keys: Res<bindings::Bindings>,
+    key_state: Res<bindings::BindState>,
     time: Option<Res<Time<Virtual>>>,
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
     phase: Option<Res<crate::record::Phase>>,
@@ -839,6 +883,7 @@ fn update_controls(
         // The curtain is a window's: an offscreen game's captures flash on no screen.
         "windowed": offscreen.is_none(),
         "blackout": blackout.is_some_and(|b| b.0),
+        "keys": bindings::context(&keys, &key_state),
     }));
     if context.0 != next.0 {
         *context = next;
@@ -908,6 +953,7 @@ fn show_panel(
 
 /// While the overlay is closed, a line tells the person what a quick capture took (for
 /// [`TOAST_SECONDS`]) and that the agent posted something.
+#[allow(clippy::too_many_arguments)]
 fn show_notice(
     mut commands: Commands,
     panel: Res<AgentPanel>,
@@ -916,8 +962,12 @@ fn show_notice(
     mut notice: Query<(Entity, &mut Text), With<Notice>>,
     font: Option<Res<OverlayFont>>,
     scale: Res<OverlayScale>,
+    keys: Res<bindings::Bindings>,
 ) {
     let scale = *scale;
+    let toggle = keys
+        .label(bindings::Bound::Toggle)
+        .unwrap_or_else(|| "the overlay's key".to_owned());
     let now = real.map_or(0.0, |real| real.elapsed_secs_f64());
     if overlay
         .toast
@@ -932,7 +982,7 @@ fn show_notice(
             lines.push(toast.clone());
         }
         if panel.seq > panel.seen {
-            lines.push("F4: a message from the agent".to_owned());
+            lines.push(format!("A message from the agent — {toggle} opens it"));
         }
     }
     let wanted = (!lines.is_empty()).then(|| lines.join("\n"));
@@ -1168,7 +1218,7 @@ fn quick_capture(world: &mut World) {
             .status
             .clone()
             .unwrap_or_else(|| "no capture".to_owned());
-        overlay.toast = Some((format!("F5: {why}"), None));
+        overlay.toast = Some((format!("Quick capture: {why}"), None));
         set_toast_expiry(world);
         if paused_it {
             call(world, "game/time", json!({"action": "resume"}));
@@ -1178,11 +1228,12 @@ fn quick_capture(world: &mut World) {
     let mut overlay = world.resource_mut::<Overlay>();
     overlay.capture.resume_after = paused_it;
     overlay.capture.quick = true;
-    overlay.toast = Some(("F5: capturing…".to_owned(), None));
+    overlay.toast = Some(("Quick capture: capturing…".to_owned(), None));
 }
 
 /// A capture job is done (or stopped): the quick capture's game resumed and its toast set.
 fn finish_capture(world: &mut World) {
+    let toggle = toggle_label(world);
     let (resume, quick, line) = {
         let mut overlay = world.resource_mut::<Overlay>();
         let resume = std::mem::take(&mut overlay.capture.resume_after);
@@ -1199,12 +1250,12 @@ fn finish_capture(world: &mut World) {
                     .file_name()
                     .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
                 format!(
-                    "F5: captured {} → {name} (F4 → Runs to write notes on it)",
+                    "Quick capture: {} → {name} ({toggle} → Runs to write notes on it)",
                     views.join(", ")
                 )
             }
             None => format!(
-                "F5: no capture{}",
+                "Quick capture: none{}",
                 overlay
                     .status
                     .as_ref()

@@ -147,6 +147,8 @@ pub use dispatch::{MethodError, MethodResult};
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
 pub use logs::log_capture_layer;
 pub use mcp::{HarnessClient, HarnessTool, McpAuth};
+#[cfg(feature = "overlay")]
+pub use overlay::OverlayBindings;
 #[cfg(feature = "record")]
 pub use record::{RecordAppExt, RecordMode, RecordSeed};
 
@@ -294,6 +296,13 @@ pub struct McpHarnessConfig {
     /// value is 1. `from_env` reads `--overlay-scale <factor>`.
     #[cfg(feature = "overlay")]
     pub overlay_scale: f32,
+    /// What opens the overlay and takes a quick capture (feature `overlay`; default F4 and
+    /// F5): keys with modifiers, mouse buttons, wheel directions, gamepad buttons. A person
+    /// rebinds them in the overlay (Keys), and what they set, kept in
+    /// [`OverlayBindings::file`], wins over these at the next start. `from_env` reads
+    /// `--overlay-key <inputs>` and `--quick-capture-key <inputs>` (comma-separated).
+    #[cfg(feature = "overlay")]
+    pub overlay_bindings: OverlayBindings,
 }
 
 /// Which built-in MCP tools a session's `tools/list` starts with. Every tool definition an
@@ -357,6 +366,8 @@ impl Default for McpHarnessConfig {
             record: RecordMode::Off,
             #[cfg(feature = "overlay")]
             overlay_scale: 1.0,
+            #[cfg(feature = "overlay")]
+            overlay_bindings: OverlayBindings::default(),
         }
     }
 }
@@ -407,6 +418,8 @@ impl McpHarnessConfig {
                 .and_then(|i| args.get(i + 1))
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(1.0),
+            #[cfg(feature = "overlay")]
+            overlay_bindings: OverlayBindings::from_args(args),
             ..Default::default()
         }
     }
@@ -746,7 +759,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     #[cfg(feature = "record")]
     record::install(app, &config.record, &config.resolved_app_name(), &run);
     #[cfg(feature = "overlay")]
-    overlay::install(app, config.overlay_scale);
+    overlay::install(app, config.overlay_scale, &config.overlay_bindings);
 }
 
 #[cfg(test)]

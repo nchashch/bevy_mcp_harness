@@ -11,9 +11,35 @@
   <button id="step" data-on-click="harness:step">Step</button>
   <button id="capture" data-on-click="harness:capture">Capture</button>
   <button id="runs" data-on-click="harness:runs">Runs</button>
+  <button id="keys" class="{% if keys.open %}on{% endif %}" data-on-click="harness:keys">Keys</button>
   <button id="close" data-on-click="harness:close">Close</button>
 </div>
-<p class="hint">F5 captures while you play. Notes go on a capture or a run: Runs.</p>
+<p class="hint">{% if keys.quick %}{{ keys.quick }} captures while you play.{% else %}Quick capture has no key: Keys binds one.{% endif %} Notes go on a capture or a run: Runs.</p>
+{% if keys.open %}
+<div class="keys">
+  {% for row in keys.rows %}
+  <p class="key-name">{{ row.name }}</p>
+  <div class="row">
+    {% for slot in row.slots %}
+    <button id="key-{{ row.id }}-{{ slot.slot }}" class="key{% if slot.capturing %} on{% endif %}" data-on-click="harness:keys-set" data-with='{"action": "{{ row.id }}", "slot": {{ slot.slot }}}'>{{ slot.label }}</button>
+    {% endfor %}
+  </div>
+  {% endfor %}
+  {% if keys.capturing %}
+  <p class="hint">Press the input for “{{ keys.capturing }}”: a key (Ctrl, Shift, Alt held if you like, or one of them alone), a mouse button, the wheel or a gamepad button. Esc cancels.</p>
+  <div class="row">
+    <button id="keys-unbind" data-on-click="harness:keys-unbind">Unbind</button>
+    <button id="keys-cancel" data-on-click="harness:keys-cancel">Cancel</button>
+  </div>
+  {% else %}
+  <p class="hint">Click a slot, then press what you want.</p>
+  {% endif %}
+  <div class="row">
+    <button id="keys-reset" data-on-click="harness:keys-reset">Reset to defaults</button>
+  </div>
+  {% if keys.message %}<p class="hint">{{ keys.message }}</p>{% endif %}
+</div>
+{% endif %}
 {% if windowed %}
 <div class="row">
   <button id="blackout" class="{% if blackout %}on{% endif %}" data-on-click="harness:blackout">Black screen during captures: {% if blackout %}on{% else %}off{% endif %}</button>

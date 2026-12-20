@@ -57,6 +57,11 @@ The design history behind these changes lives in
 - **F5: a quick capture** while playing, the overlay open or not: the game pauses, every
   view is captured, the game resumes, and a line says what was taken. The game never sees
   F5.
+- **Rebindable overlay keys**: what opens the overlay and takes a quick capture (F4 and F5
+  by default) is `McpHarnessConfig::overlay_bindings` (`OverlayBindings`, `--overlay-key`,
+  `--quick-capture-key`) — keys with modifiers, mouse buttons, wheel directions, gamepad
+  buttons, two per action — and the person rebinds them in the overlay's Keys section; what
+  they set is kept in `mcp_harness/overlay_bindings.json`.
 - **Black screen during captures** (accessibility): `McpHarnessConfig::capture_blackout`
   (`--capture-blackout`), or the overlay's toggle in a window. While a debug view (ids,
   depth, normals, wireframe, colliders) is captured, the game draws into an image and the
