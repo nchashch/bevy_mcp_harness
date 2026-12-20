@@ -14,5 +14,11 @@
   <button id="close" data-on-click="harness:close">Close</button>
 </div>
 <p class="hint">F5 captures while you play. Notes go on a capture or a run: Runs.</p>
+{% if windowed %}
+<div class="row">
+  <button id="blackout" class="{% if blackout %}on{% endif %}" data-on-click="harness:blackout">Black screen during captures: {% if blackout %}on{% else %}off{% endif %}</button>
+</div>
+<p class="hint">{% if blackout %}The debug views are captured off screen; the window goes black for them instead of flashing their colours.{% else %}The debug views flash on screen for a moment while captured.{% endif %}</p>
+{% endif %}
 {% if capture %}<p class="hint">{{ capture }}</p>{% endif %}
 {% if status %}<p class="hint">{{ status }}</p>{% endif %}

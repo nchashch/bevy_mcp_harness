@@ -37,6 +37,7 @@ use crate::{McpHarnessConfig, NoRenderMode, PreconditionFn};
 
 mod annotate;
 mod cursor;
+pub(crate) mod curtain;
 #[cfg(feature = "render_debug")]
 pub(crate) mod ids_view;
 mod info;

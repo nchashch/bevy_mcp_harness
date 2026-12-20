@@ -502,6 +502,8 @@ pub(crate) fn screenshot_start_method(
         marks,
         marks_table,
     });
+    // The accessibility option: a debug view's frames go to an image, the window goes black.
+    super::curtain::raise_for(world, &debug_view.name());
     if let Some(camera) = capture_camera {
         begin_camera_capture(world, camera);
     }
@@ -800,9 +802,9 @@ fn begin_camera_capture(world: &mut World, camera_entity: Entity) {
 /// `debug_view` and wireframe captures (the deferred runners once `expect`ed an offscreen
 /// target and panicked in windowed hosts).
 pub(crate) fn capture_screenshot(world: &World) -> Screenshot {
-    world
-        .get_resource::<CaptureTarget>()
-        .map(|target| Screenshot(bevy::camera::RenderTarget::Image(target.0.clone().into())))
+    // The offscreen target, or the capture curtain's image while it is up (`curtain`).
+    super::curtain::capture_image(world)
+        .map(|image| Screenshot(bevy::camera::RenderTarget::Image(image)))
         .unwrap_or_else(Screenshot::primary_window)
 }
 

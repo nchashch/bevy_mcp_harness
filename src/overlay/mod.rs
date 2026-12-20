@@ -116,6 +116,8 @@ enum Action {
     Capture,
     /// F5: pause, capture every view, resume.
     QuickCapture,
+    /// The accessibility toggle: black out the window while debug views are captured.
+    ToggleBlackout,
     Press {
         name: String,
         payload: Value,
@@ -584,6 +586,7 @@ fn read_signals(
             "harness:resume" => Action::Resume,
             "harness:step" => Action::Step,
             "harness:capture" => Action::Capture,
+            "harness:blackout" => Action::ToggleBlackout,
             name => match runs::RunsAction::from_signal(name, &signal.payload) {
                 Some(action) => Action::Runs(action),
                 None => match dialogs::DialogAction::from_signal(name, &signal.payload) {
@@ -629,6 +632,14 @@ fn run_actions(world: &mut World) {
             }
             Action::Capture => start_capture(world),
             Action::QuickCapture => quick_capture(world),
+            Action::ToggleBlackout => {
+                let mut blackout = world.resource_mut::<crate::brp::curtain::CaptureBlackout>();
+                blackout.0 = !blackout.0;
+                info!(
+                    "playtest overlay: black screen during captures {}",
+                    if blackout.0 { "on" } else { "off" }
+                );
+            }
             Action::Dialog(action) => dialogs::act(world, action),
             Action::Press { name, payload } => {
                 let data = (!payload.is_null()).then_some(payload);
@@ -786,6 +797,8 @@ fn update_controls(
     time: Option<Res<Time<Virtual>>>,
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
     phase: Option<Res<crate::record::Phase>>,
+    blackout: Option<Res<crate::brp::curtain::CaptureBlackout>>,
+    offscreen: Option<Res<crate::headless::CaptureTarget>>,
     mut controls: Query<&mut TemplateContext, With<Controls>>,
 ) {
     let Ok(mut context) = controls.single_mut() else {
@@ -823,6 +836,9 @@ fn update_controls(
         "recording": phase.is_some_and(|phase| *phase == crate::record::Phase::Recording),
         "capture": capture,
         "status": overlay.status,
+        // The curtain is a window's: an offscreen game's captures flash on no screen.
+        "windowed": offscreen.is_none(),
+        "blackout": blackout.is_some_and(|b| b.0),
     }));
     if context.0 != next.0 {
         *context = next;

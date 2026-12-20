@@ -275,6 +275,13 @@ pub struct McpHarnessConfig {
     /// sidecar's `components`): by default every reflected component of the game's crates,
     /// whole — and always those marked [`Salient`]. See [`CaptureComponents`].
     pub capture_components: CaptureComponents,
+    /// Accessibility: black out the window while a debug view is captured (default `false`).
+    /// The ids, depth, normals, wireframe and collider views are drawn on screen for the
+    /// frames a capture takes — a flash of flat colour, uncomfortable or unsafe for a person
+    /// with photosensitive epilepsy. With this on, those frames render into an image and the
+    /// window shows black (the overlay toggles it). Only in a window. `from_env` reads
+    /// `--capture-blackout`.
+    pub capture_blackout: bool,
     /// Record this run's session, replay one, or neither (feature `record`; default
     /// [`RecordMode::Off`]). `from_env` reads `--record` and `--replay <dir>`.
     #[cfg(feature = "record")]
@@ -345,6 +352,7 @@ impl Default for McpHarnessConfig {
             tool_profile: ToolProfile::Core,
             app_name: None,
             capture_components: CaptureComponents::default(),
+            capture_blackout: false,
             #[cfg(feature = "record")]
             record: RecordMode::Off,
             #[cfg(feature = "overlay")]
@@ -366,7 +374,7 @@ impl McpHarnessConfig {
     }
 
     /// Reads the CLI flags out of the process args: `--mcp-port N`, `--no-render`,
-    /// `--no-listener`, with the client-flavored default port (MCP 15710). Server binaries
+    /// `--no-listener`, `--capture-blackout`, with the client-flavored default port (MCP 15710). Server binaries
     /// with their own port convention use
     /// [`from_env_with_default_port`](Self::from_env_with_default_port) instead. Each run
     /// gets its own folder (see [`run_dir`](Self::run_dir)), so games on several ports never
@@ -389,6 +397,7 @@ impl McpHarnessConfig {
             mcp_port,
             mcp_listener: !args.iter().any(|arg| arg == "--no-listener"),
             no_render: args.iter().any(|arg| arg == "--no-render"),
+            capture_blackout: args.iter().any(|arg| arg == "--capture-blackout"),
             #[cfg(feature = "record")]
             record: RecordMode::from_args(args),
             #[cfg(feature = "overlay")]
@@ -664,6 +673,9 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     // `PostUpdate` propagated transforms and laid out the UI, and its frame record
     // (`brp::CaptureRecords`) is read in the same state.
     app.add_systems(Last, brp::plain_capture_runner);
+    // The capture curtain (accessibility): lowered once captures stop.
+    app.insert_resource(brp::curtain::CaptureBlackout(config.capture_blackout));
+    app.add_systems(Last, brp::curtain::lower_when_idle);
 
     app.insert_resource(config.clone());
     #[cfg_attr(not(feature = "record"), allow(unused_variables))]
@@ -754,11 +766,14 @@ mod config_tests {
             "16010",
             "--no-render",
             "--no-listener",
+            "--capture-blackout",
         ]);
         assert_eq!(
             (set.mcp_port, set.no_render, set.mcp_listener),
             (16010, true, false)
         );
+        assert!(set.capture_blackout);
+        assert!(!config(&["game"]).capture_blackout);
         let default = config(&["game"]);
         assert_eq!(
             (default.mcp_port, default.no_render, default.mcp_listener),

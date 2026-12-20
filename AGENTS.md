@@ -346,6 +346,9 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   of (default: the game's crates, whole; `CaptureComponents::salient_only()` for only those
   marked `#[reflect(Component, @bevy_mcp_harness::Salient)]`; `.with("Transform")` adds a
   type). Marked components are always kept.
+- `capture_blackout: bool` (`--capture-blackout`; default off; the overlay toggles it at run
+  time): accessibility — the window goes black while a debug view is captured instead of
+  flashing its colours (below, "The capture curtain").
 - `clickable: Option<ClickableFn>`: the host's clickable-UI convention for `game/ui` beyond
   `bevy_ui::Interaction` and the accessibility roles (e.g. an HTML-markup UI's click hooks).
   `Interaction` holders and nodes with an interactive `AccessibilityNode` role (every
@@ -655,6 +658,24 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `PostUpdate`, so the record and the render see the same propagated transforms and layout.
   A poll of a capture this process didn't take reads its sidecar, else the live world with
   `frame: null`.
+- **The capture curtain** (`brp/curtain.rs`, `capture_blackout`): in a window the debug
+  views are drawn on screen for the frames a capture takes — a flash of flat colour, bad for
+  photosensitive people. With the option on, a request for any view but `plain` (after its
+  fallible checks, before the view's set-up) moves every camera on the primary window to an
+  offscreen image of the window's physical size (`Bgra8UnormSrgb` + `COPY_SRC`, kept between
+  raises), marks bevy_ui's camera `IsDefaultUiCamera` if none is (or the UI would go to the
+  black camera), and spawns a black `Camera2d` (`HarnessCaptureCamera`, an empty render
+  layer) on the window. The request's own frame has no camera on the window, and bevy's
+  `prepare_windows` then skips it: it keeps its last frame, then black. Captures — plain
+  ones too — are taken from the image while it is up (`capture_image`, read by
+  `capture_screenshot` and `default_scene_camera`), **with the cameras' `ImageRenderTarget`,
+  scale factor included**: a screenshot replaces the output of the cameras whose target
+  *equals* its own, and that equality compares the scale factor — captured at 1.0 while the
+  cameras drew at the window's 2.04, every capture was all black. Lowered (targets and
+  marker put back, the camera despawned) after `GRACE_FRAMES` (8) frames with no capture
+  in flight, so the overlay's run of views is one stretch of black. Checked live in a
+  window: the window black mid-curtain, all five views of an F5 drawn, the camera back on
+  the window after.
 - **One capture at a time** (`CaptureInFlight`, review_0002 B03): set by the request,
   cleared by its `ScreenshotCaptured`. A request meanwhile is refused with
   `CAPTURE_IN_PROGRESS` and the pending path; the MCP `capture` retries on it. Each deferred
@@ -775,7 +796,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   by the sidecars' `debug_view`) — the files of one Capture were told apart only by order
   and size. **A person points at things in captures, never in the live game**: the
   overlay has no live selection and no note on the game as it runs (its controls are
-  Pause/Resume, Step, Capture, Runs, Close) — a capture is frozen, keeps the components,
+  Pause/Resume, Step, Capture, Runs, Close, and in a window the black-screen toggle) — a capture is frozen, keeps the components,
   and with the ids view picks exactly; the note is written beside it. All through `dispatch::run_as(…,
   Some("human"))` in `HarnessDispatch`, so they are recorded like an agent's.
 - **The overlay's input is not the game's.** F4 and F5 are rewritten in `First`
@@ -927,7 +948,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   is emitted where the game calls `HtmlFocus::activate`, so one the game itself triggers (its
   own bindings, e.g. a gamepad's, which the overlay doesn't empty) on a focused panel element
   can be read before the rename. It takes F4 (bevy_dev_tools has F1–F3) and F5 (many games'
-  quicksave), which a game that binds them no longer sees. In a window the overlay vanishes for the frames a capture takes. Whether an
+  quicksave), which a game that binds them no longer sees. In a window the overlay vanishes for the frames a capture takes.
+  A window the compositor hides (another desktop, minimized, covered) is throttled to about
+  one frame a second (seen under XWayland), so an agent driving a hidden window waits. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.
   Picking in a capture's modal is pixel-exact only with an ids view of the same Capture
   (3D meshes; a 2D game, or a capture taken without `render_debug`, picks by the sidecar's

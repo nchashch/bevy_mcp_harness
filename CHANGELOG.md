@@ -57,6 +57,10 @@ The design history behind these changes lives in
 - **F5: a quick capture** while playing, the overlay open or not: the game pauses, every
   view is captured, the game resumes, and a line says what was taken. The game never sees
   F5.
+- **Black screen during captures** (accessibility): `McpHarnessConfig::capture_blackout`
+  (`--capture-blackout`), or the overlay's toggle in a window. While a debug view (ids,
+  depth, normals, wireframe, colliders) is captured, the game draws into an image and the
+  window shows black, instead of flashing the view's colours.
 - `McpHarnessConfig::mcp_listener` (`--no-listener`): no port; the methods still run
   in-process.
 - The `screenshot` tool takes `camera` (it was a BRP-only parameter).

@@ -344,3 +344,8 @@ settled:
   attribute `@bevy_mcp_harness::Salient` always), so the values survive into notes and
   other runs. Captures can be captioned; the file keeps its time and view in its name, and
   the sidecar keeps the time too.
+- **A black screen during captures, as an accessibility option** (asked for by the person
+  using it). In a window the debug views flash on screen for the frames a capture takes.
+  With `capture_blackout` (the overlay's toggle) the window's cameras draw into an image for
+  those captures and a black camera draws the window; off by default, since the agent's
+  captures are the same either way and the curtain costs a texture the window's size.

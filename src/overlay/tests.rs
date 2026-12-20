@@ -549,6 +549,77 @@ fn f5_is_a_quick_capture() {
     );
 }
 
+/// The black-screen toggle is a window's: an offscreen game (this app) doesn't show it. The
+/// action flips the option the capture curtain reads.
+#[test]
+fn the_blackout_toggle_flips_the_option() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "capture").is_some()
+    });
+    assert!(
+        element_center(&mut app, "blackout").is_none(),
+        "offscreen: no toggle"
+    );
+    let on = |app: &App| {
+        app.world()
+            .resource::<crate::brp::curtain::CaptureBlackout>()
+            .0
+    };
+    assert!(!on(&app));
+    // As in a window: the toggle shows, and says the option's state.
+    let target = app
+        .world_mut()
+        .remove_resource::<crate::headless::CaptureTarget>()
+        .unwrap();
+    let label = |app: &mut App| {
+        until(app, "the toggle", |app| {
+            element_center(app, "blackout").is_some()
+        });
+        let world = app.world_mut();
+        let mut buttons = world.query::<(Entity, &HtmlElement)>();
+        let button = buttons
+            .iter(world)
+            .find(|(_, element)| element.id.as_deref() == Some("blackout"))
+            .map(|(entity, _)| entity)
+            .unwrap();
+        // Every text under the button, however bevy_markup nests it.
+        let mut texts = world.query::<(Entity, Option<&Text>, Option<&TextSpan>)>();
+        let under = |world: &World, mut entity: Entity| loop {
+            if entity == button {
+                return true;
+            }
+            match world.get::<ChildOf>(entity) {
+                Some(parent) => entity = parent.parent(),
+                None => return false,
+            }
+        };
+        let found: Vec<(Entity, String)> = texts
+            .iter(world)
+            .filter_map(|(entity, text, span)| {
+                let text = text.map(|t| t.0.clone()).or(span.map(|s| s.0.clone()))?;
+                Some((entity, text))
+            })
+            .collect();
+        found
+            .into_iter()
+            .filter(|(entity, _)| under(world, *entity))
+            .map(|(_, text)| text)
+            .collect::<String>()
+    };
+    assert!(label(&mut app).ends_with("off"), "{}", label(&mut app));
+    app.world_mut()
+        .resource_mut::<Overlay>()
+        .actions
+        .push(super::Action::ToggleBlackout);
+    frames(&mut app, 2);
+    assert!(on(&app));
+    frames(&mut app, 4);
+    assert!(label(&mut app).ends_with("on"), "{}", label(&mut app));
+    app.world_mut().insert_resource(target);
+}
+
 #[test]
 fn scale_css_scales_every_px_length_and_nothing_else() {
     let css = "html { font-size: 14px; padding: 8px 10px; border: 2px solid #3a4a5a }\n\

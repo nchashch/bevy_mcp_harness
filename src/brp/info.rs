@@ -358,9 +358,8 @@ pub(crate) fn entities_on_screen_method(
 /// - a `Camera3d` beats a 2D camera (a 3D game's UI overlay is usually a 2D camera drawn on
 ///   top), then the highest order wins (the camera drawn last is the one on top).
 pub(crate) fn default_scene_camera(world: &mut World) -> Option<Entity> {
-    let capture = world
-        .get_resource::<CaptureTarget>()
-        .map(|target| target.0.id());
+    // The capture curtain's image is the capture surface while it is up.
+    let capture = super::curtain::capture_image(world).map(|image| image.handle.id());
     let mut query = world.query_filtered::<(
         Entity,
         &Camera,
