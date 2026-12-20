@@ -3,7 +3,7 @@
   <input id="rename-field" name="name" value="{{ current }}">
   <div class="row">
     <button type="submit" id="rename-save">Save</button>
-    {% if current %}<button type="button" id="rename-remove" data-on-click="harness:rename-remove">Remove the name</button>{% endif %}
+    {% if current %}<button type="button" id="rename-remove" data-on-click="harness:rename-remove">Remove the {{ noun }}</button>{% endif %}
     <button type="button" id="rename-cancel" data-on-click="harness:rename-cancel">Cancel</button>
   </div>
 </form>

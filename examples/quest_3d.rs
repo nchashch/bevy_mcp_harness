@@ -67,7 +67,11 @@ impl Default for Quest {
     }
 }
 
-#[derive(Component)]
+/// Marked salient (`@bevy_mcp_harness::Salient`): every capture keeps its value for whoever
+/// annotates the capture later. (Being the game's own and reflected, it would be kept anyway
+/// under the default `CaptureComponents`; the mark keeps it under `salient_only()` too.)
+#[derive(Component, Reflect)]
+#[reflect(Component, @bevy_mcp_harness::Salient)]
 struct Hero {
     /// Seconds of invulnerability left after a hit.
     shield: f32,
@@ -84,7 +88,8 @@ struct Goblin {
 struct RingOfOpening;
 #[derive(Component)]
 struct Gate;
-#[derive(Component)]
+#[derive(Component, Reflect)]
+#[reflect(Component, @bevy_mcp_harness::Salient)]
 struct Chest {
     open: bool,
 }
@@ -112,6 +117,8 @@ fn main() {
     app.add_plugins(MeshPickingPlugin)
         .register_type::<Quest>()
         .register_type::<Goblin>()
+        .register_type::<Hero>()
+        .register_type::<Chest>()
         .init_state::<Phase>()
         .register_type_state::<Phase>()
         .init_resource::<Quest>()

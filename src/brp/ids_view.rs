@@ -271,6 +271,9 @@ pub(crate) fn runner(world: &mut World) {
         "ids",
         json!({"rows": table, "meshes": meshes}),
     );
+    // A mesh the entities table left out (no `Aabb` yet) still gets its components.
+    let swapped: Vec<Entity> = entities.iter().map(|(_, e)| *e).collect();
+    add_capture_components(world, &path, &swapped);
 }
 
 /// The copy, the inactive cameras, the UI marker and the gizmos (module docs).

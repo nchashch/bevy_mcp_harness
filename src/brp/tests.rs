@@ -2312,8 +2312,14 @@ fn start_capture(
         .map(|started| started["path"].as_str().unwrap().to_owned())
 }
 
+/// A game component, for the values a capture keeps.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Hp(u32);
+
 /// The entity table a poll serves is the one recorded when the capture was taken: the object
-/// moved after the request, and the poll still boxes it where the image shows it.
+/// moved after the request, and the poll still boxes it where the image shows it. The sidecar
+/// keeps what the object held then (its components) and when the capture was taken.
 #[test]
 fn a_capture_serves_the_tables_of_its_own_frame() {
     let (mut world, _dir) = capture_world("own-frame");
@@ -2326,7 +2332,13 @@ fn a_capture_serves_the_tables_of_its_own_frame() {
         Vec3::ZERO,
         1.0,
     );
+    world
+        .get_resource_or_init::<AppTypeRegistry>()
+        .write()
+        .register::<Hp>();
+    world.entity_mut(mover).insert(Hp(3));
     let path = start_capture(&mut world, json!({})).unwrap();
+    world.get_mut::<Hp>(mover).unwrap().0 = 0;
     let recorded = visible_entities(&mut world);
     *world.get_mut::<GlobalTransform>(mover).unwrap() =
         GlobalTransform::from_translation(Vec3::new(4.0, 0.0, -10.0));
@@ -2353,6 +2365,13 @@ fn a_capture_serves_the_tables_of_its_own_frame() {
     assert_eq!(sidecar["frame"], json!(7));
     assert_eq!(served["debug_view"], json!("plain"), "{served}");
     assert_eq!(sidecar["debug_view"], json!("plain"));
+    assert_eq!(
+        sidecar["components"][mover.to_bits().to_string()]["values"]["Hp"],
+        json!(3),
+        "the value on the captured frame: {sidecar}"
+    );
+    let utc_ms = sidecar["utc_ms"].as_u64().expect("its time");
+    assert_eq!(sidecar["utc"], json!(crate::run::iso_utc(utc_ms)));
 }
 
 /// A second capture while one is in flight is refused with the first's path — it used to

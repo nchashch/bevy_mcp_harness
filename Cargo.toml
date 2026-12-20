@@ -71,15 +71,12 @@ record = ["serde_json/float_roundtrip", "dep:pulldown-cmark"]
 # The in-game playtest overlay (F1) and the agent's panel, built with bevy_markup: `src/overlay/`,
 # ADR 0019. Records sessions too: a note belongs to a frame.
 # `tar` + `zstd`: the Runs view packs a finished run folder into one `<run>.tar.zst`.
-# `bevy/mesh_picking`: select mode's own ray cast at meshes (`MeshRayCast`), for a game that
-# adds no picking backend — the module only, never the game's `MeshPickingPlugin`.
 overlay = [
     "record",
     "dep:bevy_markup",
     "bevy_markup/text-input",
     "dep:tar",
     "dep:zstd",
-    "bevy/mesh_picking",
 ]
 # A person's playtest in one flag: the overlay, recording, and the render debug views (depth,
 # normals, wireframe, …) its Capture takes. The physics view stays separate: it builds avian3d

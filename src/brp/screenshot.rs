@@ -161,12 +161,24 @@ fn record_capture(world: &mut World, path: &Path) {
         .get_resource::<CaptureInFlight>()
         .filter(|in_flight| in_flight.path == path)
         .map(|in_flight| in_flight.view.clone());
+    let entities = screenshot_get_entities(world);
+    let ui = sidecar_ui_table(world);
+    // What each entity in the capture held on this frame (`crate::components`).
+    let mut listed = crate::components::row_entities(&entities);
+    listed.extend(crate::components::row_entities(&ui));
+    let components = crate::components::capture_components(world, &listed);
+    // When it was taken, in its metadata: a person's name for it replaces the file's name as
+    // its label, and the time in the file name (`<unix ms>-<label>`) is no record to rely on.
+    let utc_ms = crate::run::unix_ms();
     let record = json!({
         "frame": frame,
+        "utc_ms": utc_ms,
+        "utc": crate::run::iso_utc(utc_ms),
         "debug_view": view,
         "state": game_state_snapshot(world),
-        "entities": screenshot_get_entities(world),
-        "ui": sidecar_ui_table(world),
+        "entities": entities,
+        "ui": ui,
+        "components": components,
     });
     let mut records = world.get_resource_or_init::<CaptureRecords>();
     records.0.retain(|(recorded, _)| recorded != path);
@@ -220,6 +232,25 @@ pub(crate) fn extend_capture_record(
         .find(|(recorded, _)| recorded == path)
     {
         record[key] = value;
+    }
+}
+
+/// Adds the components of `entities` (and their ancestors) that the capture at `path`'s
+/// frame record doesn't hold yet ([`crate::components`]).
+#[cfg_attr(not(feature = "render_debug"), allow(dead_code))]
+pub(crate) fn add_capture_components(world: &mut World, path: &Path, entities: &[Entity]) {
+    let more = crate::components::capture_components(world, entities);
+    let mut records = world.get_resource_or_init::<CaptureRecords>();
+    if let Some((_, record)) = records
+        .0
+        .iter_mut()
+        .rev()
+        .find(|(recorded, _)| recorded == path)
+        && let (Some(have), Some(more)) = (record["components"].as_object_mut(), more.as_object())
+    {
+        for (id, entry) in more {
+            have.entry(id.clone()).or_insert_with(|| entry.clone());
+        }
     }
 }
 
@@ -1299,6 +1330,8 @@ fn write_sidecar(
     let mut record = json!({
         "screenshot": path.display().to_string(),
         "frame": frame_record["frame"],
+        "utc_ms": frame_record["utc_ms"],
+        "utc": frame_record["utc"],
         "debug_view": frame_record["debug_view"],
         "state": frame_record["state"],
         "entities": frame_record["entities"],
@@ -1310,6 +1343,9 @@ fn write_sidecar(
     }
     if frame_record["ids"].is_object() {
         record["ids"] = frame_record["ids"].clone();
+    }
+    if frame_record["components"].is_object() {
+        record["components"] = frame_record["components"].clone();
     }
     if let Ok(text) = serde_json::to_string_pretty(&record) {
         let _ = std::fs::write(&sidecar, text);

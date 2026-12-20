@@ -333,5 +333,14 @@ settled:
   signal is renamed before a game's `Update` reader. Only clicks and submits on the panel
   become notes.
 - **Open**: an activation (`HtmlFocus::activate`) is emitted where the game calls it, so one
-  the game triggers itself on a focused panel element can be read before the rename; select
-  mode depends on the game's picking backends.
+  the game triggers itself on a focused panel element can be read before the rename.
+- **Pointing at things moved from the live game to captures** (2026-12-20, by the person
+  using it). Select mode — click the game to select, then Note… — was dropped with the
+  controls' Note…: it took four steps while playing, hid the scene behind the editor, and
+  picked by the game's picking or a ray cast. A capture is one key (F5: pause, every view,
+  resume) and is annotated later, beside the frozen frame: the ids view picks exactly what
+  is drawn, and the capture keeps what each entity held (`components` in its sidecar, by
+  default the game's reflected components, whole; types a game marks with the reflect
+  attribute `@bevy_mcp_harness::Salient` always), so the values survive into notes and
+  other runs. Captures can be captioned; the file keeps its time and view in its name, and
+  the sidecar keeps the time too.

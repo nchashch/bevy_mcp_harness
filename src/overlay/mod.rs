@@ -1,15 +1,19 @@
 //! The playtest overlay (feature `overlay`, ADR 0019): F4 opens a panel in the game, built with
-//! bevy_markup, through which a person uses the harness's own methods (pause, step, select,
-//! capture, notes) and reads what an agent posted for them.
+//! bevy_markup, through which a person uses the harness's own methods (pause, step, capture,
+//! the runs and their captures, notes on them) and reads what an agent posted for them. F5,
+//! open or not, is a quick capture: the game paused, every view captured, the game resumed.
+//!
+//! A person points at things in captures, not in the live game: a capture is frozen, keeps
+//! what each entity held (`crate::components`) and, with the ids view, picks exactly what is
+//! drawn under a click. Notes are written beside the capture, in the Runs view.
 //!
 //! The overlay is another caller of the dispatch, like an MCP session: every action is a method
 //! call by `human` ([`crate::dispatch::run_as`]), run in the dispatch schedule after `Last` and
 //! recorded as a tool call. Frame by frame:
 //!
-//! - `First`, [`intercept`], before the recorder copies input: F4 is rewritten into a key nothing
-//!   reacts to and toggles the overlay. While it is open, a mouse button off the overlay is
-//!   rewritten into a button picking skips (in select mode the click selects what is under it),
-//!   mouse motion is zeroed (a mouse-look camera stays put) and the wheel off the overlay is
+//! - `First`, [`intercept`], before the recorder copies input: F4 and F5 are rewritten into a
+//!   key nothing reacts to; F4 toggles the overlay, F5 takes a quick capture. While it is open,
+//!   a mouse button off the overlay is rewritten into a button picking skips, mouse motion is zeroed (a mouse-look camera stays put) and the wheel off the overlay is
 //!   zeroed. A written message can't be removed — every reader has its own cursor — but it can
 //!   be rewritten (bevy_playtest_recorder's ADR 0001). winit sends each input again inside a
 //!   `WindowEvent`, which bevy_picking reads: rewritten the same way.
@@ -24,8 +28,8 @@
 //!   handlers; a press on the agent's panel is recorded as a note and renamed
 //!   `harness:panel:<name>`.
 //! - `Update`, [`read_signals`]: the overlay's buttons become actions.
-//! - `PostUpdate`: markers on every overlay node (`game/ui` leaves them out), selection outlines,
-//!   and the overlay hidden while a capture is in flight. Plain captures wait a frame while the
+//! - `PostUpdate`: markers on every overlay node (`game/ui` leaves them out), and the overlay
+//!   hidden while a capture is in flight. Plain captures wait a frame while the
 //!   overlay is installed (`DeferPlainCaptures`), so the frame captured is the one where it hid.
 //! - The dispatch schedule, [`run_actions`]: the actions, as method calls.
 //!
@@ -45,7 +49,6 @@ use std::path::{Path, PathBuf};
 
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
 use bevy::asset::{LoadState, embedded_asset};
-use bevy::camera::primitives::Aabb;
 use bevy::camera::visibility::VisibilitySystems;
 use bevy::input::ButtonState;
 use bevy::input::InputSystems;
@@ -64,14 +67,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::brp::{
-    CaptureInFlight, DeferPlainCaptures, HarnessUi, client_key, default_scene_camera,
-    invalid_params, parse_params,
+    CaptureInFlight, DeferPlainCaptures, HarnessUi, client_key, invalid_params, parse_params,
 };
 use crate::dispatch::{DispatchRun, HarnessDispatch, MethodResult, run_as};
 use crate::record::{NoteCaptures, NoteKind, OverlayHasInput, RecordSystems, add_note, frame_now};
 
 /// The key that opens and closes the overlay.
 const TOGGLE_KEY: KeyCode = KeyCode::F4;
+/// The quick capture: pause, every view, resume — with the overlay open or not.
+const QUICK_CAPTURE_KEY: KeyCode = KeyCode::F5;
+/// How long the line saying what a quick capture took stays up, in seconds.
+const TOAST_SECONDS: f64 = 4.0;
 /// A mouse button no game binds and picking ignores.
 const NEUTRAL_BUTTON: MouseButton = MouseButton::Other(u16::MAX);
 /// The longest panel markup accepted.
@@ -95,11 +101,7 @@ struct PanelSlot;
 #[derive(Component, Clone, Copy)]
 struct AgentPanelUi;
 
-/// The layer selection outlines are drawn in.
-#[derive(Component)]
-struct OutlineLayer;
-
-/// "A message from the agent — F4", while the overlay is closed.
+/// "A message from the agent — F4", or what a quick capture took, while the overlay is closed.
 #[derive(Component)]
 struct Notice;
 
@@ -111,12 +113,9 @@ enum Action {
     Pause,
     Resume,
     Step,
-    Select,
-    SelectHovered,
-    ClearSelection,
     Capture,
-    /// Note…: the note editor, for a note on the game now.
-    Write,
+    /// F5: pause, capture every view, resume.
+    QuickCapture,
     Press {
         name: String,
         payload: Value,
@@ -128,22 +127,16 @@ enum Action {
 #[derive(Resource, Default)]
 struct Overlay {
     open: bool,
-    select: bool,
-    /// Select mode was on when the Runs view opened: closing the view turns it back on.
-    /// While the view is open select mode is off — a click while browsing runs selected
-    /// what was behind the pointer, and the hover box followed the cursor over the list.
-    select_before_runs: bool,
-    selected: Vec<Entity>,
     /// The overlay paused the game when it opened: closing resumes it.
     paused_it: bool,
     actions: Vec<Action>,
     capture: CaptureJob,
-    /// The plain capture of the last finished capture job, for the next note.
+    /// The plain capture of the last finished capture job, for the status line.
     last_capture: Option<String>,
-    /// A note about the selection waiting for its capture: a note about entities is about
-    /// them in a capture, so one sent without a Capture takes a plain one first.
-    pending_note: Option<String>,
     status: Option<String>,
+    /// The line shown while the overlay is closed, after a quick capture, and until when
+    /// (`Time<Real>` seconds; `None`: while the capture runs).
+    toast: Option<(String, Option<f64>)>,
 }
 
 /// The overlay's capture: the plain view and every debug view this build has, one capture at
@@ -155,6 +148,10 @@ struct CaptureJob {
     unpolled: Vec<String>,
     /// A view this build has that the game can't show, and why (said after the capture).
     skipped: Option<String>,
+    /// A quick capture (F5) paused the game for this job: resumed when it is done.
+    resume_after: bool,
+    /// Started by F5: its outcome is also the closed overlay's toast.
+    quick: bool,
 }
 
 /// The agent's panel.
@@ -399,12 +396,6 @@ pub(crate) fn install(app: &mut App, scale: f32) {
                 hide_for_capture.before(VisibilitySystems::VisibilityPropagate),
             ),
         )
-        .add_systems(
-            PostUpdate,
-            draw_outlines
-                .after(bevy::transform::TransformSystems::Propagate)
-                .before(bevy::ui::UiSystems::Prepare),
-        )
         .add_systems(HarnessDispatch, run_actions.before(DispatchRun));
     scroll::install(app);
     runs::install(app);
@@ -466,24 +457,20 @@ fn intercept(
     let open = overlay.open;
     let over = over_overlay(hover.as_deref(), &ui);
     for key in keyboard.read() {
-        if key.key_code == TOGGLE_KEY {
-            if key.state == ButtonState::Pressed && !key.repeat {
-                overlay.actions.push(Action::Toggle);
-            }
-            neutralize_key(key);
+        let action = match key.key_code {
+            TOGGLE_KEY => Action::Toggle,
+            QUICK_CAPTURE_KEY => Action::QuickCapture,
+            _ => continue,
+        };
+        if key.state == ButtonState::Pressed && !key.repeat {
+            overlay.actions.push(action);
         }
+        neutralize_key(key);
     }
     for button in buttons.read() {
-        if !open || over {
-            continue;
+        if open && !over {
+            button.button = NEUTRAL_BUTTON;
         }
-        if overlay.select
-            && button.button == MouseButton::Left
-            && button.state == ButtonState::Pressed
-        {
-            overlay.actions.push(Action::SelectHovered);
-        }
-        button.button = NEUTRAL_BUTTON;
     }
     for motion in motion.read() {
         if open {
@@ -498,7 +485,11 @@ fn intercept(
     }
     for event in window_events.read() {
         match event {
-            WindowEvent::KeyboardInput(key) if key.key_code == TOGGLE_KEY => neutralize_key(key),
+            WindowEvent::KeyboardInput(key)
+                if matches!(key.key_code, TOGGLE_KEY | QUICK_CAPTURE_KEY) =>
+            {
+                neutralize_key(key)
+            }
             WindowEvent::MouseButtonInput(button) if open && !over => {
                 button.button = NEUTRAL_BUTTON;
             }
@@ -592,10 +583,7 @@ fn read_signals(
             "harness:pause" => Action::Pause,
             "harness:resume" => Action::Resume,
             "harness:step" => Action::Step,
-            "harness:select" => Action::Select,
-            "harness:clear-selection" => Action::ClearSelection,
             "harness:capture" => Action::Capture,
-            "harness:write" => Action::Write,
             name => match runs::RunsAction::from_signal(name, &signal.payload) {
                 Some(action) => Action::Runs(action),
                 None => match dialogs::DialogAction::from_signal(name, &signal.payload) {
@@ -639,22 +627,8 @@ fn run_actions(world: &mut World) {
             Action::Step => {
                 call(world, "game/time", json!({"action": "step", "frames": 1}));
             }
-            Action::Select if world.resource::<runs::RunsView>().open => {
-                // Select while browsing runs: back to the game, selecting.
-                runs::act(world, runs::RunsAction::Close);
-                world.resource_mut::<Overlay>().select = true;
-            }
-            Action::Select => {
-                let mut overlay = world.resource_mut::<Overlay>();
-                overlay.select = !overlay.select;
-            }
-            Action::SelectHovered => select_hovered(world),
-            Action::ClearSelection => world.resource_mut::<Overlay>().selected.clear(),
             Action::Capture => start_capture(world),
-            Action::Write => {
-                let about = live_about(world);
-                dialogs::open_editor(world, dialogs::Subject::Live, about);
-            }
+            Action::QuickCapture => quick_capture(world),
             Action::Dialog(action) => dialogs::act(world, action),
             Action::Press { name, payload } => {
                 let data = (!payload.is_null()).then_some(payload);
@@ -741,8 +715,6 @@ fn close(world: &mut World) {
     let paused_it = {
         let mut overlay = world.resource_mut::<Overlay>();
         overlay.open = false;
-        overlay.select = false;
-        overlay.select_before_runs = false;
         std::mem::take(&mut overlay.paused_it)
     };
     world.resource_mut::<AgentPanel>().shown = 0;
@@ -763,16 +735,6 @@ fn spawn_overlay(world: &mut World) {
     let stylesheet = HtmlStylesheet(assets.load(STYLESHEET));
     let scale = *world.resource::<OverlayScale>();
     let ui_root = |extra: Node| (OverlayRoot, HarnessUi, GlobalZIndex(i32::MAX - 8), extra);
-    world.spawn((
-        ui_root(Node {
-            position_type: PositionType::Absolute,
-            width: Val::Percent(100.0),
-            height: Val::Percent(100.0),
-            ..default()
-        }),
-        OutlineLayer,
-        Pickable::IGNORE,
-    ));
     world
         .spawn((
             ui_root(Node {
@@ -824,21 +786,11 @@ fn update_controls(
     time: Option<Res<Time<Virtual>>>,
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
     phase: Option<Res<crate::record::Phase>>,
-    names: Query<&Name>,
     mut controls: Query<&mut TemplateContext, With<Controls>>,
 ) {
     let Ok(mut context) = controls.single_mut() else {
         return;
     };
-    let selected: Vec<String> = overlay
-        .selected
-        .iter()
-        .map(|&entity| {
-            names
-                .get(entity)
-                .map_or_else(|_| format!("{entity}"), |name| name.to_string())
-        })
-        .collect();
     let capture = if !overlay.capture.queue.is_empty() || !overlay.capture.unpolled.is_empty() {
         Some("capturing…".to_owned())
     } else if !overlay.capture.taken.is_empty() {
@@ -869,8 +821,6 @@ fn update_controls(
         "frame": frame.map_or(0, |frame| frame.0),
         "paused": time.is_some_and(|time| time.is_paused()),
         "recording": phase.is_some_and(|phase| *phase == crate::record::Phase::Recording),
-        "select": overlay.select,
-        "selected": selected,
         "capture": capture,
         "status": overlay.status,
     }));
@@ -940,19 +890,38 @@ fn show_panel(
     panel.seen = panel.seq;
 }
 
-/// While the overlay is closed, a line tells the person the agent posted something.
+/// While the overlay is closed, a line tells the person what a quick capture took (for
+/// [`TOAST_SECONDS`]) and that the agent posted something.
 fn show_notice(
     mut commands: Commands,
     panel: Res<AgentPanel>,
-    overlay: Res<Overlay>,
-    notice: Query<Entity, With<Notice>>,
+    mut overlay: ResMut<Overlay>,
+    real: Option<Res<Time<Real>>>,
+    mut notice: Query<(Entity, &mut Text), With<Notice>>,
     font: Option<Res<OverlayFont>>,
     scale: Res<OverlayScale>,
 ) {
     let scale = *scale;
-    let wanted = !overlay.open && panel.seq > panel.seen;
-    match (wanted, notice.single()) {
-        (true, Err(_)) => {
+    let now = real.map_or(0.0, |real| real.elapsed_secs_f64());
+    if overlay
+        .toast
+        .as_ref()
+        .is_some_and(|(_, until)| until.is_some_and(|until| now >= until))
+    {
+        overlay.toast = None;
+    }
+    let mut lines: Vec<String> = Vec::new();
+    if !overlay.open {
+        if let Some((toast, _)) = &overlay.toast {
+            lines.push(toast.clone());
+        }
+        if panel.seq > panel.seen {
+            lines.push("F4: a message from the agent".to_owned());
+        }
+    }
+    let wanted = (!lines.is_empty()).then(|| lines.join("\n"));
+    match (wanted, notice.single_mut()) {
+        (Some(text), Err(_)) => {
             commands.spawn((
                 OverlayRoot,
                 Notice,
@@ -963,11 +932,12 @@ fn show_notice(
                     position_type: PositionType::Absolute,
                     top: scale.px(12.0),
                     right: scale.px(12.0),
+                    max_width: Val::Percent(60.0),
                     padding: UiRect::axes(scale.px(10.0), scale.px(6.0)),
                     ..default()
                 },
                 BackgroundColor(Color::srgb(0.06, 0.08, 0.1)),
-                Text::new("F4: a message from the agent"),
+                Text::new(text),
                 TextFont {
                     font: font
                         .as_ref()
@@ -979,8 +949,13 @@ fn show_notice(
                 TextColor(Color::srgb(0.5, 0.86, 1.0)),
             ));
         }
-        (false, Ok(entity)) => commands.entity(entity).despawn(),
-        _ => {}
+        (Some(text), Ok((_, mut shown))) => {
+            if shown.0 != text {
+                shown.0 = text;
+            }
+        }
+        (None, Ok((entity, _))) => commands.entity(entity).despawn(),
+        (None, Err(_)) => {}
     }
 }
 
@@ -1022,193 +997,6 @@ fn hide_for_capture(
     for mut visibility in &mut roots {
         visibility.set_if_neq(wanted);
     }
-}
-
-/// The nearest non-UI entity under the mouse pointer, or its nearest named ancestor.
-///
-/// First what the game's picking hovers, without UI nodes and windows: bevy_picking's window
-/// backend reports the window under every pointer, so in a game without a mesh or sprite
-/// backend (`physics_3d`) the window was the only hit, and select mode selected the window.
-/// When picking hovers nothing else, the overlay casts its own ray at meshes from the scene
-/// camera through the pointer ([`ray_cast_meshes`]), so selecting works in such a game too.
-fn hovered_entity(world: &mut World) -> Option<Entity> {
-    let hits: Vec<(Entity, f32)> = world
-        .get_resource::<HoverMap>()
-        .and_then(|map| map.get(&PointerId::Mouse))
-        .map(|hits| {
-            hits.iter()
-                .map(|(entity, hit)| (*entity, hit.depth))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut lineage = world.query::<(Has<Name>, Option<&ChildOf>, Has<Node>, Has<Window>)>();
-    let picked = hits
-        .into_iter()
-        .filter(|(entity, _)| {
-            lineage
-                .get(world, *entity)
-                .is_ok_and(|(_, _, is_ui, is_window)| !is_ui && !is_window)
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(entity, _)| entity);
-    let nearest = match picked {
-        Some(entity) => entity,
-        None => ray_cast_meshes(world)?,
-    };
-    let mut entity = nearest;
-    loop {
-        match lineage.get(world, entity) {
-            Ok((true, ..)) => return Some(entity),
-            Ok((false, Some(child_of), ..)) => entity = child_of.parent(),
-            _ => return Some(nearest),
-        }
-    }
-}
-
-/// Select mode's own mesh ray cast, kept between frames (the outline of what is under the
-/// pointer is looked up every frame).
-#[derive(Resource)]
-struct MeshCaster(
-    bevy::ecs::system::SystemState<
-        bevy::picking::mesh_picking::ray_cast::MeshRayCast<'static, 'static>,
-    >,
-);
-
-/// The nearest visible mesh under the mouse pointer, through the default scene camera.
-fn ray_cast_meshes(world: &mut World) -> Option<Entity> {
-    use bevy::picking::mesh_picking::ray_cast::MeshRayCastSettings;
-    use bevy::picking::pointer::PointerLocation;
-    let position = world
-        .query::<(&PointerId, &PointerLocation)>()
-        .iter(world)
-        .find(|(id, _)| **id == PointerId::Mouse)
-        .and_then(|(_, location)| location.location())
-        .map(|location| location.position)?;
-    let camera = default_scene_camera(world)?;
-    let (camera, transform) = (
-        world.get::<Camera>(camera)?,
-        world.get::<GlobalTransform>(camera)?,
-    );
-    let ray = camera.viewport_to_world(transform, position).ok()?;
-    if !world.contains_resource::<Assets<Mesh>>() {
-        return None;
-    }
-    if !world.contains_resource::<MeshCaster>() {
-        let state = bevy::ecs::system::SystemState::new(world);
-        world.insert_resource(MeshCaster(state));
-    }
-    world.resource_scope(|world, mut caster: Mut<MeshCaster>| {
-        let mut cast = caster.0.get_mut(world).ok()?;
-        let settings = MeshRayCastSettings::default();
-        cast.cast_ray(ray, &settings)
-            .first()
-            .map(|(entity, _)| *entity)
-    })
-}
-
-fn select_hovered(world: &mut World) {
-    let Some(target) = hovered_entity(world) else {
-        world.resource_mut::<Overlay>().status =
-            Some("nothing under the pointer to select (no picking hit)".to_owned());
-        return;
-    };
-    let mut overlay = world.resource_mut::<Overlay>();
-    match overlay.selected.iter().position(|&entity| entity == target) {
-        Some(index) => {
-            overlay.selected.remove(index);
-        }
-        None => overlay.selected.push(target),
-    }
-}
-
-/// Boxes around the selection (cyan) and, in select mode, what is under the pointer (yellow),
-/// projected through the default scene camera into the UI's logical pixels.
-fn draw_outlines(world: &mut World) {
-    let Some(layer) = world
-        .query_filtered::<Entity, With<OutlineLayer>>()
-        .iter(world)
-        .next()
-    else {
-        return;
-    };
-    let mut boxes: Vec<(Rect, Color)> = Vec::new();
-    let overlay_select = world.resource::<Overlay>().select;
-    let selected = world.resource::<Overlay>().selected.clone();
-    let hovered = overlay_select.then(|| hovered_entity(world)).flatten();
-    if let Some(camera) = default_scene_camera(world) {
-        let mut targets: Vec<(Entity, Color)> = selected
-            .iter()
-            .map(|&entity| (entity, Color::srgb(0.2, 0.9, 1.0)))
-            .collect();
-        if let Some(entity) = hovered.filter(|entity| !selected.contains(entity)) {
-            targets.push((entity, Color::srgb(1.0, 0.85, 0.1)));
-        }
-        for (entity, color) in targets {
-            if let Some(rect) = screen_rect(world, camera, entity) {
-                boxes.push((rect, color));
-            }
-        }
-    }
-    let old: Vec<Entity> = world
-        .get::<Children>(layer)
-        .map(|children| children.to_vec())
-        .unwrap_or_default();
-    for child in old {
-        world.entity_mut(child).despawn();
-    }
-    let scale = world.resource::<OverlayScale>().0;
-    for (rect, color) in boxes {
-        let (gap, line) = (3.0 * scale, 2.0 * scale);
-        let child = world
-            .spawn((
-                HarnessUi,
-                Pickable::IGNORE,
-                Node {
-                    position_type: PositionType::Absolute,
-                    left: Val::Px(rect.min.x - gap),
-                    top: Val::Px(rect.min.y - gap),
-                    width: Val::Px(rect.width() + 2.0 * gap),
-                    height: Val::Px(rect.height() + 2.0 * gap),
-                    border: UiRect::all(Val::Px(line)),
-                    ..default()
-                },
-                BorderColor::all(color),
-            ))
-            .id();
-        world.entity_mut(layer).add_child(child);
-    }
-}
-
-/// An entity's box on screen, in the camera's logical viewport pixels: its `Aabb` projected
-/// (all eight corners), or a 24 px square around its origin without one.
-fn screen_rect(world: &World, camera_entity: Entity, entity: Entity) -> Option<Rect> {
-    let camera = world.get::<Camera>(camera_entity)?;
-    let camera_transform = world.get::<GlobalTransform>(camera_entity)?;
-    let transform = world.get::<GlobalTransform>(entity)?;
-    let Some(aabb) = world.get::<Aabb>(entity) else {
-        let center = camera
-            .world_to_viewport(camera_transform, transform.translation())
-            .ok()?;
-        return Some(Rect::from_center_size(center, Vec2::splat(24.0)));
-    };
-    let (center, half) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
-    let mut rect: Option<Rect> = None;
-    for corner in 0..8 {
-        let sign = Vec3::new(
-            if corner & 1 == 0 { -1.0 } else { 1.0 },
-            if corner & 2 == 0 { -1.0 } else { 1.0 },
-            if corner & 4 == 0 { -1.0 } else { 1.0 },
-        );
-        let point = transform.transform_point(center + half * sign);
-        let Ok(projected) = camera.world_to_viewport(camera_transform, point) else {
-            continue;
-        };
-        rect = Some(match rect {
-            Some(rect) => rect.union_point(projected),
-            None => Rect::from_center_size(projected, Vec2::ZERO),
-        });
-    }
-    rect
 }
 
 /// The views a capture takes: the plain frame, then every debug view this build has.
@@ -1265,14 +1053,6 @@ fn capture_views(world: &mut World) -> (VecDeque<&'static str>, Option<String>) 
     (views, skipped)
 }
 
-/// Just the plain view: the capture a note about the selection is attached to.
-fn start_plain_capture(world: &mut World) {
-    world.resource_mut::<Overlay>().capture = CaptureJob {
-        queue: VecDeque::from(["plain"]),
-        ..default()
-    };
-}
-
 fn start_capture(world: &mut World) {
     if world.contains_resource::<crate::NoRenderMode>() {
         world.resource_mut::<Overlay>().status =
@@ -1305,14 +1085,9 @@ fn advance_capture(world: &mut World) {
             params["debug_view"] = json!(view);
         }
         let Some(result) = call(world, "game/screenshot", params) else {
-            let pending = {
-                let mut overlay = world.resource_mut::<Overlay>();
-                overlay.capture.queue.clear();
-                overlay.pending_note.take()
-            };
-            // No capture to attach it to: the note is about the run, with the selection.
-            if let Some(text) = pending {
-                let _ = send_note_now(world, text);
+            world.resource_mut::<Overlay>().capture.queue.clear();
+            if world.resource::<Overlay>().capture.unpolled.is_empty() {
+                finish_capture(world);
             }
             return;
         };
@@ -1343,124 +1118,111 @@ fn advance_capture(world: &mut World) {
             still.push(path);
         }
     }
-    let pending = {
+    {
         let mut overlay = world.resource_mut::<Overlay>();
         overlay.capture.unpolled = still;
         if !overlay.capture.unpolled.is_empty() {
             return;
         }
         overlay.last_capture = overlay.capture.taken.first().map(|(_, path)| path.clone());
-        overlay.pending_note.take()
-    };
-    if let Some(text) = pending {
-        let _ = send_note(world, text);
     }
+    finish_capture(world);
 }
 
-/// What a note written now on the game would be about, for the editor.
-fn live_about(world: &mut World) -> String {
-    let overlay = world.resource::<Overlay>();
-    let selected = overlay.selected.clone();
-    let capture = overlay.last_capture.clone();
-    let names: Vec<String> = selected
-        .iter()
-        .map(|&entity| {
-            world
-                .get::<Name>(entity)
-                .map_or_else(|| format!("{entity}"), |name| name.to_string())
-        })
-        .collect();
-    let file = |path: &str| {
-        Path::new(path)
-            .file_name()
-            .map_or_else(|| path.to_owned(), |f| f.to_string_lossy().into_owned())
-    };
-    match (names.as_slice(), capture) {
-        ([], None) => "this run".to_owned(),
-        ([], Some(capture)) => format!("the capture {}", file(&capture)),
-        (names, Some(capture)) => format!("{} in the capture {}", names.join(", "), file(&capture)),
-        (names, None) => format!("{} (a capture is taken when you add it)", names.join(", ")),
-    }
-}
-
-/// The selection as Markdown entity links, for the editor's Link….
-fn selection_links(world: &mut World) -> Vec<String> {
-    let selected = world.resource::<Overlay>().selected.clone();
-    selected
-        .iter()
-        .map(|&entity| {
-            let label = world
-                .get::<Name>(entity)
-                .map_or_else(|| format!("entity {entity}"), |name| name.to_string());
-            markdown::entity_link(&label, entity.to_bits())
-        })
-        .collect()
-}
-
-/// A note on the game now, from the editor: about the selection (taking a plain capture
-/// first when there is none), the last Capture, or the run.
-fn send_note(world: &mut World, text: String) -> Result<(), String> {
-    if text.is_empty() {
-        return Err("Type a note first.".to_owned());
-    }
-    let needs_capture = {
+/// F5: pauses the game (unless it is paused), takes every view, and resumes it when the
+/// views are written ([`finish_capture`]) — one key while playing, the notes written later
+/// beside the capture.
+fn quick_capture(world: &mut World) {
+    let busy = {
         let overlay = world.resource::<Overlay>();
-        !overlay.selected.is_empty()
-            && overlay.last_capture.is_none()
-            && overlay.capture.queue.is_empty()
-            && overlay.capture.unpolled.is_empty()
+        !overlay.capture.queue.is_empty() || !overlay.capture.unpolled.is_empty()
     };
-    if needs_capture && !world.contains_resource::<crate::NoRenderMode>() {
-        start_plain_capture(world);
+    if busy {
+        return;
+    }
+    let paused = world
+        .get_resource::<Time<Virtual>>()
+        .is_some_and(Time::is_paused);
+    let paused_it = !paused && call(world, "game/time", json!({"action": "pause"})).is_some();
+    start_capture(world);
+    if world.resource::<Overlay>().capture.queue.is_empty() {
+        // No capture started (a run that doesn't render): say why, and play on.
         let mut overlay = world.resource_mut::<Overlay>();
-        overlay.pending_note = Some(text);
-        overlay.status = Some("capturing the selection for the note…".to_owned());
-        return Ok(());
-    }
-    send_note_now(world, text)
-}
-
-/// Sends the note: about the last finished Capture (and the selection in it), else the run.
-/// A failure is also the status line (a note sent after its capture has no editor open).
-fn send_note_now(world: &mut World, text: String) -> Result<(), String> {
-    // The last finished Capture: its plain file as `capture`, every view's file in `views`.
-    let (entities, capture, views) = {
-        let overlay = world.resource::<Overlay>();
-        let views: serde_json::Map<String, Value> = if overlay.last_capture.is_some() {
-            overlay
-                .capture
-                .taken
-                .iter()
-                .map(|(view, path)| ((*view).to_owned(), json!(path)))
-                .collect()
-        } else {
-            serde_json::Map::new()
-        };
-        (
-            overlay.selected.clone(),
-            overlay.last_capture.clone(),
-            views,
-        )
-    };
-    let ids: Vec<u64> = entities.iter().map(|entity| entity.to_bits()).collect();
-    let params = json!({"text": text, "entities": ids, "capture": capture, "views": views,
-                        "client": "human"});
-    let result = match run_as(world, "game/note", Some(params), Some("human")) {
-        Ok(result) => result,
-        Err(error) => {
-            world.resource_mut::<Overlay>().status = Some(format!("game/note: {}", error.message));
-            return Err(error.message);
+        let why = overlay
+            .status
+            .clone()
+            .unwrap_or_else(|| "no capture".to_owned());
+        overlay.toast = Some((format!("F5: {why}"), None));
+        set_toast_expiry(world);
+        if paused_it {
+            call(world, "game/time", json!({"action": "resume"}));
         }
-    };
-    let seq = result.get("seq").and_then(Value::as_u64).unwrap_or(0);
-    {
-        let mut overlay = world.resource_mut::<Overlay>();
-        overlay.selected.clear();
-        overlay.last_capture = None;
-        overlay.capture.taken.clear();
-        overlay.status = Some(format!("note {seq} sent"));
+        return;
     }
-    Ok(())
+    let mut overlay = world.resource_mut::<Overlay>();
+    overlay.capture.resume_after = paused_it;
+    overlay.capture.quick = true;
+    overlay.toast = Some(("F5: capturing…".to_owned(), None));
+}
+
+/// A capture job is done (or stopped): the quick capture's game resumed and its toast set.
+fn finish_capture(world: &mut World) {
+    let (resume, quick, line) = {
+        let mut overlay = world.resource_mut::<Overlay>();
+        let resume = std::mem::take(&mut overlay.capture.resume_after);
+        let quick = std::mem::take(&mut overlay.capture.quick);
+        let views: Vec<&str> = overlay
+            .capture
+            .taken
+            .iter()
+            .map(|(view, _)| *view)
+            .collect();
+        let line = match overlay.capture.taken.first() {
+            Some((_, path)) => {
+                let name = Path::new(path)
+                    .file_name()
+                    .map_or_else(|| path.clone(), |name| name.to_string_lossy().into_owned());
+                format!(
+                    "F5: captured {} → {name} (F4 → Runs to write notes on it)",
+                    views.join(", ")
+                )
+            }
+            None => format!(
+                "F5: no capture{}",
+                overlay
+                    .status
+                    .as_ref()
+                    .map_or_else(String::new, |status| format!(" — {status}"))
+            ),
+        };
+        (resume, quick, line)
+    };
+    if quick {
+        world.resource_mut::<Overlay>().toast = Some((line, None));
+        set_toast_expiry(world);
+    }
+    if !resume {
+        return;
+    }
+    if world.resource::<Overlay>().open {
+        // Opened during the capture: the overlay keeps the game paused, and closing resumes it.
+        world.resource_mut::<Overlay>().paused_it = true;
+    } else if world
+        .get_resource::<Time<Virtual>>()
+        .is_some_and(Time::is_paused)
+    {
+        call(world, "game/time", json!({"action": "resume"}));
+    }
+}
+
+/// The toast stays up [`TOAST_SECONDS`] from now (real time: the game may be paused).
+fn set_toast_expiry(world: &mut World) {
+    let now = world
+        .get_resource::<Time<Real>>()
+        .map_or(0.0, Time::elapsed_secs_f64);
+    if let Some((_, until)) = world.resource_mut::<Overlay>().toast.as_mut() {
+        *until = Some(now + TOAST_SECONDS);
+    }
 }
 
 #[derive(Deserialize)]

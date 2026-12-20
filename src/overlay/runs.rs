@@ -105,8 +105,8 @@ pub(super) struct RunsRoot;
 #[derive(Component)]
 struct RunsUi;
 
-/// A thumbnail (PNG bytes) and the capture's name from its sidecar.
-type ImageTask = Task<(Option<Vec<u8>>, Option<String>)>;
+/// A thumbnail (PNG bytes), and the capture's name and time from its sidecar.
+type ImageTask = Task<(Option<Vec<u8>>, SidecarMeta)>;
 
 struct CaptureView {
     path: PathBuf,
@@ -114,6 +114,8 @@ struct CaptureView {
     stem: String,
     /// The name a person gave it (`game/capture_name`, in its sidecar), once read.
     name: Option<String>,
+    /// When it was taken (Unix ms): its sidecar's `utc_ms`, else the file name's prefix.
+    captured_ms: Option<u64>,
     thumb: Option<String>,
     task: Option<ImageTask>,
 }
@@ -222,13 +224,22 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
                 view.enlarged
                     .as_ref()
                     .and_then(|e| view.captures.get(e.index))
-                    .map(|c| (c.path.clone(), c.stem.clone(), c.name.clone()))
+                    .map(|c| {
+                        (
+                            c.path.clone(),
+                            c.stem.clone(),
+                            c.name.clone(),
+                            c.captured_ms,
+                        )
+                    })
             };
-            if let Some((path, stem, name)) = target {
+            if let Some((path, stem, name, captured)) = target {
+                let taken = captured
+                    .map_or_else(String::new, |ms| format!(", taken {}", captured_text(ms)));
                 super::dialogs::open_rename(
                     world,
                     super::dialogs::RenameTarget::Capture(path),
-                    format!("Name the capture {stem}"),
+                    format!("Caption for {stem}{taken}"),
                     name.unwrap_or_default(),
                 );
             }
@@ -317,7 +328,8 @@ pub(super) fn renamed(world: &mut World, name: &str) {
         .unwrap_or_default();
     let selected = selected_entry(world);
     let mut view = world.resource_mut::<RunsView>();
-    if let Some(index) = view.enlarged.as_ref().map(|e| e.index) {
+    let capture = view.enlarged.as_ref().map(|e| e.index);
+    if let Some(index) = capture {
         if let Some(capture) = view.captures.get_mut(index) {
             capture.name = name.clone();
         }
@@ -326,11 +338,15 @@ pub(super) fn renamed(world: &mut World, name: &str) {
     {
         view.entries[index] = fresh;
     }
-    view.message = Some(if name.is_some() {
-        "Named.".to_owned()
-    } else {
-        "Name removed.".to_owned()
-    });
+    view.message = Some(
+        match (capture.is_some(), name.is_some()) {
+            (true, true) => "Caption saved.",
+            (true, false) => "Caption removed.",
+            (false, true) => "Named.",
+            (false, false) => "Name removed.",
+        }
+        .to_owned(),
+    );
 }
 
 /// A run as a person knows it: its name, else its folder.
@@ -359,10 +375,6 @@ fn open_view(world: &mut World) {
                 Some(AsyncComputeTaskPool::get().spawn(async { crate::record::build_id().ok() }));
         }
     }
-    {
-        let mut overlay = world.resource_mut::<super::Overlay>();
-        overlay.select_before_runs = std::mem::take(&mut overlay.select);
-    }
     spawn_view(world);
     select(world, 0);
 }
@@ -378,8 +390,6 @@ fn close_view(world: &mut World) {
     }
     modal::shut_modal(world);
     on_overlay_closed(world);
-    let mut overlay = world.resource_mut::<super::Overlay>();
-    overlay.select = std::mem::take(&mut overlay.select_before_runs);
 }
 
 /// The overlay closed, with the view's nodes: forget the selection and its images. A pack
@@ -492,9 +502,10 @@ fn select(world: &mut World, index: usize) {
                 let file = path.clone();
                 CaptureView {
                     task: Some(pool.spawn(async move {
-                        (scaled_png(&file, thumb_width), sidecar_name(&file))
+                        (scaled_png(&file, thumb_width), sidecar_meta(&file))
                     })),
                     path,
+                    captured_ms: stem_ms(&stem),
                     stem,
                     name: None,
                     thumb: None,
@@ -657,14 +668,44 @@ pub(super) fn breakable(text: &str) -> String {
     out
 }
 
-/// The name in a capture's sidecar (`game/capture_name`), if it has one.
-fn sidecar_name(capture: &Path) -> Option<String> {
-    let sidecar = capture.with_extension("json");
-    if std::fs::metadata(&sidecar).ok()?.len() > 16 << 20 {
-        return None;
+/// What a capture's sidecar says of it: the name a person gave it (`game/capture_name`) and
+/// when it was taken.
+#[derive(Default)]
+struct SidecarMeta {
+    name: Option<String>,
+    utc_ms: Option<u64>,
+}
+
+fn sidecar_meta(capture: &Path) -> SidecarMeta {
+    let read = || -> Option<Value> {
+        let sidecar = capture.with_extension("json");
+        if std::fs::metadata(&sidecar).ok()?.len() > 16 << 20 {
+            return None;
+        }
+        serde_json::from_slice(&std::fs::read(sidecar).ok()?).ok()
+    };
+    let Some(value) = read() else {
+        return SidecarMeta::default();
+    };
+    SidecarMeta {
+        name: value["name"].as_str().map(str::to_owned),
+        utc_ms: value["utc_ms"].as_u64(),
     }
-    let value: Value = serde_json::from_slice(&std::fs::read(sidecar).ok()?).ok()?;
-    value["name"].as_str().map(str::to_owned)
+}
+
+/// The Unix ms a capture's file name starts with (`1797713144423-human-plain`): its time when
+/// the sidecar (from before captures kept one) doesn't say.
+fn stem_ms(stem: &str) -> Option<u64> {
+    let digits = stem.split('-').next()?;
+    (digits.len() >= 12 && digits.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| digits.parse().ok())
+        .flatten()
+}
+
+/// `2026-12-19 20:45:03 UTC`: when a capture was taken.
+pub(super) fn captured_text(ms: u64) -> String {
+    let [year, month, day, hour, minute, second] = crate::annotate::utc_parts(ms / 1000);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02} UTC")
 }
 
 /// A capture decoded and scaled to `width` (never up), as PNG bytes (an ids capture in false
@@ -828,10 +869,11 @@ fn poll_runs(mut view: ResMut<RunsView>, registry: Option<Res<EmbeddedAssetRegis
     let mut written = Vec::new();
     for (index, capture) in view.captures.iter_mut().enumerate() {
         if let Some(task) = capture.task.as_mut()
-            && let Some((png, name)) = block_on(future::poll_once(task))
+            && let Some((png, meta)) = block_on(future::poll_once(task))
         {
             capture.task = None;
-            capture.name = name;
+            capture.name = meta.name;
+            capture.captured_ms = meta.utc_ms.or(capture.captured_ms);
             if let Some(png) = png {
                 let name = format!("runs/{generation}/{index}.png");
                 let path = format!("bevy_mcp_harness/overlay/{name}");
@@ -981,6 +1023,12 @@ fn context_value(view: &RunsView) -> Value {
                         "index": index,
                         "label": breakable(capture.label()),
                         "named": capture.name.is_some(),
+                        // A named capture's label no longer carries its time: say it.
+                        "time": capture.name.as_ref().and(capture.captured_ms).map(|ms| {
+                            let [_, _, _, hour, minute, second] =
+                                crate::annotate::utc_parts(ms / 1000);
+                            format!("{hour:02}:{minute:02}:{second:02} UTC")
+                        }),
                         "thumb": capture.thumb,
                         "notes": notes,
                     })

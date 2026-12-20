@@ -738,6 +738,60 @@ fn names(picked: &[Pick]) -> String {
     }
 }
 
+/// The most picks whose values the side panel lists, and the longest value line it shows
+/// (the sidecar keeps the whole value).
+const MAX_VALUE_PICKS: usize = 4;
+const MAX_VALUE_CHARS: usize = 240;
+
+/// What the capture kept for each pick (`crate::components`): a group per entity that holds
+/// values — the pick's own, then each ancestor's ("from goblin") — of `Type: value` lines.
+/// `None` for a capture that kept no components (taken before they were kept).
+fn value_groups(sidecar: Option<&Value>, picked: &[Pick]) -> Option<Vec<Value>> {
+    let components = sidecar?.get("components").filter(|c| c.is_object())?;
+    let mut groups = Vec::new();
+    for pick in picked.iter().take(MAX_VALUE_PICKS) {
+        let mut any = false;
+        for (index, (entity, name, values)) in
+            crate::components::values_for(components, pick.entity)
+                .into_iter()
+                .enumerate()
+        {
+            let Some(values) = values.as_object().filter(|values| !values.is_empty()) else {
+                continue;
+            };
+            any = true;
+            let title = if index == 0 {
+                pick.label.clone()
+            } else {
+                format!(
+                    "{} — from {}",
+                    pick.label,
+                    name.unwrap_or_else(|| format!("entity {entity}"))
+                )
+            };
+            let lines: Vec<String> = values
+                .iter()
+                .map(|(key, value)| {
+                    let mut text = format!("{key}: {value}");
+                    if text.chars().count() > MAX_VALUE_CHARS {
+                        text = text.chars().take(MAX_VALUE_CHARS).collect::<String>() + "…";
+                    }
+                    breakable(&text)
+                })
+                .collect();
+            groups.push(json!({"title": breakable(&title), "lines": lines}));
+        }
+        if !any {
+            groups.push(json!({
+                "title": breakable(&pick.label),
+                "lines": [],
+                "none": true,
+            }));
+        }
+    }
+    Some(groups)
+}
+
 /// What the bar and the note box are shown.
 fn contexts(view: &RunsView) -> Option<(Value, Value)> {
     let enlarged = view.enlarged.as_ref()?;
@@ -751,6 +805,7 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         "label": label,
         "stem": capture.map(|c| breakable(&c.stem)),
         "named": capture.is_some_and(|c| c.name.is_some()),
+        "captured": capture.and_then(|c| c.captured_ms).map(super::captured_text),
         "position": enlarged.index + 1,
         "count": view.captures.len(),
         "more": view.captures.len() > 1,
@@ -793,8 +848,14 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         }
         _ => "Click something to pick it (again: the one behind), Shift+click for more.",
     };
+    let values = enlarged
+        .loaded
+        .as_ref()
+        .and_then(|loaded| value_groups(loaded.sidecar.as_ref(), &enlarged.picked))
+        .unwrap_or_default();
     let note = json!({
         "about": breakable(&about),
+        "values": values,
         "here": here,
         "picked": !enlarged.picked.is_empty(),
         "linking": enlarged.linking,
@@ -991,7 +1052,52 @@ pub(super) fn note_params(world: &World, text: String) -> Option<(&'static str, 
     if let Some(at) = at {
         params["at"] = json!([at.x, at.y]);
     }
+    let views = views_of(view, enlarged.index);
+    if views.len() > 1 {
+        params["views"] = Value::Object(views);
+    }
     Some(("game/note", params))
+}
+
+/// The most captures looked at on either side of one for the rest of its Capture.
+const MAX_VIEWS: usize = 12;
+
+/// Every view's file of the Capture capture `index` belongs to, by view: the files of one
+/// Capture follow each other, a plain view first (`human-plain`, `human-ids`, `human-depth`,
+/// …), so it is the nearest plain one at or before it and those after it up to the next
+/// plain one. The views are read from the sidecars.
+fn views_of(view: &RunsView, index: usize) -> serde_json::Map<String, Value> {
+    let debug_view = |i: usize| -> Option<String> {
+        let capture = view.captures.get(i)?;
+        read_sidecar(&capture.path)?["debug_view"]
+            .as_str()
+            .map(str::to_owned)
+    };
+    let mut views = serde_json::Map::new();
+    let Some(start) = (0..=index)
+        .rev()
+        .take(MAX_VIEWS)
+        .find(|&i| debug_view(i).as_deref() == Some("plain"))
+    else {
+        return views;
+    };
+    for i in start..(start + MAX_VIEWS).min(view.captures.len()) {
+        let Some(kind) = debug_view(i) else {
+            break;
+        };
+        if i > start && kind == "plain" {
+            break;
+        }
+        if views.contains_key(&kind) {
+            break;
+        }
+        views.insert(kind, json!(view.captures[i].path.display().to_string()));
+    }
+    if !views.contains_key(&debug_view(index).unwrap_or_default()) {
+        // The opened capture isn't among them (no plain view before it): no Capture to name.
+        views.clear();
+    }
+    views
 }
 
 /// A note on the capture was added: the picks it was about are dropped.

@@ -40,8 +40,6 @@ const NARROW: f32 = 760.0;
 /// What a note written in the editor is about, and so where Add sends it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Subject {
-    /// The game now: the selection (a capture is taken first), the last Capture, or the run.
-    Live,
     /// The run selected in the Runs view.
     Run,
     /// The capture open in the modal, or what is picked in it.
@@ -381,7 +379,6 @@ fn add(world: &mut World) {
         return;
     }
     let result = match subject {
-        Subject::Live => super::send_note(world, text),
         Subject::Run => super::runs::run_note(world, text),
         Subject::Capture => super::runs::annotate(world, text),
     };
@@ -405,8 +402,7 @@ fn set_message(world: &mut World, message: String) {
     }
 }
 
-/// Link…: on a capture the editor steps aside for picking; on the game it links the
-/// selection.
+/// Link…: on a capture the editor steps aside for picking.
 fn link(world: &mut World) {
     let Some(subject) = world
         .resource::<Dialogs>()
@@ -423,14 +419,6 @@ fn link(world: &mut World) {
             }
             super::runs::start_linking(world);
             show_editor(world, false);
-        }
-        Subject::Live => {
-            let links = super::selection_links(world);
-            if links.is_empty() {
-                set_message(world, "Select something in the game to link it.".to_owned());
-            } else {
-                insert(world, &links.join(" "));
-            }
         }
         Subject::Run => {}
     }
@@ -592,7 +580,6 @@ fn update_dialogs(
     viewport: super::OverlayViewport,
     ui: DialogFields,
     mut contexts: Query<(&mut TemplateContext, Has<EditorUi>), DialogRoot>,
-    overlay: Res<Overlay>,
 ) {
     let typed = ui.text(ui.element("editor-text", true));
     if let Some(editor) = dialogs.editor.as_mut()
@@ -611,7 +598,6 @@ fn update_dialogs(
     let editor = dialogs.editor.as_ref().map(|editor| {
         let can_link = match editor.subject {
             Subject::Capture => true,
-            Subject::Live => !overlay.selected.is_empty(),
             Subject::Run => false,
         };
         json!({
@@ -622,8 +608,6 @@ fn update_dialogs(
             "can_link": can_link,
             "link_hint": match editor.subject {
                 Subject::Capture => "Link… lets you click things in the capture to link them.",
-                Subject::Live if can_link => "Link… links what is selected in the game.",
-                Subject::Live => "Select things in the game (Select) to link them here.",
                 Subject::Run => "",
             },
             "narrow": narrow,
@@ -633,6 +617,11 @@ fn update_dialogs(
     let rename = dialogs.rename.as_ref().map(|rename| {
         json!({
             "title": super::runs::breakable(&rename.title),
+            // A run has a name; a capture a caption (its file keeps its time and view).
+            "noun": match rename.target {
+                RenameTarget::Run(_) => "name",
+                RenameTarget::Capture(_) => "caption",
+            },
             "current": rename.current,
             "message": rename.message,
         })

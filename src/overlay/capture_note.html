@@ -18,9 +18,19 @@
 </div>
 {% endif %}
 {% if message %}<p class="hint">{{ message }}</p>{% endif %}
-<p class="section">Notes on this capture ({{ count }})</p>
 <div class="scroll-pane side-pane">
   <div id="capture-notes" class="side-notes" is="harness-scroll">
+    {% if values and not linking %}
+    <p class="section">Values in this capture</p>
+    {% for group in values %}
+    <div class="values">
+      <p class="label">{{ group.title }}</p>
+      {% for line in group.lines %}<p class="value">{{ line }}</p>{% endfor %}
+      {% if group.none %}<p class="hint">Nothing kept: mark its components with #[reflect(@bevy_mcp_harness::Salient)].</p>{% endif %}
+    </div>
+    {% endfor %}
+    {% endif %}
+    <p class="section">Notes on this capture ({{ count }})</p>
     {% for note in notes %}
     <div class="note">
       <p class="note-meta">{% if note.when %}{{ note.when }} · {% endif %}{{ note.who }} on {{ note.on_html | safe }}{% if note.later %} · added later{% endif %}</p>

@@ -61,6 +61,7 @@
       <div id="thumb-{{ capture.index }}" class="thumb" data-on-click="harness:runs-open" data-with='{"index": {{ capture.index }}}'>
         {% if capture.thumb %}<img src="{{ capture.thumb }}">{% else %}<p class="hint">…</p>{% endif %}
         <p class="{% if capture.named %}thumb-name{% else %}state{% endif %}">{{ capture.label }}</p>
+        {% if capture.time %}<p class="state">{{ capture.time }}</p>{% endif %}
         {% if capture.notes %}<p class="badge">{{ capture.notes }} {% if capture.notes == 1 %}note{% else %}notes{% endif %}</p>{% endif %}
       </div>
       {% endfor %}

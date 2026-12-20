@@ -311,9 +311,10 @@ fn read_sidecar(capture: &Path) -> Option<Value> {
 }
 
 /// The sidecar row of `entity`: from its `entities` table (3D, 2D), else its `ui` rows,
-/// with `table` saying which.
+/// with `table` saying which, and `components`: the values the capture kept for it and its
+/// ancestors (`crate::components`), `[{entity, name?, values}]`, nearest first.
 pub(crate) fn sidecar_row(sidecar: &Value, entity: u64) -> Option<Value> {
-    ["entities", "ui"].into_iter().find_map(|table| {
+    let mut row = ["entities", "ui"].into_iter().find_map(|table| {
         let mut row = sidecar[table]
             .as_array()?
             .iter()
@@ -321,7 +322,16 @@ pub(crate) fn sidecar_row(sidecar: &Value, entity: u64) -> Option<Value> {
             .clone();
         row["table"] = json!(table);
         Some(row)
-    })
+    })?;
+    let components: Vec<Value> = crate::components::values_for(&sidecar["components"], entity)
+        .into_iter()
+        .filter(|(_, _, values)| values.as_object().is_some_and(|values| !values.is_empty()))
+        .map(|(entity, name, values)| json!({"entity": entity, "name": name, "values": values}))
+        .collect();
+    if !components.is_empty() {
+        row["components"] = json!(components);
+    }
+    Some(row)
 }
 
 /// The most entity links one note keeps.

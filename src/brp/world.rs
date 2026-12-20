@@ -513,7 +513,7 @@ impl ResolvedValue {
 /// `game/state` snapshot (a `bevy_*` game crate is not on this list, so it is not a prefix
 /// test). A crate bevy adds later shows up in the snapshot until it is listed here —
 /// harmless, the snapshot is capped.
-const ENGINE_CRATES: &[&str] = &[
+pub(crate) const ENGINE_CRATES: &[&str] = &[
     "bevy",
     "bevy_a11y",
     "bevy_animation",

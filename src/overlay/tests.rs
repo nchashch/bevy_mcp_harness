@@ -183,13 +183,22 @@ fn fields(app: &mut App) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// Opens the overlay and its note editor (Note…), the field focused.
+/// Opens the overlay, the Runs view on this run and the editor for a note on it, the field
+/// focused.
 fn open_editor(app: &mut App) {
     press_key(app, "F4");
     until(app, "the controls", |app| {
-        element_center(app, "write").is_some()
+        element_center(app, "runs").is_some()
     });
-    click(app, "write");
+    click(app, "runs");
+    until(app, "the run's Write a note…", |app| {
+        element_center(app, "run-note-write").is_some()
+    });
+    click(app, "run-note-write");
+    focus_editor(app);
+}
+
+fn focus_editor(app: &mut App) {
     until(app, "the editor's field has the focus", |app| {
         let focused = app
             .world()
@@ -205,13 +214,17 @@ fn editor(app: &App) -> Value {
     super::dialogs::dialog_state(app.world())["editor"].clone()
 }
 
-/// Note… opens the editor on what a note now is about (the run, nothing being selected);
-/// what is typed shows rendered beside it, and Add sends it and closes the editor.
+/// Write a note… on a run opens the editor on the run; what is typed shows rendered beside
+/// it, and Add sends it and closes the editor.
 #[test]
 fn a_typed_note_reaches_the_agent() {
     let mut app = app();
     open_editor(&mut app);
-    assert_eq!(editor(&app)["about"], json!("this run"));
+    assert!(
+        plain(&editor(&app)["about"]).starts_with("the run "),
+        "{}",
+        editor(&app)
+    );
     call(
         &mut app,
         "game/type",
@@ -237,10 +250,9 @@ fn a_typed_note_reaches_the_agent() {
         "the game saw none of the typing"
     );
     click(&mut app, "editor-add");
-    until(&mut app, "the note is recorded", |app| {
-        app.world().resource::<Overlay>().status.as_deref() == Some("note 1 sent")
+    until(&mut app, "Add closes the editor", |app| {
+        editor(app).is_null()
     });
-    assert!(editor(&app).is_null(), "Add closes the editor");
     let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
     assert_eq!(
         notes["notes"][0]["text"],
@@ -393,36 +405,6 @@ fn a_markdown_panel_button_is_a_press() {
 /// A note after a Capture links all of its views: the plain file as `capture`, every view's in
 /// `views` (they were told apart only by order and size). A later note, with no new Capture,
 /// links none.
-#[test]
-fn a_note_links_every_view_of_the_last_capture() {
-    let mut app = app();
-    {
-        let mut overlay = app.world_mut().resource_mut::<Overlay>();
-        overlay.capture.taken = vec![
-            ("plain", "/c/1-human-plain.png".to_owned()),
-            ("depth", "/c/2-human-depth.png".to_owned()),
-            ("normals", "/c/3-human-normals.png".to_owned()),
-        ];
-        overlay.last_capture = Some("/c/1-human-plain.png".to_owned());
-    }
-    super::send_note(app.world_mut(), "the gate stays shut".to_owned()).unwrap();
-    super::send_note(app.world_mut(), "and again".to_owned()).unwrap();
-    let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
-    let first = &notes["notes"][0];
-    assert_eq!(first["capture"], json!("/c/1-human-plain.png"), "{notes}");
-    assert_eq!(
-        first["views"],
-        json!({"plain": "/c/1-human-plain.png", "depth": "/c/2-human-depth.png",
-               "normals": "/c/3-human-normals.png"}),
-        "{notes}"
-    );
-    let second = &notes["notes"][1];
-    assert!(
-        second.get("capture").is_none() && second.get("views").is_none(),
-        "{notes}"
-    );
-}
-
 /// The editor's field is a `<textarea>`: Enter is a newline, its cursor is drawn, and
 /// Ctrl+Enter adds the note.
 #[test]
@@ -469,9 +451,7 @@ fn the_editor_is_multiline_and_ctrl_enter_adds() {
         "game/keyboard",
         json!({"key": "ControlLeft", "pressed": false}),
     );
-    until(&mut app, "the note is sent", |app| {
-        app.world().resource::<Overlay>().status.as_deref() == Some("note 1 sent")
-    });
+    until(&mut app, "the note is sent", |app| editor(app).is_null());
     let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
     assert_eq!(
         notes["notes"][0]["text"],
@@ -496,9 +476,77 @@ fn escape_puts_the_editor_away_keeping_the_draft() {
     call(&mut app, "game/type", json!({"text": "zz"}));
     frames(&mut app, 3);
     assert!(fields(&mut app).is_empty(), "no field took the typing");
-    click(&mut app, "write");
+    click(&mut app, "run-note-write");
     until(&mut app, "the editor again", |app| !fields(app).is_empty());
     assert_eq!(fields(&mut app), [("half a".to_owned(), true)], "the draft");
+}
+
+/// F5 is the overlay's, never the game's: a quick capture with the overlay closed. A run that
+/// doesn't render says so and plays on; a finished quick capture resumes the game it paused
+/// and says what it took — unless the overlay opened meanwhile, which then resumes on close.
+#[test]
+fn f5_is_a_quick_capture() {
+    let mut app = app();
+    press_key(&mut app, "F5");
+    frames(&mut app, 2);
+    assert!(
+        !app.world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::F5),
+        "the game never sees F5"
+    );
+    let toast = app.world().resource::<Overlay>().toast.clone();
+    assert!(
+        toast
+            .as_ref()
+            .is_some_and(|(line, until)| line.contains("doesn't render") && until.is_some()),
+        "{toast:?}"
+    );
+    let paused = |app: &App| app.world().resource::<Time<Virtual>>().is_paused();
+    assert!(!paused(&app), "plays on");
+    let notice = |app: &mut App| {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&Text, With<super::Notice>>()
+            .iter(world)
+            .next()
+            .map(|text| text.0.clone())
+    };
+    frames(&mut app, 2);
+    assert!(
+        notice(&mut app).is_some_and(|text| text.starts_with("F5: ")),
+        "shown while the overlay is closed"
+    );
+
+    // A quick capture that paused the game and took two views.
+    let finish = |app: &mut App, open: bool| {
+        call(app, "game/time", json!({"action": "pause"}));
+        {
+            let mut overlay = app.world_mut().resource_mut::<Overlay>();
+            overlay.open = open;
+            overlay.capture.taken = vec![
+                ("plain", "/c/1797713144423-human-plain.png".to_owned()),
+                ("ids", "/c/1797713144500-human-ids.png".to_owned()),
+            ];
+            overlay.capture.resume_after = true;
+            overlay.capture.quick = true;
+        }
+        super::finish_capture(app.world_mut());
+        frames(app, 1);
+    };
+    finish(&mut app, false);
+    assert!(!paused(&app), "resumed");
+    let toast = app.world().resource::<Overlay>().toast.clone().unwrap().0;
+    assert!(
+        toast.contains("plain, ids") && toast.contains("1797713144423-human-plain.png"),
+        "{toast}"
+    );
+    finish(&mut app, true);
+    assert!(paused(&app), "the open overlay keeps it paused");
+    assert!(
+        app.world().resource::<Overlay>().paused_it,
+        "and resumes it on close"
+    );
 }
 
 #[test]
@@ -522,16 +570,16 @@ fn overlay_scale_sizes_the_overlay() {
         frames(&mut app, 3);
         press_key(&mut app, "F4");
         until(&mut app, "the controls", |app| {
-            element_center(app, "write").is_some()
+            element_center(app, "capture").is_some()
         });
         frames(&mut app, 3);
         let world = app.world_mut();
         let width = world
             .query::<(&HtmlElement, &ComputedNode)>()
             .iter(world)
-            .find(|(element, _)| element.id.as_deref() == Some("write"))
+            .find(|(element, _)| element.id.as_deref() == Some("capture"))
             .map(|(_, node)| node.size().x)
-            .expect("Note…");
+            .expect("Capture");
         let font = world
             .query_filtered::<&bevy::text::TextFont, With<HarnessUi>>()
             .iter(world)
@@ -1262,6 +1310,12 @@ fn an_ids_view_makes_picking_pixel_exact() {
             {"entity": 43, "name": "wall", "bounding_box": [50, 50, 300, 200]},
         ],
         "ui": [],
+        // The barrel is a mesh under the entity the game knows, which holds its components.
+        "components": {
+            "42": {"name": "barrel", "ancestors": [50], "values": {}},
+            "43": {"name": "wall", "ancestors": [], "values": {}},
+            "50": {"name": "goblin", "values": {"Health": 0, "Enemy": {"speed": 2.5}}},
+        },
     });
     let mut plain_sidecar = frame.clone();
     plain_sidecar["debug_view"] = json!("plain");
@@ -1390,6 +1444,47 @@ fn an_ids_view_makes_picking_pixel_exact() {
         assert_eq!(at(sx(120), sy(130)), [0, 0, 0, 0], "not its inside");
         assert_eq!(at(sx(60), sy(60)), [0, 0, 0, 0], "not the wall");
     }
+    // What the capture kept for it: its parent's components, listed under it.
+    let groups = &state(&mut app)["note"]["values"];
+    assert_eq!(groups.as_array().map(Vec::len), Some(1), "{groups}");
+    assert_eq!(plain(&groups[0]["title"]), "barrel — from goblin");
+    let lines: Vec<String> = groups[0]["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(plain)
+        .collect();
+    assert_eq!(lines, ["Enemy: {\"speed\":2.5}", "Health: 0"]);
+    // A note on it carries those values and names every view of the Capture.
+    click(&mut app, "capture-write");
+    focus_editor(&mut app);
+    call(
+        &mut app,
+        "game/type",
+        json!({"text": "hp 0, still attacks"}),
+    );
+    frames(&mut app, 3);
+    click(&mut app, "editor-add");
+    until(&mut app, "the note added", |app| editor(app).is_null());
+    let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
+    let note = &notes["notes"][0];
+    assert_eq!(
+        note["about"]["entities"][0]["components"][0]["values"]["Health"],
+        json!(0),
+        "{notes}"
+    );
+    let views = note["views"].as_object().expect("views");
+    assert!(
+        views["plain"]
+            .as_str()
+            .unwrap()
+            .ends_with("1500-human-plain.png")
+            && views["ids"]
+                .as_str()
+                .unwrap()
+                .ends_with("1501-human-ids.png"),
+        "{notes}"
+    );
     // Inside the wall's box, where nothing is drawn: nothing, where the boxes picked the wall.
     let empty = on_capture(300.0, 230.0);
     press_at(&mut app, empty.x, empty.y);
@@ -1422,65 +1517,6 @@ fn capture_says_why_there_is_no_physics_view() {
     );
 }
 
-fn report_the_window_under_the_pointer(
-    windows: Query<Entity, With<Window>>,
-    cameras: Query<Entity, With<Camera>>,
-    mut hits: MessageWriter<bevy::picking::backend::PointerHits>,
-) {
-    let (Some(window), Some(camera)) = (windows.iter().next(), cameras.iter().next()) else {
-        return;
-    };
-    hits.write(bevy::picking::backend::PointerHits::new(
-        bevy::picking::pointer::PointerId::Mouse,
-        vec![(
-            window,
-            bevy::picking::backend::HitData::new(camera, 0.0, None, None),
-        )],
-        f32::NEG_INFINITY,
-    ));
-}
-
-/// A render-less app with a camera looking at a 2×2×2 mesh named `barrel` at `at`, the
-/// overlay open and select mode on. Without a mesh picking backend, like `physics_3d`; in a
-/// window, bevy_picking's window backend reports the window under the pointer, behind
-/// everything else — the test's pointer is on an offscreen image, where it reports nothing,
-/// so the test reports the window itself, the same way.
-fn barrel_scene(at: Vec3) -> (App, Entity) {
-    let mut app = app();
-    app.add_systems(
-        PreUpdate,
-        report_the_window_under_the_pointer.in_set(bevy::picking::PickingSystems::Backend),
-    );
-    let mesh = app
-        .world_mut()
-        .resource_mut::<Assets<Mesh>>()
-        .add(Cuboid::new(2.0, 2.0, 2.0));
-    // The test app propagates no transforms (no `TransformPlugin`): global ones, set here.
-    let eye = Transform::from_xyz(0.0, 0.0, 10.0).looking_at(Vec3::ZERO, Vec3::Y);
-    app.world_mut()
-        .spawn((Camera3d::default(), eye, GlobalTransform::from(eye)));
-    let place = Transform::from_translation(at);
-    let target = app
-        .world_mut()
-        .spawn((
-            Name::new("barrel"),
-            Mesh3d(mesh),
-            place,
-            GlobalTransform::from(place),
-        ))
-        .id();
-    frames(&mut app, 3);
-    press_key(&mut app, "F4");
-    until(&mut app, "the Select button", |app| {
-        element_center(app, "select").is_some()
-    });
-    click(&mut app, "select");
-    until(&mut app, "select mode", |app| {
-        app.world().resource::<Overlay>().select
-    });
-    (app, target)
-}
-
 /// A left click on the game at `(x, y)` (physical pixels).
 fn press_at(app: &mut App, x: f32, y: f32) {
     call(
@@ -1497,86 +1533,6 @@ fn press_at(app: &mut App, x: f32, y: f32) {
         );
         frames(app, 2);
     }
-}
-
-/// Select mode is off while the Runs view is open — a click beside the view on the mesh
-/// selects nothing and nothing is outlined under the pointer — and back on when the view
-/// closes. Select while the view is open closes it and selects again.
-#[test]
-fn select_mode_is_off_while_the_runs_view_is_open() {
-    // Right of the Runs panel (x ≤ 732) and below the controls: about (978, 545).
-    let (mut app, target) = barrel_scene(Vec3::new(3.5, -1.5, 0.0));
-    let barrel = Vec2::new(978.0, 545.0);
-    click(&mut app, "runs");
-    until(&mut app, "the Runs view", |app| {
-        element_center(app, "runs-close").is_some()
-    });
-    assert!(
-        !app.world().resource::<Overlay>().select,
-        "off while browsing runs"
-    );
-    press_at(&mut app, barrel.x, barrel.y);
-    assert!(
-        app.world().resource::<Overlay>().selected.is_empty(),
-        "a click while browsing runs selects nothing"
-    );
-    let outlines = |app: &mut App| {
-        let world = app.world_mut();
-        let layer = world
-            .query_filtered::<Entity, With<super::OutlineLayer>>()
-            .iter(world)
-            .next()
-            .unwrap();
-        world
-            .get::<Children>(layer)
-            .map_or(0, |children| children.len())
-    };
-    assert_eq!(outlines(&mut app), 0, "no hover box while browsing runs");
-
-    click(&mut app, "runs-close");
-    until(&mut app, "select mode again", |app| {
-        app.world().resource::<Overlay>().select
-    });
-    press_at(&mut app, barrel.x, barrel.y);
-    assert_eq!(
-        app.world().resource::<Overlay>().selected,
-        [target],
-        "selects again"
-    );
-    assert_eq!(outlines(&mut app), 1, "the selected barrel's box");
-
-    click(&mut app, "runs");
-    until(&mut app, "the Runs view", |app| {
-        element_center(app, "runs-close").is_some()
-    });
-    click(&mut app, "select");
-    until(&mut app, "the Runs view closed, selecting", |app| {
-        !app.world().resource::<super::runs::RunsView>().open
-            && app.world().resource::<Overlay>().select
-    });
-}
-
-/// Select mode in a game without a mesh picking backend (the test app adds none, like
-/// `physics_3d`): a click on a mesh selects it by the overlay's own ray cast, and a click on
-/// empty space selects nothing — not the window, which bevy_picking reports under every
-/// pointer and was once the only thing select mode could select.
-#[test]
-fn select_mode_selects_meshes_without_a_picking_backend() {
-    let (mut app, target) = barrel_scene(Vec3::ZERO);
-    press_at(&mut app, 40.0, 760.0);
-    assert_eq!(
-        app.world().resource::<Overlay>().selected,
-        Vec::<Entity>::new(),
-        "empty space selects nothing"
-    );
-    let center = crate::DEFAULT_OFFSCREEN_SIZE.as_vec2() / 2.0;
-    press_at(&mut app, center.x, center.y);
-    assert_eq!(app.world().resource::<Overlay>().selected, [target]);
-    press_at(&mut app, center.x, center.y);
-    assert!(
-        app.world().resource::<Overlay>().selected.is_empty(),
-        "a second click drops it"
-    );
 }
 
 /// The panels fit any window: the Runs view beside the controls when 480 px (× scale) fit

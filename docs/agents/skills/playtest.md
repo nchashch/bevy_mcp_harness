@@ -594,9 +594,12 @@ your report (§9) instead of squelching it with screenshots.
 - The response embeds what the capture shows, recorded in the frame it was taken: its
   `frame` number, the `game/state` payload, and the `entities` projection table (plus the
   `ui` rects in the sidecar), and an `alignment` block. The same is written to a
-  `<capture>.json` sidecar next to the PNG, which `annotate`'s anchors read. On a running
-  game the world has moved on by the time the image arrives: for the live state, call
-  `game_state`.
+  `<capture>.json` sidecar next to the PNG, which `annotate`'s anchors read. The sidecar
+  also keeps `components` — what each entity in the frame held, by default every
+  reflected component of the game's crates (`{"<id>": {name, ancestors, values}}`; a mesh's
+  game state is often on an ancestor) — and the time (`utc`). On a running game the world
+  has moved on by the time the image arrives: for the live state, call `game_state` or
+  `inspect`.
 - Annotate captures by measuring pixels, not by eyeballing memory: unique-color
   counts via PIL tell you instantly whether a frame rendered (hundreds of
   colors), is the clear color (1 color), or is a menu (~200 colors).
@@ -871,8 +874,9 @@ reports go in the agent-facing area only. **[p19]** enforces this as
 
 A game built with the `overlay` feature (or `playtest`, which adds the render debug views to
 its Capture) has a playtest overlay a person opens with **F4**:
-it pauses the game, and the person can step frames, select things in the world, capture
-every debug view at once and write you a note (Note…: an editor with a Markdown preview;
+it pauses the game, and the person can step frames, capture every debug view at once (F5
+does that while they play, without opening it) and, in its Runs view, write you notes on
+the run or on a capture — picking things in the capture (an editor with a Markdown preview;
 Enter is a newline, Ctrl+Enter adds it). `enable_tools {"groups":["human"]}`:
 
 - `post_instructions {"markup":"…","format":"markdown"}` puts your panel in that overlay —
@@ -884,22 +888,24 @@ Enter is a newline, Ctrl+Enter adds it). `enable_tools {"groups":["human"]}`:
 - `wait_for_human {"timeout_ms":120000}` blocks until the person sends a note or presses a
   button; `read_notes` answers what this session hasn't read (`from`: `human`, `agent`,
   `all`). Every note is also in the run folder's `notes.jsonl` (`read_notes` answers
-  its path as `file`), so a person's notes survive the game. A note carries its frame, the selected entities' components, the capture's
-  path (`capture`, the plain view) and `views`: every view the person's Capture took at that
-  moment, by name (`plain`, `depth`, `normals`, `wireframe`, `physics`), each a PNG named
-  `<ms>-human-<view>.png` with a `.json` sidecar of the view, state, entities and UI for that
-  frame — `annotate` it for a report.
+  its path as `file`), so a person's notes survive the game. A note on a capture carries the capture's
+  path (`capture`) and `views`: every view of that Capture by name (`plain`, `ids`, `depth`,
+  `normals`, `wireframe`, `physics`), each a PNG named `<ms>-human-<view>.png` with a
+  `.json` sidecar of the view, time (`utc`), state, entities, UI and `components` for that
+  frame — `annotate` it for a report. A capture may carry a person's caption (`name`).
 - Every note's `about` says what it is attached to: `{"run": …}` alone is the whole run;
   with `capture` (a file in that run's `captures/`) and `frame`, that capture; with
   `entities` (rows of the capture's sidecar: `entity`, `name`, `bounding_box` or `rect`,
-  `depth`) and `at` (the clicked pixel), those things in it — what to box in an
+  `depth`, and `components` — what the thing and its parents held then, `[{entity, name,
+  values}]`: the health, the state, the target the person saw) and `at` (the clicked
+  pixel), those things in it — what to box in an
   `annotate` call. A note with `from_run` was added later, from the Runs view of another
   game, to an earlier run's capture: the run in `about.run` is the one it is about, not
   yours. An entity id there is that run's; in your game it may name something else.
 - A note's `text` is Markdown, and may link entities: `[the barrel](entity:4294966645)`.
   Each link is resolved when the note is written and listed under `links` — the capture
   sidecar's row (`entity`, `name`, `bounding_box` or `rect`, `table`) plus the `label` the
-  person gave it, or for a note on the live game without a capture `entity` and `name`.
+  person gave it, or for a note on the run without a capture `entity` and `name`.
   Read `links` rather than parsing the text: it says which thing the link meant in that
   frame. `utc_ms` is when the note was written (older notes have only `frame`).
 - While the overlay is open your input tools still run, but the game sees none of the

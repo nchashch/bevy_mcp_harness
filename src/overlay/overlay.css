@@ -332,6 +332,16 @@ textarea:focus-visible {
   color: #ff8c3a;
 }
 
+/* What a capture kept for a pick (`runs/modal.rs`, `value_groups`). */
+.values {
+  gap: 2px;
+}
+
+.value {
+  color: #c9d1d9;
+  white-space: pre-wrap;
+}
+
 /* The dialogs (`overlay/dialogs.rs`). */
 .dialog-title {
   color: #f0b429;

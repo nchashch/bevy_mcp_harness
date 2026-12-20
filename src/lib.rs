@@ -126,6 +126,7 @@
 mod annotate;
 mod brp;
 mod compare;
+mod components;
 mod dispatch;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
@@ -141,6 +142,7 @@ mod record;
 mod run;
 mod woff2;
 
+pub use components::{CaptureComponents, Salient};
 pub use dispatch::{MethodError, MethodResult};
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
 pub use logs::log_capture_layer;
@@ -269,6 +271,10 @@ pub struct McpHarnessConfig {
     /// 64 characters, no control characters; a stamp with an invalid one is refused, naming
     /// this field.
     pub app_name: Option<String>,
+    /// Which components every capture keeps the values of, for each entity in it (in its
+    /// sidecar's `components`): by default every reflected component of the game's crates,
+    /// whole — and always those marked [`Salient`]. See [`CaptureComponents`].
+    pub capture_components: CaptureComponents,
     /// Record this run's session, replay one, or neither (feature `record`; default
     /// [`RecordMode::Off`]). `from_env` reads `--record` and `--replay <dir>`.
     #[cfg(feature = "record")]
@@ -338,6 +344,7 @@ impl Default for McpHarnessConfig {
             disabled_tools: Vec::new(),
             tool_profile: ToolProfile::Core,
             app_name: None,
+            capture_components: CaptureComponents::default(),
             #[cfg(feature = "record")]
             record: RecordMode::Off,
             #[cfg(feature = "overlay")]

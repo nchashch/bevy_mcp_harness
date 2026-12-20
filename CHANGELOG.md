@@ -41,10 +41,22 @@ The design history behind these changes lives in
   view and their box, and the count of pixels it couldn't identify (sprites, gizmos, custom
   passes). The overlay's Capture takes it right after the plain view; in the capture modal a
   click then picks exactly what is drawn under it, picks are outlined along their shape and
-  a single pick says how many pixels of it show.
-- In the capture modal, the line over each note names the entities it is about as links:
-  a click picks the entity in the capture, as a link in a note's text does. `render_debug` now also enables
+  a single pick says how many pixels of it show. `render_debug` now also enables
   `bevy/bevy_gizmos` (the view turns gizmos off for its frame).
+- In the capture modal, the line over each note names the entities it is about as links:
+  a click picks the entity in the capture, as a link in a note's text does.
+- **Captures keep component values**: every capture's sidecar has `components`, what each
+  entity in it (and the ancestors holding game components) held on that frame — by default
+  every reflected component of the game's crates, kept whole (only a value over 1 MiB of
+  JSON becomes a size note). Mark the ones that matter with the reflect attribute
+  `#[reflect(Component, @bevy_mcp_harness::Salient)]` — always kept — and choose with
+  `McpHarnessConfig::capture_components` (`CaptureComponents::salient_only()`,
+  `.with("Transform")` for a type you can't mark). In the capture modal a pick lists its
+  values, and a note on it carries them (`about.entities[].components`). Every sidecar also
+  has the capture's time (`utc_ms`, `utc`).
+- **F5: a quick capture** while playing, the overlay open or not: the game pauses, every
+  view is captured, the game resumes, and a line says what was taken. The game never sees
+  F5.
 - `McpHarnessConfig::mcp_listener` (`--no-listener`): no port; the methods still run
   in-process.
 - The `screenshot` tool takes `camera` (it was a BRP-only parameter).
@@ -53,10 +65,11 @@ The design history behind these changes lives in
   differs; `record_message`, `describe_entity`, `RecordSeed`; notes (`game/note`,
   `game/notes`).
 - Feature `overlay` (experimental, needs bevy_markup): the F4 playtest overlay — pause,
-  step, select, capture every debug view, a note for the agent — and the agent's panel
+  step, capture every debug view, notes for the agent on runs and captures — and the
+  agent's panel
   (`game/panel`). A `human` tool group: `post_instructions`, `read_notes`,
   `wait_for_human`. Every note is appended to the run folder's `notes.jsonl`, recorded or
-  not. Notes are written in an editor (Note…, or Write a note… on a run or a capture): a
+  not. Notes are written in an editor (Write a note… on a run or a capture): a
   large dialog with the text beside its Markdown preview, the text scrolling with its own
   scrollbar; Enter starts a new line, Ctrl+Enter (Cmd+Enter) or Add note adds it, Esc puts
   it away and keeps the draft. `overlay_scale` (`--overlay-scale <factor>`) sizes the
@@ -65,7 +78,7 @@ The design history behind these changes lives in
   quotes, tables. Raw HTML in a note is shown as text, an image as its alt text and a web
   link as its text and address; a typed line break is a line break. A note links entities
   with `[label](entity:<id>)`: Link… in the editor inserts links to what is picked in the
-  capture (or selected in the game), `game/note` resolves each to its sidecar row (or the
+  capture, `game/note` resolves each to its sidecar row (or the
   live entity) under `links`, and a click on one picks the entity in the capture. Every
   note records when it was written (`utc_ms`), shown beside its frame.
 - Feature `playtest`: `overlay`, `record` and `render_debug` in one flag
@@ -83,19 +96,20 @@ The design history behind these changes lives in
   own; not the run still being written) and **Replay** (the game starts again with the
   same flags and `--replay <run>/recording`, and this one exits; only a recording made by
   this build). A game started by Replay waits up to 10 s for the MCP port its parent is
-  releasing. Select mode is off while the view is open, and back when it closes. The list
+  releasing. The list
   and the selected run scroll, each with a scrollbar (wheel, drag the
   thumb, or click the track). A thumbnail opens the capture over the whole window, as
   large as it fits; Previous/Next step through the run's captures, Esc or a click closes it.
 - Every note is attached to something: the run, a capture, or entities in a capture
-  (`about` in `notes.jsonl` and `read_notes`). A live overlay note about a selection takes
-  a capture first. In the Runs view a capture's modal picks what it shows from its sidecar
+  (`about` in `notes.jsonl` and `read_notes`). In the Runs view a capture's modal picks what it shows from its sidecar
   — click, click again for the one behind, Shift+click for more — and adds a note about
   them after the fact, written to that run's notes (`from_run` says from where); a run's
   detail adds a note on the run and lists every note with what it is about. A run can be
   named (`name` in its `run.json`, shown on its card); a pack made before a name or note
-  says it is out of date. A capture can be named too (`game/capture_name`: `name` in its
-  sidecar), shown on its thumbnail and in its modal.
+  says it is out of date. A capture can be captioned (Caption… in its modal;
+  `game/capture_name`: `name` in its sidecar, the file name unchanged), shown on its
+  thumbnail and in its modal beside the time it was taken. A note on a capture lists every
+  view of its Capture (`views`).
 - The Runs view's run detail has a typographic hierarchy: the run's name as a heading,
   sections (Summary, Notes on the run, Captures) under rules. It lists only the notes on
   the run; a capture's notes are in its modal, beside the capture (under it in a narrow or

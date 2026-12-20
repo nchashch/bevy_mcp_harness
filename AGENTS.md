@@ -57,7 +57,7 @@ file in the same change; do not append changelog entries. Release-facing changes
 - **The public API is the crate root, and stays minimal.** `brp`, `mcp` and `headless` are
   private modules; what a host uses is re-exported at the root (the plugin and its config,
   `register_game_method*`, `HarnessClient`/`HarnessTool`, `MethodResult`/`MethodError`,
-  `McpAuth`, `log_capture_layer`, the `record` feature's `RecordMode`/`RecordSeed`/
+  `McpAuth`, `log_capture_layer`, `CaptureComponents` and the `Salient` attribute, the `record` feature's `RecordMode`/`RecordSeed`/
   `RecordAppExt`, the headless
   marker types, the hook type aliases, a few constants; `schemars`/`serde_json`, which the
   hook and tool signatures use). Every public item is a semver promise: a tool's argument
@@ -342,6 +342,10 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   `target_info` shim is added only in `Owned` — a `HostManaged` host feeds its own.
 - `state_snapshot` / `client_info_host`: the host's `game/state` payload, and extra mode flags
   merged under `"host"` in `game/client_info` (the harness payload is otherwise closed).
+- `capture_components: CaptureComponents`: which components every capture keeps the values
+  of (default: the game's crates, whole; `CaptureComponents::salient_only()` for only those
+  marked `#[reflect(Component, @bevy_mcp_harness::Salient)]`; `.with("Transform")` adds a
+  type). Marked components are always kept.
 - `clickable: Option<ClickableFn>`: the host's clickable-UI convention for `game/ui` beyond
   `bevy_ui::Interaction` and the accessibility roles (e.g. an HTML-markup UI's click hooks).
   `Interaction` holders and nodes with an interactive `AccessibilityNode` role (every
@@ -627,6 +631,19 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   answered with the previous capture while the new one encodes.
 - **Captures are encoded off the main thread** (`AsyncComputeTaskPool`) to `<path>.tmp`, then
   renamed: a poll sees no file or the whole file, never half of one.
+- **A capture keeps what its entities held** (`src/components.rs`): the frame record's
+  `components`, `{"<id>": {name?, ancestors, values: {Type: value}}}`, for every entity of
+  its `entities` and `ui` tables (and an ids capture's meshes, `add_capture_components`) —
+  an ancestor gets an entry only when it holds a kept component (a glTF mesh is a child of
+  the entity the game knows). Kept (`McpHarnessConfig::capture_components`,
+  `CaptureComponents`): by default every reflected component of a crate not in
+  `ENGINE_CRATES` (third-party crates count as the game's), always those whose type carries
+  the custom reflect attribute `@bevy_mcp_harness::Salient`, and types named in `also`.
+  Values are kept whole — a playtest's lost detail costs more than disk — except one whose
+  JSON is over 1 MiB, replaced by `{"omitted": "<n> bytes…"}`. Serialized on the main
+  thread at the request (it needs the world); `quest_3d`'s 130 entries are 40 KB of
+  sidecar. Every record also has `utc_ms` and `utc` (ISO 8601): a caption replaces the
+  file name as a capture's label, and the time in a file name is no record to rely on.
 - **A capture's tables are its own frame's** (`CaptureRecords`, review_0002 B01): every
   capture is spawned through `spawn_capture`, which records `frame`, the view
   (`debug_view`: `plain`, `depth`, …, carried from the request by `CaptureInFlight`, since a
@@ -725,10 +742,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the path given, with no sidecar read); with live `entities` (this run's captures only) or
   `picked` (ids from the capture's sidecar, any run's) and `at`, those entities in it,
   their sidecar rows copied with `table: entities|ui`. The note goes to the notes file of
-  the run it is about, and a note about another run carries `from_run`. A live overlay
-  note with a selection and no Capture takes a plain capture first (`pending_note`): a
-  note on entities is about them in a capture; if the capture fails it goes out about the
-  run. A note's text is Markdown; **entity links** in it, `[label](entity:<id>)`
+  the run it is about, and a note about another run carries `from_run`. A copied row
+  carries `components`: what the capture kept for the entity and its ancestors
+  (`record::sidecar_row`, `components::values_for`). A note's text is Markdown; **entity links** in it, `[label](entity:<id>)`
   (`record::entity_links`, pulldown-cmark: a link in a code span is text), are resolved
   like `picked` (`resolve_links`, ≤ 32): with a capture, to its sidecar rows; on this run
   without one, to live entities (`entity`, `name`); a link to nothing is invalid params.
@@ -749,18 +765,26 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   shows; a build with the physics view in a game without avian3d's `PhysicsDebugPlugin`
   says after the capture why there is no physics one), one at a
   time, labelled `human-<view>`, each then polled with `game/screenshot/get` so its sidecar is
-  written; the note is `game/note` with the selection, the plain file as `capture` and every
-  view's file in `views` (`{"plain": …, "depth": …}`) — the files of one Capture were told
-  apart only by order and size. All through `dispatch::run_as(…,
+  written. **F5 is a quick capture**, the overlay open or not (`quick_capture`): it pauses the
+  game unless paused, takes the same views, and resumes it when they are written
+  (`finish_capture`; if the overlay opened meanwhile, it keeps the game paused and resumes
+  on close); while the overlay is closed a toast (the `Notice` node, 4 s of real time) says
+  what it took or why not. A note on a capture is `game/note` with the capture, the picks
+  and every view's file of its Capture in `views` (`{"plain": …, "ids": …}`; `views_of`:
+  the nearest plain capture at or before it and those after it up to the next plain one,
+  by the sidecars' `debug_view`) — the files of one Capture were told apart only by order
+  and size. **A person points at things in captures, never in the live game**: the
+  overlay has no live selection and no note on the game as it runs (its controls are
+  Pause/Resume, Step, Capture, Runs, Close) — a capture is frozen, keeps the components,
+  and with the ids view picks exactly; the note is written beside it. All through `dispatch::run_as(…,
   Some("human"))` in `HarnessDispatch`, so they are recorded like an agent's.
-- **The overlay's input is not the game's.** F4 is rewritten in `First` (`MessageMutator`,
-  the typed message and its `WindowEvent` copy) into `KeyCode::Unidentified`. While open:
-  mouse buttons off the overlay become `MouseButton::Other(u16::MAX)` (picking skips it; in
-  select mode a left press selects the nearest non-UI entity under the pointer, climbing to
-  a named ancestor), motion is zeroed, the wheel off the overlay zeroed, and
+- **The overlay's input is not the game's.** F4 and F5 are rewritten in `First`
+  (`MessageMutator`, the typed message and its `WindowEvent` copy) into
+  `KeyCode::Unidentified`. While open: mouse buttons off the overlay become
+  `MouseButton::Other(u16::MAX)` (picking skips it), motion is zeroed, the wheel off the overlay zeroed, and
   `ButtonInput<KeyCode/MouseButton>` are `reset_all` after `InputSystems` (text input reads
   messages, so the editor types). **Notes are written in the editor** (`overlay/dialogs.rs`,
-  `editor.html`; Note… on the controls, Write a note… on a run or a capture): one dialog
+  `editor.html`; Write a note… on a run or a capture): one dialog
   over the window (`GlobalZIndex` MAX-4, the rename box MAX-3 over it, the capture modal
   MAX-6 under), a `<textarea>` beside the rendered preview (stacked when the viewport is
   under 760 px × scale), both scrolling with scrollbars (`scroll.rs` scrolls an
@@ -771,9 +795,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the logical `ButtonInput<Key>`, which isn't reset, and the focused field); Esc closes the
   topmost dialog (rename, then link mode, then the editor) and the editor keeps its draft
   per subject (`Dialogs::drafts`, keyed by what the note is about). Link… inserts entity
-  links at the cursor (`TextEdit::Insert`): from the selection, live; on a capture the
-  editor steps aside for link mode, whose clicks pick into a list of their own (outlined
-  orange) until Insert. Naming a run or a capture is the rename box (`rename.html`): Enter
+  links at the cursor (`TextEdit::Insert`): on a capture the editor steps aside for link mode, whose clicks pick into a list of their own (outlined
+  orange) until Insert. Naming a run, or captioning a capture, is the rename box
+  (`rename.html`; its `noun` says which — a capture's button is Caption…/Edit caption…,
+  stored as the sidecar's `name`, the file name untouched so paths in notes stay valid; the
+  capture's time shows beside it, from the sidecar's `utc_ms`, else the file name): Enter
   in the field or Save saves (bevy_markup submits only from a submit button), and it is
   built fresh each time, so the field shows the current name. A field's cursor is drawn in
   the stylesheet's `caret-color` (bevy_markup gives every field the `TextCursorStyle`
@@ -864,10 +890,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   (`summary::count_notes`), and an archive older than its `run.json` or notes is
   `pack_stale` ("packed (out of date)"). The detail's template is filled after the
   scrollbars are measured (`ScrollbarsMeasured`): in either order it was a frame behind.
-  Select mode is off
-  while the view is open (no click selects what is behind the pointer, no hover box follows
-  it) and back as it was when the view closes; Select while it is open closes it and
-  selects.
+  A pick in the modal lists **what the capture kept for it** (`value_groups`, under "Values
+  in this capture"): its own components, then each ancestor's that has any ("barrel — from
+  goblin"), lines cut at 240 characters (the sidecar keeps the value whole); a pick with
+  none says how to mark components `Salient`.
 - **The overlay fits the window** (`place_panels`, `PostUpdate` before `UiSystems::Layout`,
   every frame from the UI camera's logical viewport; the layout is the pure
   `panel_layout`). The controls column is at most the window less its margins, in both
@@ -888,7 +914,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `DefaultStylesheet` and fonts are untouched. The agent's panel gets the same stylesheet.
   **`overlay_scale`** multiplies every `px` length of that stylesheet (`scale_css`, on the
   embedded text, re-registered under the same embedded path) and the sizes the overlay sets
-  in Rust (panel width and offsets, the notice, selection outlines): text is laid out at
+  in Rust (panel width and offsets, the notice): text is laid out at
   the larger size, so it stays sharp — `UiScale` would resize the game's UI too, a
   `UiTransform` scale would stretch rendered glyphs. Lengths an agent writes inline in its
   panel are not scaled; its text inherits the scaled font size.
@@ -900,12 +926,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   release, submit, enter, leave — is renamed before a game's `Update` reader; an activation
   is emitted where the game calls `HtmlFocus::activate`, so one the game itself triggers (its
   own bindings, e.g. a gamepad's, which the overlay doesn't empty) on a focused panel element
-  can be read before the rename. It takes F4 (bevy_dev_tools has F1–F3), which a game that
-  binds F4 no longer sees. Select mode takes what the game's picking hovers (never UI nodes
-  or the window, which bevy_picking's window backend reports under every pointer) and
-  otherwise casts its own ray at visible meshes (`MeshRayCast`, through `bevy/mesh_picking` —
-  the module, not the game's `MeshPickingPlugin`); a sprite needs the game's sprite picking.
-  In a window the overlay vanishes for the frames a capture takes. Whether an
+  can be read before the rename. It takes F4 (bevy_dev_tools has F1–F3) and F5 (many games'
+  quicksave), which a game that binds them no longer sees. In a window the overlay vanishes for the frames a capture takes. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.
   Picking in a capture's modal is pixel-exact only with an ids view of the same Capture
   (3D meshes; a 2D game, or a capture taken without `render_debug`, picks by the sidecar's
