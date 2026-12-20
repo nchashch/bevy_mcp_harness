@@ -103,17 +103,46 @@ pub fn test_png(width: u32, height: u32) -> Vec<u8> {
 /// A fresh per-process screenshots directory, seeded with [`SEED_CAPTURE`].
 fn fresh_screenshots_dir() -> PathBuf {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = std::env::temp_dir()
-        .join("bevy_mcp_harness_fuzz")
-        .join(format!(
-            "{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
+    static PRUNE: std::sync::Once = std::sync::Once::new();
+    let base = std::env::temp_dir().join("bevy_mcp_harness_fuzz");
+    PRUNE.call_once(|| prune_dead_processes_dirs(&base));
+    let dir = base.join(format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir is writable");
     std::fs::write(dir.join(SEED_CAPTURE), test_png(64, 48)).expect("temp dir is writable");
     dir
+}
+
+/// Removes the directories [`fresh_screenshots_dir`] made for processes that have exited
+/// (named `<pid>-<n>`; Linux, where `/proc/<pid>` says whether one is alive). AFL++ runs
+/// each input in a new process, and each left its directory behind: ~10 000 inputs into a
+/// campaign the temp dir's quota ran out, creating the next one panicked, and the mcp
+/// target's hook turned that into an abort — four nightly "crashes" that were the harness's.
+fn prune_dead_processes_dirs(base: &std::path::Path) {
+    if !std::path::Path::new("/proc/self").exists() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(base) else {
+        return;
+    };
+    let me = std::process::id();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let pid = name
+            .to_str()
+            .and_then(|name| name.split('-').next())
+            .and_then(|pid| pid.parse::<u32>().ok());
+        if let Some(pid) = pid
+            && pid != me
+            && !std::path::Path::new(&format!("/proc/{pid}")).exists()
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The render-less host composition of `examples/headless.rs` (UI layout and picking are
@@ -597,6 +626,7 @@ pub fn with_harness<R>(f: impl FnOnce(&mut BrpHarness) -> R) -> R {
 /// Invariants: no handler panics; every error is [`assert_wellformed_error`]; the app keeps
 /// updating; after the reset no mocked key or button is held.
 pub fn brp_target(data: &[u8]) {
+    log_panics();
     with_harness(|harness| {
         let methods = harness.methods().to_vec();
         match data.split_first() {
@@ -684,6 +714,45 @@ struct McpFuzz {
 /// How long one MCP request may take before the target reports a hang. The tools'
 /// own waits are capped first ([`cap_waits`]), so nothing legitimate comes near it.
 const MCP_FUZZ_REQUEST: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The environment variable naming a file every panic in a fuzz target is appended to.
+pub const PANIC_LOG_VAR: &str = "BEVY_MCP_HARNESS_FUZZ_PANIC_LOG";
+
+/// Appends every panic — any thread's: message, location, thread, backtrace — to the file
+/// [`PANIC_LOG_VAR`] names, then runs the previous hook. AFL++ (test-fuzz) discards a
+/// target's stderr, so four nightly crashes of the mcp target were recorded as `sig:06` and
+/// nothing else, and none reproduced alone; the nightly points this into its sealed logs.
+/// Installed once, by the first call of any target; a no-op without the variable.
+fn log_panics() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let Some(path) = std::env::var_os(PANIC_LOG_VAR) else {
+            return;
+        };
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            use std::io::Write;
+            let thread = std::thread::current();
+            let entry = format!(
+                "=== panic, pid {}, thread {}, unix ms {}\n{info}\n{}\n",
+                std::process::id(),
+                thread.name().unwrap_or("<unnamed>"),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |time| time.as_millis()),
+                std::backtrace::Backtrace::force_capture(),
+            );
+            if let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            {
+                let _ = file.write_all(entry.as_bytes());
+            }
+            previous(info);
+        }));
+    });
+}
 
 impl McpFuzz {
     fn get() -> &'static McpFuzz {
@@ -922,6 +991,7 @@ pub fn cap_waits(value: &mut Value) {
 /// error; a request with an id answers that id; nothing panics on any thread; the app
 /// still answers afterwards. Tools' long waits are capped ([`cap_waits`]).
 pub fn mcp_target(data: &[u8]) {
+    log_panics();
     let fuzz = McpFuzz::get();
     let Some((&mode, rest)) = data.split_first() else {
         return;
@@ -1037,6 +1107,7 @@ pub fn mcp_target(data: &[u8]) {
 /// The pure target: the parsers and validators that see caller input without touching a
 /// `World`. The first byte picks the function; each checks its contract.
 pub fn pure_target(data: &[u8]) {
+    log_panics();
     let Some((&selector, rest)) = data.split_first() else {
         return;
     };
@@ -1975,4 +2046,28 @@ pub fn logical_key(
 /// `game/type`'s character → (key, needs Shift) map.
 pub fn key_for_char(character: char) -> Option<(KeyCode, bool)> {
     crate::brp::key_for_char(character)
+}
+
+#[cfg(test)]
+mod prune_tests {
+    /// An exited process's directory goes, a live one's (this process's) stays.
+    #[test]
+    fn the_dirs_of_exited_processes_are_removed() {
+        if !std::path::Path::new("/proc/self").exists() {
+            return;
+        }
+        let base =
+            std::env::temp_dir().join(format!("bevy_mcp_harness_prune_{}", std::process::id()));
+        let dead = base.join("4294967294-0"); // above any pid_max
+        let alive = base.join(format!("{}-0", std::process::id()));
+        let other = base.join("not-a-pid");
+        for dir in [&dead, &alive, &other] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::write(dir.join("run.json"), "{}").unwrap();
+        }
+        super::prune_dead_processes_dirs(&base);
+        assert!(!dead.exists());
+        assert!(alive.exists() && other.exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
 }

@@ -1176,10 +1176,12 @@ name = "bevy_mcp_harness"
 version = "0.5.0"
 dependencies = [
  "arbitrary",
+ "async-channel",
  "axum",
  "base64 0.22.1",
  "bevy",
  "brotli-decompressor",
+ "getrandom 0.4.4",
  "image",
  "reqwest",
  "resvg",

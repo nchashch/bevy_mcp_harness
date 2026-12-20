@@ -27,6 +27,10 @@ crash_count() {
     esac 2>/dev/null | wc -l
 }
 crashes_before=$(crash_count)
+# Every panic in the target, any thread's, with a backtrace (src/fuzz.rs `log_panics`):
+# AFL++ discards the target's stderr, so a crash it records says nothing else. Absolute:
+# the driver scripts change directory.
+export BEVY_MCP_HARNESS_FUZZ_PANIC_LOG="$PWD/testing/fuzz/private/$driver-$target-panics.log"
 
 "scripts/fuzz-$driver.sh" "$target" "$seconds" "$@" >"$log" 2>&1
 status=$?

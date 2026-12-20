@@ -30,7 +30,21 @@ export CFLAGS="${CFLAGS:--O3 -funroll-loops} -DTRUE=true -DFALSE=false"
 export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64"
 # Build first (unbounded: a cold build can exceed the run budget); the timeout then bounds
 # only the run. `timeout` exits 124 when the budget elapses: a normal end for a campaign.
+# honggfuzz's build script compiles the `honggfuzz` executable and copies it to
+# hfuzz_target/honggfuzz, beside the build. A build restored from a cache without it — rust-cache
+# prunes files at a target directory's root, so CI's every night — is up to date for cargo,
+# the script never runs again, and `cargo hfuzz run` can't start ("cannot execute
+# hfuzz_target/honggfuzz"). Then drop that crate's build state (cargo's old layout,
+# build/honggfuzz-<hash> + .fingerprint/honggfuzz-<hash>, and its new one, build/honggfuzz/),
+# so the script runs again.
+if [ ! -x hfuzz_target/honggfuzz ] && [ -d hfuzz_target ]; then
+    echo "fuzz-honggfuzz: hfuzz_target/honggfuzz is missing; rebuilding the honggfuzz crate" >&2
+    find hfuzz_target -mindepth 2 -maxdepth 5 -type d \
+        \( -path '*/build/honggfuzz' -o -path '*/build/honggfuzz-*' -o -path '*/.fingerprint/honggfuzz-*' \) \
+        -prune -exec rm -rf {} +
+fi
 cargo "+$toolchain" hfuzz build --bin "$target"
+[ -x hfuzz_target/honggfuzz ] || { echo "fuzz-honggfuzz: the build left no hfuzz_target/honggfuzz" >&2; exit 1; }
 # The committed cargo-fuzz seeds (the same byte format) join the working corpus; files
 # already there are kept.
 mkdir -p "hfuzz_workspace/$target/input"

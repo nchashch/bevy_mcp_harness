@@ -105,3 +105,13 @@ debug tool seemed not to be sensitive. Three things changed:
   each input alone, in a fresh process, and reports what does not reproduce.
 - `tests/fuzz_corpus.rs` and `tests/arbtest.rs` run `mcp` too, so the target is exercised
   on every push.
+- In practice: four test-fuzz `mcp` crashes (`sig:06`, 12–28 minutes into a campaign) did not
+  reproduce alone, and AFL++ had discarded the target's stderr, so nothing said what
+  aborted. Every target now appends its panics, with a thread name and a backtrace, to a
+  sealed panic log (`BEVY_MCP_HARNESS_FUZZ_PANIC_LOG`). With it, a local campaign showed the
+  cause: AFL++ runs inputs in new processes, each served app left a temp directory behind,
+  and ~10 000 of them exhausted the temp dir's quota; creating the next panicked. A
+  process now removes the directories of exited ones first. And the build caches broke
+  honggfuzz: rust-cache prunes the `honggfuzz` executable its build script leaves at the
+  target directory's root, which a restored build never writes again; the driver script
+  rebuilds that crate when the executable is missing.

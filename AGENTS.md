@@ -213,7 +213,8 @@ Tests (`tests/*.rs` need `--features fuzzing`): `brp_robustness` (hostile params
 `game/*` method in-process), `input_model` (proptest-state-machine model of keyboard/mouse/
 gamepad: held sets, one-frame edges, reset counts), `mcp_properties` (MCP validators against
 independent oracles), `annotate` (anchors against arithmetic, the SVG allowlist as data,
-renders against pixel sets), `arbtest` (arbitrary bytes through the three fuzz targets), `fuzz_corpus`
+renders against pixel sets), `arbtest` (arbitrary bytes through the three fuzz targets), `panic_log` (a target's
+panic on another thread reaches the panic log, in a child process), `fuzz_corpus`
 (replays `testing/fuzz/libfuzzer/seeds/` — add every fuzz finding there), `network` (the real
 listeners over loopback: malformed bodies, hostile tool arguments, broken sessions, foreign
 `Host`; `mcp_tools_do_what_they_say` checks every tool's effect against the app — extend it
@@ -232,7 +233,18 @@ crop/downscale) and `mcp` (the served app over loopback HTTP: tool calls, raw JS
 hostile headers and `Authorization` values (a request without the token must get 401); every request answered within 20 s, a panic on any thread
 aborts, the tools' own waits capped by `cap_waits`). honggfuzz is not vendored: its
 scripts pass `CFLAGS=-DTRUE=true` for current binutils, and the crate is pinned to the
-installed `cargo-hfuzz` (`=0.5.62`). CI: `ci.yml` (the tests above; its `render` job installs lavapipe —
+installed `cargo-hfuzz` (`=0.5.62`). Its build script copies the `honggfuzz` executable
+to `hfuzz_target/honggfuzz`, which rust-cache prunes (a file at a target directory's root):
+restored, the build is up to date and never copies it again, so `scripts/fuzz-honggfuzz.sh`
+drops the honggfuzz crate's build state when the executable is missing (every honggfuzz
+campaign failed at start from the first cached night until this). Every target appends its
+panics, any thread's, with a backtrace, to the file `BEVY_MCP_HARNESS_FUZZ_PANIC_LOG` names
+(`fuzz::log_panics`; `scripts/fuzz-ci-run.sh` sets
+`testing/fuzz/private/<driver>-<target>-panics.log`, sealed with the logs): AFL++ discards
+the target's stderr. A served app's files go to a per-process temp directory, and each
+process first removes those of exited processes (`prune_dead_processes_dirs`): AFL++ runs
+inputs in new processes, and ~10 000 left-behind directories exhausted the temp dir's quota —
+the target's abort on that panic was the nightly test-fuzz `mcp` "crash". CI: `ci.yml` (the tests above; its `render` job installs lavapipe —
 `mesa-vulkan-drivers` — and runs `render` with `--ignored`), `nightly.yml` (twelve campaigns: each
 driver × target, 30–60 min, corpora carried over; logs, crashing inputs and corpora sealed
 with `age` to `.github/fuzz-artifacts.age.pub` — the job log shows counts only, never an
