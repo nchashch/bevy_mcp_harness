@@ -1701,13 +1701,17 @@ fn an_ids_view_makes_picking_pixel_exact() {
     let groups = &state(&mut app)["note"]["values"];
     assert_eq!(groups.as_array().map(Vec::len), Some(1), "{groups}");
     assert_eq!(plain(&groups[0]["title"]), "barrel — from goblin");
-    let lines: Vec<String> = groups[0]["lines"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(plain)
-        .collect();
-    assert_eq!(lines, ["Enemy: {\"speed\":2.5}", "Health: 0"]);
+    assert_eq!(
+        groups[0]["markdown"],
+        json!("**Enemy**\n\n- speed: `2.5`\n\n**Health**: `0`\n"),
+        "{groups}"
+    );
+    assert!(
+        groups[0]["html"]
+            .as_str()
+            .is_some_and(|html| html.contains("<strong>Enemy</strong>")),
+        "{groups}"
+    );
     // A note on it carries those values and names every view of the Capture.
     click(&mut app, "capture-write");
     focus_editor(&mut app);

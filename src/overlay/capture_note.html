@@ -25,7 +25,7 @@
     {% for group in values %}
     <div class="values">
       <p class="label">{{ group.title }}</p>
-      {% for line in group.lines %}<p class="value">{{ line }}</p>{% endfor %}
+      {% if group.html %}{{ group.html | safe }}{% endif %}
       {% if group.none %}<p class="hint">Nothing kept: mark its components with #[reflect(@bevy_mcp_harness::Salient)].</p>{% endif %}
     </div>
     {% endfor %}

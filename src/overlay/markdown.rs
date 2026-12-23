@@ -95,9 +95,248 @@ pub(super) fn entity_link(label: &str, entity: u64) -> String {
     format!("[{text}]({ENTITY_LINK}{entity})")
 }
 
+/// A pick's component values (`components::values_for`'s map, component name → reflected
+/// JSON) as Markdown for [`note_html`]: each component's name in bold, then its fields as a
+/// nested list, a field's value in a code span. A number keeps at most three decimals (or
+/// three significant digits in scientific notation, far from 1); a list of at most four
+/// numbers reads as a tuple, `(1, 2.5, 0)` (a `Vec3`, a quaternion, a colour); other short
+/// lists of plain values stay on one line. Deep or long values are cut
+/// (`VALUE_MAX_DEPTH`, `VALUE_MAX_ITEMS`, `VALUE_MAX_CHARS`). The values come from a run
+/// folder, which anyone can edit: names are escaped and values are code, and [`note_html`]
+/// shows any HTML as text.
+pub(super) fn values_markdown(values: &serde_json::Map<String, serde_json::Value>) -> String {
+    let mut out = String::new();
+    for (name, value) in values.iter().take(VALUE_MAX_ITEMS) {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        match inline_value(value) {
+            Some(text) => out.push_str(&format!("**{}**: {}\n", escape(name), code(&text))),
+            None => {
+                out.push_str(&format!("**{}**\n\n", escape(name)));
+                list_value(value, 0, &mut out);
+            }
+        }
+    }
+    if values.len() > VALUE_MAX_ITEMS {
+        out.push_str(&format!("\n… {} more\n", values.len() - VALUE_MAX_ITEMS));
+    }
+    out
+}
+
+const VALUE_MAX_DEPTH: usize = 6;
+const VALUE_MAX_ITEMS: usize = 32;
+const VALUE_MAX_CHARS: usize = 240;
+/// A list of plain values longer than this (as text) is a list, not one line.
+const VALUE_INLINE_CHARS: usize = 60;
+
+/// `value` on one line, if it reads well there: a plain value, an empty container, up to four
+/// numbers as a tuple, or a short list of plain values.
+fn inline_value(value: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    match value {
+        Value::Array(items) if items.is_empty() => Some("[]".to_owned()),
+        Value::Object(fields) if fields.is_empty() => Some("{}".to_owned()),
+        Value::Array(items) if items.len() <= 4 && items.iter().all(Value::is_number) => {
+            let parts: Vec<String> = items.iter().filter_map(plain).collect();
+            Some(format!("({})", parts.join(", ")))
+        }
+        Value::Array(items) => {
+            let parts: Option<Vec<String>> = items.iter().map(plain).collect();
+            let text = format!("[{}]", parts?.join(", "));
+            (text.chars().count() <= VALUE_INLINE_CHARS).then_some(text)
+        }
+        Value::Object(_) => None,
+        other => plain(other),
+    }
+}
+
+/// A plain value as text: a number shortened, a string quoted and cut, `true`, `null`.
+fn plain(value: &serde_json::Value) -> Option<String> {
+    use serde_json::Value;
+    Some(match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(b) => b.to_string(),
+        Value::Number(n) => number(n),
+        Value::String(s) => {
+            let quoted = serde_json::to_string(s).unwrap_or_default();
+            if quoted.chars().count() > VALUE_MAX_CHARS {
+                quoted.chars().take(VALUE_MAX_CHARS).collect::<String>() + "…"
+            } else {
+                quoted
+            }
+        }
+        Value::Array(_) | Value::Object(_) => return None,
+    })
+}
+
+fn number(n: &serde_json::Number) -> String {
+    if n.is_i64() || n.is_u64() {
+        return n.to_string();
+    }
+    let Some(f) = n.as_f64().filter(|f| f.is_finite()) else {
+        return n.to_string();
+    };
+    if f != 0.0 && (f.abs() >= 1e6 || f.abs() < 1e-3) {
+        return format!("{f:.3e}");
+    }
+    let text = format!("{f:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// `value`'s fields or items as list lines, `depth` levels in (two spaces each).
+fn list_value(value: &serde_json::Value, depth: usize, out: &mut String) {
+    use serde_json::Value;
+    let indent = "  ".repeat(depth);
+    if depth >= VALUE_MAX_DEPTH {
+        out.push_str(&format!("{indent}- …\n"));
+        return;
+    }
+    let mut entry = |label: Option<String>, item: &Value| match (label, inline_value(item)) {
+        (Some(label), Some(text)) => out.push_str(&format!("{indent}- {label}: {}\n", code(&text))),
+        (None, Some(text)) => out.push_str(&format!("{indent}- {}\n", code(&text))),
+        (label, None) => {
+            out.push_str(&format!(
+                "{indent}- {}\n",
+                label.unwrap_or_else(|| "·".to_owned())
+            ));
+            list_value(item, depth + 1, out);
+        }
+    };
+    let (shown, total) = match value {
+        Value::Object(fields) => {
+            for (key, item) in fields.iter().take(VALUE_MAX_ITEMS) {
+                entry(Some(escape(key)), item);
+            }
+            (fields.len().min(VALUE_MAX_ITEMS), fields.len())
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().take(VALUE_MAX_ITEMS).enumerate() {
+                entry(Some(format!("\\[{i}\\]")), item);
+            }
+            (items.len().min(VALUE_MAX_ITEMS), items.len())
+        }
+        other => {
+            entry(None, other);
+            (1, 1)
+        }
+    };
+    if total > shown {
+        out.push_str(&format!("{indent}- … {} more\n", total - shown));
+    }
+}
+
+/// `text` as a Markdown code span: fenced by more backticks than it holds in a row, padded
+/// when it starts or ends with one.
+fn code(text: &str) -> String {
+    let mut longest = 0;
+    let mut run = 0;
+    for c in text.chars() {
+        run = if c == '`' { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    let fence = "`".repeat(longest + 1);
+    let pad = if text.starts_with('`') || text.ends_with('`') {
+        " "
+    } else {
+        ""
+    };
+    format!("{fence}{pad}{text}{pad}{fence}")
+}
+
+/// `text` with Markdown's punctuation escaped, so a field name is shown as written.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        if c == '\n' || c == '\r' {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Component values read as Markdown: names in bold, fields as a nested list, numbers
+    /// shortened, small number lists as tuples, long lists cut, names escaped and values code.
+    #[test]
+    fn component_values_read_as_markdown() {
+        let values = serde_json::json!({
+            "Health": 0,
+            "Transform": {
+                "translation": [1.0, 2.5, -0.0000001],
+                "rotation": [0.0, 0.70710677, 0.0, 0.70710677],
+                "scale": [1.0, 1.0, 1.0],
+            },
+            "Enemy": {"speed": 2.5, "target": null, "state": {"Chasing": {"since": 12}}},
+            "Name": "goblin `boss`",
+            "Path": {"points": [[0, 0], [1, 2]], "tags": ["a", "b"]},
+            "Big": 12345678.9,
+            "*strong*": true,
+        });
+        let markdown = values_markdown(values.as_object().unwrap());
+        assert_eq!(
+            markdown,
+            "**\\*strong\\***: `true`\n\
+             \n\
+             **Big**: `1.235e7`\n\
+             \n\
+             **Enemy**\n\
+             \n\
+             - speed: `2.5`\n\
+             - state\n\
+             \x20 - Chasing\n\
+             \x20   - since: `12`\n\
+             - target: `null`\n\
+             \n\
+             **Health**: `0`\n\
+             \n\
+             **Name**: ``\"goblin `boss`\"``\n\
+             \n\
+             **Path**\n\
+             \n\
+             - points\n\
+             \x20 - \\[0\\]: `(0, 0)`\n\
+             \x20 - \\[1\\]: `(1, 2)`\n\
+             - tags: `[\"a\", \"b\"]`\n\
+             \n\
+             **Transform**\n\
+             \n\
+             - rotation: `(0, 0.707, 0, 0.707)`\n\
+             - scale: `(1, 1, 1)`\n\
+             - translation: `(1, 2.5, -1.000e-7)`\n"
+        );
+        let html = note_html(&markdown);
+        assert!(html.contains("<strong>Transform</strong>"), "{html}");
+        assert!(html.contains("<li>"), "{html}");
+        // A long list is cut, and depth too.
+        let long = serde_json::json!({"List": (0..40).collect::<Vec<i32>>()});
+        let markdown = values_markdown(long.as_object().unwrap());
+        assert!(markdown.contains("- … 8 more"), "{markdown}");
+        let mut deep = serde_json::json!(1);
+        for _ in 0..10 {
+            deep = serde_json::json!({"a": deep});
+        }
+        let markdown = values_markdown(
+            &serde_json::json!({"Deep": deep})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert!(markdown.contains("- …\n"), "{markdown}");
+    }
     use proptest::prelude::*;
 
     fn plain(html: &str) -> String {

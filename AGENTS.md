@@ -961,8 +961,14 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   scrollbars are measured (`ScrollbarsMeasured`): in either order it was a frame behind.
   A pick in the modal lists **what the capture kept for it** (`value_groups`, under "Values
   in this capture"): its own components, then each ancestor's that has any ("barrel — from
-  goblin"), lines cut at 240 characters (the sidecar keeps the value whole); a pick with
-  none says how to mark components `Salient`.
+  goblin"), pretty-printed as Markdown and rendered like a note
+  (`markdown::values_markdown` → `note_html`): each component's name in bold, a plain value
+  beside it, a struct's fields as a nested list; values in code spans, numbers at three
+  decimals (scientific far from 1), up to four numbers as a tuple (`(1, 2.5, 0)`: vectors,
+  quaternions, colours), short lists of plain values on one line; cut at 6 levels, 32 items,
+  240 characters a string (the sidecar keeps the value whole). Names are escaped and values
+  are code, so a run folder's text can't make markup. A pick with none says how to mark
+  components `Salient`.
 - **The overlay fits the window** (`place_panels`, `PostUpdate` before `UiSystems::Layout`,
   every frame from the UI camera's logical viewport; the layout is the pure
   `panel_layout`). The controls column is at most the window less its margins, in both

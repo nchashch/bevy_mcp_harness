@@ -337,9 +337,9 @@ textarea:focus-visible {
   gap: 2px;
 }
 
-.value {
-  color: #c9d1d9;
-  white-space: pre-wrap;
+/* A pick's values: its fields' names dimmed beside their (code) values. */
+.values .md li {
+  color: #9aa6b2;
 }
 
 /* The dialogs (`overlay/dialogs.rs`). */

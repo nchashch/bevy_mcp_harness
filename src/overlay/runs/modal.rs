@@ -780,13 +780,13 @@ fn names(picked: &[Pick]) -> String {
     }
 }
 
-/// The most picks whose values the side panel lists, and the longest value line it shows
-/// (the sidecar keeps the whole value).
+/// The most picks whose values the side panel lists (each value is cut by
+/// `markdown::values_markdown`; the sidecar keeps the whole value).
 const MAX_VALUE_PICKS: usize = 4;
-const MAX_VALUE_CHARS: usize = 240;
 
 /// What the capture kept for each pick (`crate::components`): a group per entity that holds
-/// values — the pick's own, then each ancestor's ("from goblin") — of `Type: value` lines.
+/// values — the pick's own, then each ancestor's ("from goblin") — pretty-printed as Markdown
+/// (`markdown`) and rendered (`html`): each component in bold, its fields a nested list.
 /// `None` for a capture that kept no components (taken before they were kept).
 fn value_groups(sidecar: Option<&Value>, picked: &[Pick]) -> Option<Vec<Value>> {
     let components = sidecar?.get("components").filter(|c| c.is_object())?;
@@ -811,22 +811,14 @@ fn value_groups(sidecar: Option<&Value>, picked: &[Pick]) -> Option<Vec<Value>> 
                     name.unwrap_or_else(|| format!("entity {entity}"))
                 )
             };
-            let lines: Vec<String> = values
-                .iter()
-                .map(|(key, value)| {
-                    let mut text = format!("{key}: {value}");
-                    if text.chars().count() > MAX_VALUE_CHARS {
-                        text = text.chars().take(MAX_VALUE_CHARS).collect::<String>() + "…";
-                    }
-                    breakable(&text)
-                })
-                .collect();
-            groups.push(json!({"title": breakable(&title), "lines": lines}));
+            // Pretty-printed: each component's name, its fields as a nested list.
+            let markdown = super::super::markdown::values_markdown(values);
+            let html = super::super::markdown::note_html(&markdown);
+            groups.push(json!({"title": breakable(&title), "markdown": markdown, "html": html}));
         }
         if !any {
             groups.push(json!({
                 "title": breakable(&pick.label),
-                "lines": [],
                 "none": true,
             }));
         }
