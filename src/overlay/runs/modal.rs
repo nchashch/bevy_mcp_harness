@@ -20,8 +20,10 @@
 //! the modal.
 //!
 //! **Pixel-exact picking.** A Capture taken with an ids view (`human-ids`, `crate::ids`) gives
-//! every pixel's entity: the modal looks for one among the captures taken right after the
-//! opened one (up to the next plain capture), or uses the opened capture if it is one. A
+//! every pixel's entity, for every view of that Capture (they show the same paused frame): the
+//! modal uses the opened capture if it is the ids view, else the ids view among the rest of its
+//! Capture — before it back to the plain view, after it up to the next plain one ([`ids_for`]).
+//! A
 //! click then picks what is drawn under the pointer first — the box candidates follow, for
 //! what is behind it — a click on nothing drawn picks nothing, and an unidentified pixel
 //! falls back to the boxes. Picks with pixels are outlined along their shape (an RGBA image
@@ -144,13 +146,35 @@ impl IdsMap {
     }
 }
 
-/// The ids capture of the same Capture as `path`: `path` itself if it is one, else the first
-/// ids capture among `following` (the captures taken after it) before the next plain one.
-fn ids_for(path: &Path, sidecar: Option<&Value>, following: &[PathBuf]) -> Option<IdsMap> {
-    if let Some(sidecar) = sidecar
-        && sidecar["debug_view"] == "ids"
-    {
+/// The ids capture of the same Capture as `path`: `path` itself if it is one, else one among
+/// its neighbours. A Capture's files follow each other, plain first (plain, ids, depth,
+/// normals, wireframe, physics: the overlay's `capture_views`), so for a view after the ids
+/// one it is *behind* it: `preceding` (the captures taken before it, nearest first) is searched
+/// back to the Capture's plain view, then `following` (taken after it, oldest first) up to the
+/// next Capture's plain view. Every view of a Capture shows the same paused frame from the same
+/// camera, so the ids pixels are exact for each of them.
+fn ids_for(
+    path: &Path,
+    sidecar: Option<&Value>,
+    preceding: &[PathBuf],
+    following: &[PathBuf],
+) -> Option<IdsMap> {
+    let kind = sidecar.and_then(|sidecar| sidecar["debug_view"].as_str());
+    if let (Some("ids"), Some(sidecar)) = (kind, sidecar) {
         return IdsMap::load(path, sidecar);
+    }
+    // Not the plain view: the Capture began before it.
+    if kind != Some("plain") {
+        for previous in preceding {
+            let Some(sidecar) = read_sidecar(previous) else {
+                break;
+            };
+            match sidecar["debug_view"].as_str() {
+                Some("ids") => return IdsMap::load(previous, &sidecar),
+                Some("plain") | None => break,
+                Some(_) => {}
+            }
+        }
     }
     for next in following {
         let sidecar = read_sidecar(next)?;
@@ -232,7 +256,12 @@ pub(super) fn install(app: &mut App) {
 
 /// A capture decoded and scaled to `width` (never up), its own size, its sidecar and the ids
 /// view of its Capture (see [`ids_for`]).
-fn decode(path: &Path, width: u32, following: &[PathBuf]) -> Option<Decoded> {
+fn decode(
+    path: &Path,
+    width: u32,
+    preceding: &[PathBuf],
+    following: &[PathBuf],
+) -> Option<Decoded> {
     let image = crate::ids::open_for_display(path)?;
     let own = UVec2::new(image.width(), image.height());
     let width = width.min(own.x).max(1);
@@ -250,7 +279,7 @@ fn decode(path: &Path, width: u32, following: &[PathBuf]) -> Option<Decoded> {
         })
         .filter(|size| size.x > 0 && size.y > 0)
         .unwrap_or(own);
-    let ids = ids_for(path, sidecar.as_ref(), following);
+    let ids = ids_for(path, sidecar.as_ref(), preceding, following);
     Some(Decoded {
         image: Image::from_dynamic(scaled, true, RenderAssetUsages::default()),
         capture_size,
@@ -379,19 +408,27 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             return;
         };
         let file = capture.path.clone();
-        // The rest of its Capture, if it was taken with others (oldest first).
+        // The rest of its Capture, if it was taken with others: those before it (nearest
+        // first) and after it (oldest first).
+        let preceding: Vec<PathBuf> = view.captures[..index]
+            .iter()
+            .rev()
+            .take(MAX_VIEWS)
+            .map(|capture| capture.path.clone())
+            .collect();
         let following: Vec<PathBuf> = view
             .captures
             .iter()
             .skip(index + 1)
-            .take(8)
+            .take(MAX_VIEWS)
             .map(|capture| capture.path.clone())
             .collect();
         view.enlarged = Some(Enlarged {
             index,
             loaded: None,
             task: Some(
-                AsyncComputeTaskPool::get().spawn(async move { decode(&file, width, &following) }),
+                AsyncComputeTaskPool::get()
+                    .spawn(async move { decode(&file, width, &preceding, &following) }),
             ),
             picked: Vec::new(),
             linking: false,
@@ -1241,5 +1278,57 @@ mod tests {
                                       {"entity": 3, "bounding_box": "nope"}],
                          "ui": 7});
         assert!(candidates(&odd, UVec2::new(640, 480), Vec2::new(1.0, 1.0)).is_empty());
+    }
+
+    /// Every view of a Capture finds its ids view: the plain view and the ids view itself,
+    /// and the views taken after the ids one (depth, normals, wireframe, physics), which
+    /// looked only forward and fell back to boxes. A view of the next Capture, which has no
+    /// ids view, doesn't borrow the previous Capture's.
+    #[test]
+    fn every_view_of_a_capture_finds_its_ids_view() {
+        let dir = crate::brp::tests::test_run_dir().join("captures");
+        std::fs::create_dir_all(&dir).unwrap();
+        let views = [
+            "plain",
+            "ids",
+            "depth",
+            "normals",
+            "wireframe",
+            "physics",
+            "plain",
+            "depth",
+        ];
+        let paths: Vec<PathBuf> = views
+            .iter()
+            .enumerate()
+            .map(|(i, view)| {
+                let path = dir.join(format!("{}-human-{view}.png", 1500 + i));
+                let mut sidecar = json!({"debug_view": view});
+                if *view == "ids" {
+                    let png = crate::ids::encode_png(vec![1; 4 * 2], [4, 2]).unwrap();
+                    std::fs::write(&path, png).unwrap();
+                    sidecar["ids"] = json!({"rows": [{"entity": 42, "pixels": 8}]});
+                }
+                std::fs::write(path.with_extension("json"), sidecar.to_string()).unwrap();
+                path
+            })
+            .collect();
+        let found = |index: usize| {
+            let preceding: Vec<PathBuf> = paths[..index].iter().rev().cloned().collect();
+            let following = &paths[index + 1..];
+            ids_for(
+                &paths[index],
+                read_sidecar(&paths[index]).as_ref(),
+                &preceding,
+                following,
+            )
+            .and_then(|ids| ids.entity(1))
+        };
+        for (index, view) in views.iter().enumerate().take(6) {
+            assert_eq!(found(index), Some(42), "{view} ({index})");
+        }
+        assert_eq!(found(6), None, "the next Capture's plain view");
+        assert_eq!(found(7), None, "the next Capture's depth view");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 }

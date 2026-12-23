@@ -931,8 +931,11 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the sidecar (`candidates`): UI rows with text or a name, then entity boxes, each
   smallest first, boxes over 90 % of the capture left out; again at the same spot (≤ 4
   capture px) takes the next, Shift+click adds or removes. **With an ids view** of the same
-  Capture (the opened capture if it is one, else an `ids` capture among the next ones before
-  a plain one, `ids_for`) the pixel under the click comes first (`picks_at`): what is drawn
+  Capture (the opened capture if it is one, else the `ids` capture among the rest of its
+  Capture: back to its plain view, then forward to the next plain one, `ids_for` — every view
+  shows the same paused frame, so depth, normals, wireframe and physics pick and outline
+  exactly too; until 2026-12-24 it looked only forward, and every view after `ids` fell back
+  to boxes) the pixel under the click comes first (`picks_at`): what is drawn
   there, then the boxes behind it; nothing where nothing is drawn; the boxes alone on an
   unidentified pixel. Picks are outlined yellow and
   entities other notes on the capture are about blue — children of the image placed in

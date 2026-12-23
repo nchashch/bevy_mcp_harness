@@ -39,8 +39,9 @@ The design history behind these changes lives in
   materials swapped by reflection for one capture and put back), saves a 16-bit grey PNG of
   rows, serves it in false colour and answers an `ids` table: each row's entity, pixels in
   view and their box, and the count of pixels it couldn't identify (sprites, gizmos, custom
-  passes). The overlay's Capture takes it right after the plain view; in the capture modal a
-  click then picks exactly what is drawn under it, picks are outlined along their shape and
+  passes). The overlay's Capture takes it right after the plain view; in the capture modal,
+  on any view of that Capture (plain, depth, normals, wireframe, physics), a click then picks
+  exactly what is drawn under it, picks are outlined along their shape and
   a single pick says how many pixels of it show. `render_debug` now also enables
   `bevy/bevy_gizmos` (the view turns gizmos off for its frame).
 - In the capture modal, the line over each note names the entities it is about as links:

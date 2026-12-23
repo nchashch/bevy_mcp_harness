@@ -3,3 +3,4 @@
 ## [2026-10-28 15:39] update | aiwg index sync
 ## [2026-10-28 15:39] ingest | intake-from-codebase + memory-ingest (sdlc-complete): 9 SDLC pages + provenance from AGENTS.md, ADRs 0001-0011, bug_0001, api-friction, skills
 ## [2026-12-23 21:32] update | bevy_markup from crates.io 0.10.0 instead of the ../bevy_markup path dependency (CI, Build caches and Advisories failed to resolve it since 2026-12-20)
+## [2026-12-23 22:47] update | capture modal: every view of a Capture uses its ids view for pixel-exact picking and outlines (views after ids fell back to boxes)

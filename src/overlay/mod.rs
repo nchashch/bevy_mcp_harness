@@ -1074,8 +1074,8 @@ const MISSING_VIEWS: &str = if cfg!(feature = "render_debug") {
     " (ids, depth, normals and wireframe need the render_debug or playtest feature)"
 };
 
-/// The views Capture takes. `ids` comes right after `plain`, so the two show the same paused
-/// frame and the capture modal finds it (it looks among the captures after a plain one).
+/// The views Capture takes. `ids` comes right after `plain`; every view shows the same paused
+/// frame, and the capture modal finds the ids view from any of them (back to the plain one).
 /// Motion vectors are left out: the overlay pauses the game, and a paused frame's are all
 /// zero. The deferred buffers need a deferred camera, which most games don't use.
 ///
