@@ -1054,11 +1054,15 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `HarnessClient::call` waits at most `CALL_TIMEOUT` (30 s), so a frozen app surfaces as an
   error instead of a hung tool call. `getrandom` makes the MCP token. `reqwest` is only the
   `fuzzing` feature's loopback client (tests and fuzz targets).
-- `bevy_markup` (features `overlay` → `text-input`), a **path dependency** on `../bevy_markup`
-  while the overlay is an experiment: a checkout without that sibling doesn't resolve, with
-  or without the feature (cargo resolves optional path dependencies too), so CI and
-  `cargo package` need it published first. bevy_markup has this crate only as a
-  dev-dependency (no cycle).
+- `bevy_markup` 0.10 from crates.io (features `overlay` → `text-input`; 0.10.0 is the first
+  release with `HtmlSignalSystems`, which `filter_signals` orders after). It was a path
+  dependency on `../bevy_markup` from 2026-12-18 to 2026-12-24, and cargo resolves optional
+  path dependencies too, so every checkout without that sibling — CI's included — failed to
+  resolve; don't go back to a path dependency for the committed manifest (a local
+  `[patch.crates-io]` in `.cargo/config.toml` tries unreleased bevy_markup changes instead).
+  CI doesn't build `overlay`: after a bevy_markup bump run `cargo clippy --lib --features
+  overlay -- -D warnings` and `cargo test --lib --features overlay overlay`. bevy_markup has
+  this crate only as a dev-dependency (no cycle).
 - `tar` 0.4 and `zstd` 0.14 (`zstdmt`), feature `overlay` only: the Runs view's Pack. zstd
   builds the C library (`zstd-sys`); a build without `overlay` has neither.
 - `resvg` 0.50 (`text`, `system-fonts`; no `raster-images`) — the same line as bevy_markup's
