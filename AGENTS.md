@@ -959,6 +959,13 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   (`summary::count_notes`), and an archive older than its `run.json` or notes is
   `pack_stale` ("packed (out of date)"). The detail's template is filled after the
   scrollbars are measured (`ScrollbarsMeasured`): in either order it was a frame behind.
+  **Zoom**: Ctrl+wheel over the capture zooms at the pointer (`zoom_at`, ×1.25 a notch, up to
+  8×; the capture's point under the pointer stays as far as the image can move — it never
+  shows past its edges, `clamp_pan`); zoomed, the wheel pans (Shift+wheel across) and so does
+  a right/middle drag; Ctrl+0 fits. The image is absolutely positioned in `CaptureArea`
+  (`size_image`: centered + pan): a flex item larger than its container isn't centered on the
+  cross axis in taffy, which put a zoomed capture's top at the room's top. Ctrl is read from
+  `ButtonInput<Key>` (the overlay resets `ButtonInput<KeyCode>` while open).
   A pick in the modal lists **what the capture kept for it** (`value_groups`, under "Values
   in this capture"): its own components, then each ancestor's that has any ("barrel — from
   goblin"), pretty-printed as Markdown and rendered like a note

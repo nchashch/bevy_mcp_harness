@@ -19,6 +19,14 @@
 //! `[label](entity:<id>)` links in the note. A click beside the image, Close or Esc closes
 //! the modal.
 //!
+//! **Zoom.** Ctrl+wheel over the capture zooms at the pointer ([`zoom_at`]: the capture's point
+//! under it stays, as far as the image can move), from fitted to [`MAX_ZOOM`]; zoomed, the
+//! wheel moves it (Shift+wheel across) and so does a right- or middle-button drag (the left
+//! button picks); Ctrl+0 fits it again; another capture opens fitted. The image is placed
+//! absolutely in its room ([`size_image`]), centered and moved by the pan, never past its edges
+//! ([`clamp_pan`]). The marks are its children in percent and a click maps through its rect, so
+//! picking and outlines work at any zoom.
+//!
 //! **Pixel-exact picking.** A Capture taken with an ids view (`human-ids`, `crate::ids`) gives
 //! every pixel's entity, for every view of that Capture (they show the same paused frame): the
 //! modal uses the opened capture if it is the ids view, else the ids view among the rest of its
@@ -71,7 +79,17 @@ pub(super) struct Enlarged {
     at: Option<Vec2>,
     here: usize,
     cycle: usize,
+    /// The view: 1 fits the capture to the room (up to [`MAX_ZOOM`]), and how far the image's
+    /// center is from the room's, in logical px (kept within the image's edges).
+    zoom: f32,
+    pan: Vec2,
 }
+
+/// The closest zoom (× the fitted size), and each wheel notch's factor.
+const MAX_ZOOM: f32 = 8.0;
+const ZOOM_STEP: f32 = 1.25;
+/// Wheel pixels (a trackpad's) per zoom step.
+const PIXELS_PER_STEP: f32 = 50.0;
 
 struct Decoded {
     image: Image,
@@ -256,7 +274,9 @@ pub(super) fn install(app: &mut App) {
                 (update_contexts, update_marks).before(bevy_markup::prelude::HtmlUiSystems::Render),
             ),
         )
-        .add_observer(press_capture);
+        .add_observer(press_capture)
+        .add_observer(wheel_capture)
+        .add_observer(drag_capture);
 }
 
 /// A capture decoded and scaled to `width` (never up), its own size, its sidecar and the ids
@@ -441,6 +461,8 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             at: None,
             here: 0,
             cycle: 0,
+            zoom: 1.0,
+            pan: Vec2::ZERO,
         });
     }
     let images: Vec<Entity> = world
@@ -564,13 +586,27 @@ pub(super) fn shut_modal(world: &mut World) {
 /// — unless a dialog is open over it: Esc is the dialog's.
 fn escape_closes_the_modal(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    view: Res<RunsView>,
+    held: Res<ButtonInput<Key>>,
+    mut view: ResMut<RunsView>,
     dialogs: Res<crate::overlay::dialogs::Dialogs>,
     mut overlay: ResMut<crate::overlay::Overlay>,
 ) {
-    let escape = keys.read().any(|key| {
-        key.key_code == KeyCode::Escape && key.state == bevy::input::ButtonState::Pressed
-    });
+    let (mut escape, mut fit_key) = (false, false);
+    for key in keys.read() {
+        if key.state != bevy::input::ButtonState::Pressed {
+            continue;
+        }
+        escape |= key.key_code == KeyCode::Escape;
+        fit_key |= held.pressed(Key::Control)
+            && (key.key_code == KeyCode::Digit0 || key.key_code == KeyCode::Numpad0);
+    }
+    // Ctrl+0: back to the fitted view.
+    if fit_key
+        && !dialogs.any_open()
+        && let Some(enlarged) = view.enlarged.as_mut()
+    {
+        (enlarged.zoom, enlarged.pan) = (1.0, Vec2::ZERO);
+    }
     if escape && view.enlarged.is_some() && !dialogs.any_open() {
         overlay
             .actions
@@ -614,7 +650,9 @@ fn poll_modal(
         Marks::default(),
         ImageNode::new(handle),
         Node {
-            // Sized by `size_image` once the area is measured.
+            // Sized and placed by `size_image` once the area is measured: absolute, since a
+            // flex item larger than its container isn't centered on the cross axis.
+            position_type: PositionType::Absolute,
             width: Val::Px(0.0),
             height: Val::Px(0.0),
             flex_shrink: 0.0,
@@ -681,12 +719,124 @@ fn size_image(
     if room.x <= 0.0 || room.y <= 0.0 {
         return;
     }
-    let size = fit(loaded.capture_size, room);
+    let Some(enlarged) = view.enlarged.as_ref() else {
+        return;
+    };
+    // Centered in the room, moved by the pan; zoomed, it overflows the room, which clips it.
+    let size = fit(loaded.capture_size, room) * enlarged.zoom;
+    let at = (room - size) / 2.0 + clamp_pan(enlarged.pan, size, room);
     let (width, height) = (Val::Px(size.x), Val::Px(size.y));
-    if node.width != width || node.height != height {
+    let (left, top) = (Val::Px(at.x), Val::Px(at.y));
+    if node.width != width || node.height != height || node.left != left || node.top != top {
         node.width = width;
         node.height = height;
+        node.left = left;
+        node.top = top;
     }
+}
+
+/// `pan` kept so an image of `size` in a `room` covers it where it can: it moves at most as
+/// far as it overflows on each side, and not at all along an axis it fits.
+pub(super) fn clamp_pan(pan: Vec2, size: Vec2, room: Vec2) -> Vec2 {
+    let reach = ((size - room) / 2.0).max(Vec2::ZERO);
+    pan.clamp(-reach, reach)
+}
+
+/// The view after zooming by `factor` at `at` (logical px), for an image fitted at `fitted`
+/// in a room of `room` centered at `center`: the capture's point under the pointer stays there.
+pub(super) fn zoom_at(
+    (zoom, pan): (f32, Vec2),
+    factor: f32,
+    at: Vec2,
+    fitted: Vec2,
+    room: Vec2,
+    center: Vec2,
+) -> (f32, Vec2) {
+    let next = (zoom * factor).clamp(1.0, MAX_ZOOM);
+    if next == 1.0 {
+        return (1.0, Vec2::ZERO);
+    }
+    let size = fitted * zoom;
+    let image_center = center + clamp_pan(pan, size, room);
+    // Where the pointer is on the image, in fractions of it from its center.
+    let on_image = (at - image_center) / size;
+    let next_size = fitted * next;
+    let next_center = at - on_image * next_size;
+    (next, clamp_pan(next_center - center, next_size, room))
+}
+
+/// Ctrl+wheel over the capture zooms at the pointer; zoomed, the wheel moves it (Shift: across).
+fn wheel_capture(
+    mut scroll: On<bevy::picking::events::PointerScroll>,
+    images: Query<(), With<CaptureImage>>,
+    areas: Query<(&ComputedNode, &bevy::ui::UiGlobalTransform), With<CaptureArea>>,
+    keys: Res<ButtonInput<Key>>,
+    ratio: Res<bevy::input::mouse::MouseScrollPixelsPerLine>,
+    mut view: ResMut<RunsView>,
+) {
+    if !images.contains(scroll.entity) && !areas.contains(scroll.entity) {
+        return;
+    }
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    let Some(loaded) = &enlarged.loaded else {
+        return;
+    };
+    let Ok((area, transform)) = areas.single() else {
+        return;
+    };
+    let scale = area.inverse_scale_factor;
+    let room = area.size() * scale;
+    if room.x <= 0.0 || room.y <= 0.0 {
+        return;
+    }
+    let center = transform.translation * scale;
+    let fitted = fit(loaded.capture_size, room);
+    if keys.pressed(Key::Control) {
+        scroll.propagate(false);
+        let steps = match scroll.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => scroll.y,
+            bevy::input::mouse::MouseScrollUnit::Pixel => scroll.y / PIXELS_PER_STEP,
+        };
+        (enlarged.zoom, enlarged.pan) = zoom_at(
+            (enlarged.zoom, enlarged.pan),
+            ZOOM_STEP.powf(steps),
+            scroll.pointer.position,
+            fitted,
+            room,
+            center,
+        );
+    } else if enlarged.zoom > 1.0 {
+        scroll.propagate(false);
+        let pixels = scroll.to_pixels(&ratio);
+        let mut delta = Vec2::new(pixels.x, pixels.y);
+        if keys.pressed(Key::Shift) {
+            delta = Vec2::new(delta.y, delta.x);
+        }
+        enlarged.pan = clamp_pan(enlarged.pan + delta, fitted * enlarged.zoom, room);
+    }
+}
+
+/// A right- or middle-button drag on the zoomed capture moves it (the left button picks).
+fn drag_capture(
+    drag: On<bevy::picking::events::PointerDrag>,
+    images: Query<(), With<CaptureImage>>,
+    areas: Query<&ComputedNode, With<CaptureArea>>,
+    mut view: ResMut<RunsView>,
+) {
+    if drag.button == PointerButton::Primary || !images.contains(drag.entity) {
+        return;
+    }
+    let (Some(enlarged), Ok(area)) = (view.enlarged.as_mut(), areas.single()) else {
+        return;
+    };
+    let Some(loaded) = &enlarged.loaded else {
+        return;
+    };
+    let room = area.size() * area.inverse_scale_factor;
+    let size = fit(loaded.capture_size, room) * enlarged.zoom;
+    enlarged.pan = clamp_pan(enlarged.pan + drag.delta, size, room);
 }
 
 /// A press on the capture picks (Shift: adds or removes); beside it, closes.
@@ -881,6 +1031,15 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
              Shift+click for more."
         }
         _ => "Click something to pick it (again: the one behind), Shift+click for more.",
+    };
+    let zoom = enlarged.zoom;
+    let hint = if zoom > 1.0 {
+        format!(
+            "{hint} Zoom {:.0} %: the wheel or a right-drag moves it, Ctrl+0 fits.",
+            zoom * 100.0
+        )
+    } else {
+        format!("{hint} Ctrl+wheel zooms.")
     };
     let values = enlarged
         .loaded
@@ -1248,6 +1407,41 @@ mod tests {
 
     /// The modal's capture is as large as the room allows, at the capture's aspect: limited
     /// by the height for a wide room, by the width for a tall one, and scaled up when small.
+    /// Zooming keeps the capture's point under the pointer where the image can move there,
+    /// stays between fitted and `MAX_ZOOM`, and the pan never shows past the image's edges.
+    #[test]
+    fn zoom_keeps_the_point_under_the_pointer() {
+        let (room, center, fitted) = (
+            Vec2::new(800.0, 400.0),
+            Vec2::new(400.0, 200.0),
+            Vec2::new(711.0, 400.0),
+        );
+        // At the center: no pan.
+        let (zoom, pan) = zoom_at((1.0, Vec2::ZERO), 2.0, center, fitted, room, center);
+        assert_eq!((zoom, pan), (2.0, Vec2::ZERO));
+        // Off center: the point under the pointer stays.
+        let at = Vec2::new(500.0, 250.0);
+        let (zoom, pan) = zoom_at((1.0, Vec2::ZERO), 2.0, at, fitted, room, center);
+        let image_min = center + pan - fitted * zoom / 2.0;
+        let before = (at - (center - fitted / 2.0)) / fitted;
+        let after = (at - image_min) / (fitted * zoom);
+        assert!(before.distance(after) < 1e-4, "{before} {after}");
+        // Limits: never past MAX_ZOOM, back to the fitted view (no pan) at 1.
+        assert_eq!(
+            zoom_at((7.0, pan), 4.0, at, fitted, room, center).0,
+            MAX_ZOOM
+        );
+        assert_eq!(
+            zoom_at((2.0, pan), 0.25, at, fitted, room, center),
+            (1.0, Vec2::ZERO)
+        );
+        // A pan stops at the image's edge, and not at all along an axis it fits.
+        assert_eq!(
+            clamp_pan(Vec2::new(900.0, 50.0), Vec2::new(1000.0, 300.0), room),
+            Vec2::new(100.0, 0.0)
+        );
+    }
+
     #[test]
     fn a_capture_fits_the_modal_keeping_its_aspect() {
         assert_eq!(

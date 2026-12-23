@@ -1746,6 +1746,74 @@ fn an_ids_view_makes_picking_pixel_exact() {
     let empty = on_capture(300.0, 230.0);
     press_at(&mut app, empty.x, empty.y);
     assert_eq!(state(&mut app)["picked"], json!([]));
+
+    // Ctrl+wheel zooms at the pointer: the capture's point under it stays, and a click there
+    // still picks what is drawn there.
+    let ctrl = |app: &mut App, held: bool| {
+        let mut keys = app
+            .world_mut()
+            .resource_mut::<ButtonInput<bevy::input::keyboard::Key>>();
+        if held {
+            keys.press(bevy::input::keyboard::Key::Control);
+        } else {
+            keys.release(bevy::input::keyboard::Key::Control);
+        }
+    };
+    let wheel = |app: &mut App, y: f32| {
+        call(app, "game/mouse", json!({"input": "wheel", "x": 0, "y": y}));
+        frames(app, 4);
+    };
+    // Measured again: the layout may have moved since (the hint's length changed).
+    let image = image_rect(&mut app).unwrap();
+    let barrel = image.min + Vec2::new(110.0 / width as f32, 130.0 / height as f32) * image.size();
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": barrel.x, "y": barrel.y}),
+    );
+    frames(&mut app, 2);
+    ctrl(&mut app, true);
+    // Four notches: far enough in that the image can move to keep the point (at a shallow
+    // zoom the image's edge stops it — it never shows past its edge).
+    wheel(&mut app, 4.0);
+    ctrl(&mut app, false);
+    frames(&mut app, 2);
+    let zoomed = image_rect(&mut app).unwrap();
+    assert!(
+        (zoomed.width() / image.width() - 1.25f32.powi(4)).abs() < 0.01,
+        "four notches of 1.25: {image:?} → {zoomed:?}"
+    );
+    let under = (barrel - zoomed.min) / zoomed.size() * Vec2::new(width as f32, height as f32);
+    assert!(
+        under.distance(Vec2::new(110.0, 130.0)) < 1.5,
+        "the point under the pointer stays: {under}"
+    );
+    assert!(
+        state(&mut app)["note"]["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Zoom 244 %"),
+        "{}",
+        state(&mut app)
+    );
+    press_at(&mut app, barrel.x, barrel.y);
+    assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
+    // Zoomed, the wheel alone moves it.
+    wheel(&mut app, -1.0);
+    let moved = image_rect(&mut app).unwrap();
+    assert!(moved.min.y < zoomed.min.y, "{zoomed:?} → {moved:?}");
+    assert_eq!(moved.width(), zoomed.width());
+    // Ctrl+0 fits it again.
+    ctrl(&mut app, true);
+    press_key(&mut app, "Digit0");
+    ctrl(&mut app, false);
+    frames(&mut app, 2);
+    let fitted = image_rect(&mut app).unwrap();
+    assert!(
+        (fitted.width() - image.width()).abs() < 0.5
+            && fitted.center().distance(image.center()) < 0.5,
+        "{image:?} → {fitted:?}"
+    );
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
 
