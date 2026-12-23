@@ -84,7 +84,9 @@ The design history behind these changes lives in
   large dialog with the text beside its Markdown preview, the text scrolling with its own
   scrollbar; Enter starts a new line, Ctrl+Enter (Cmd+Enter) or Add note adds it, Esc puts
   it away and keeps the draft. `overlay_scale` (`--overlay-scale <factor>`) sizes the
-  overlay, for high-DPI monitors.
+  overlay, for high-DPI monitors; the overlay's **Display** section changes the UI size and
+  the text size (on top of it) while the game runs, kept for the next start
+  (`mcp_harness/overlay_display.json`) — Reset goes back to the configured size.
 - Notes are Markdown, shown rendered in the overlay: headings, emphasis, code, lists,
   quotes, tables. Raw HTML in a note is shown as text, an image as its alt text and a web
   link as its text and address; a typed line break is a line break. A note links entities

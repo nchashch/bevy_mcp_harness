@@ -12,6 +12,7 @@
   <button id="capture" data-on-click="harness:capture">Capture</button>
   <button id="runs" data-on-click="harness:runs">Runs</button>
   <button id="keys" class="{% if keys.open %}on{% endif %}" data-on-click="harness:keys">Keys</button>
+  <button id="display" class="{% if display.open %}on{% endif %}" data-on-click="harness:display">Display</button>
   <button id="close" data-on-click="harness:close">Close</button>
 </div>
 <p class="hint">{% if keys.quick %}{{ keys.quick }} captures while you play.{% else %}Quick capture has no key: Keys binds one.{% endif %} Notes go on a capture or a run: Runs.</p>
@@ -38,6 +39,27 @@
     <button id="keys-reset" data-on-click="harness:keys-reset">Reset to defaults</button>
   </div>
   {% if keys.message %}<p class="hint">{{ keys.message }}</p>{% endif %}
+</div>
+{% endif %}
+{% if display.open %}
+<div class="display">
+  <p class="key-name">UI size</p>
+  <div class="row">
+    <button id="display-ui-less" class="step{% if not display.ui_less %} off{% endif %}" data-on-click="harness:display-ui" data-with='{"step": -1}'>−</button>
+    <p class="amount">{{ display.ui }} %</p>
+    <button id="display-ui-more" class="step{% if not display.ui_more %} off{% endif %}" data-on-click="harness:display-ui" data-with='{"step": 1}'>+</button>
+  </div>
+  <p class="key-name">Text size</p>
+  <div class="row">
+    <button id="display-text-less" class="step{% if not display.text_less %} off{% endif %}" data-on-click="harness:display-text" data-with='{"step": -1}'>−</button>
+    <p class="amount">{{ display.text }} %</p>
+    <button id="display-text-more" class="step{% if not display.text_more %} off{% endif %}" data-on-click="harness:display-text" data-with='{"step": 1}'>+</button>
+  </div>
+  <div class="row">
+    <button id="display-reset" data-on-click="harness:display-reset">Reset</button>
+  </div>
+  <p class="hint">UI size scales the whole overlay, Text size only its text. Kept for the next start.</p>
+  {% if display.message %}<p class="hint">{{ display.message }}</p>{% endif %}
 </div>
 {% endif %}
 {% if windowed %}

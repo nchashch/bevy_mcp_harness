@@ -41,6 +41,7 @@
 
 mod bindings;
 mod dialogs;
+mod display;
 mod markdown;
 mod runs;
 mod scroll;
@@ -123,6 +124,7 @@ enum Action {
     Runs(runs::RunsAction),
     Dialog(dialogs::DialogAction),
     Keys(bindings::KeysAction),
+    Display(display::DisplayAction),
 }
 
 #[derive(Resource, Default)]
@@ -180,6 +182,8 @@ const RUNS_MIN_WIDTH: f32 = 480.0;
 const MARGIN: f32 = 12.0;
 /// Below this width (× scale) the Runs view stacks its list above the run.
 const RUNS_SIDE_BY_SIDE: f32 = 580.0;
+/// The Runs view's distance from the window's top, bottom and left, before the scale.
+const RUNS_INSET: f32 = 12.0;
 
 /// Where the panels go in a viewport of `viewport` logical pixels.
 #[derive(Debug, PartialEq)]
@@ -281,9 +285,19 @@ fn place_panels(
     }
     for mut node in &mut runs {
         let (right, max_width) = (Val::Px(layout.runs_right), Val::Px(layout.runs_max_width));
-        if node.right != right || node.max_width != max_width {
+        // The other insets follow the scale too: the Display section changes it live.
+        let inset = scale.px(RUNS_INSET);
+        if node.right != right
+            || node.max_width != max_width
+            || node.top != inset
+            || node.bottom != inset
+            || node.left != inset
+        {
             node.right = right;
             node.max_width = max_width;
+            node.top = inset;
+            node.bottom = inset;
+            node.left = inset;
         }
     }
     let narrow = layout.runs_max_width < RUNS_SIDE_BY_SIDE * scale.0;
@@ -311,10 +325,10 @@ impl OverlayScale {
     }
 }
 
-/// `css` with every `<number>px` multiplied by `scale` — the overlay's stylesheet at the
-/// configured size. Only for the harness's own stylesheet: it writes every length in `px`,
-/// and no other token ends a number with `px`.
-fn scale_css(css: &str, scale: f32) -> String {
+/// `css` with every `<number>px` multiplied by `scale`, and by `text` too in a `font-size`
+/// declaration — the overlay's stylesheet at the person's sizes. Only for the harness's own
+/// stylesheet: it writes every length in `px`, and no other token ends a number with `px`.
+fn scale_css(css: &str, scale: f32, text: f32) -> String {
     let bytes = css.as_bytes();
     let mut out = String::with_capacity(css.len());
     let mut copied = 0;
@@ -334,14 +348,28 @@ fn scale_css(css: &str, scale: f32) -> String {
             && let Ok(value) = css[i..end].parse::<f32>()
         {
             out.push_str(&css[copied..i]);
+            let factor = if declares_font_size(&css[..i]) {
+                scale * text
+            } else {
+                scale
+            };
             // Two decimals: a sub-pixel length rounds in layout anyway.
-            out.push_str(&format!("{}", (value * scale * 100.0).round() / 100.0));
+            out.push_str(&format!("{}", (value * factor * 100.0).round() / 100.0));
             copied = end;
         }
         i = end;
     }
     out.push_str(&css[copied..]);
     out
+}
+
+/// Whether the declaration `before` ends in is a `font-size` one: the property name after the
+/// last `{`, `;` or comment, before its `:`.
+fn declares_font_size(before: &str) -> bool {
+    let start = before.rfind(['{', ';', '/']).map_or(0, |i| i + 1);
+    before[start..]
+        .split_once(':')
+        .is_some_and(|(property, _)| property.trim() == "font-size")
 }
 
 pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
@@ -362,19 +390,13 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     embedded_asset!(app, "capture.html");
     embedded_asset!(app, "capture_note.html");
     embedded_asset!(app, "overlay.css");
-    let scale = OverlayScale::new(scale);
-    if scale.0 != 1.0 {
-        // The same embedded path, the lengths scaled: replaces what `embedded_asset!` put there.
-        let path = "bevy_mcp_harness/overlay/overlay.css";
-        app.world()
-            .resource::<EmbeddedAssetRegistry>()
-            .insert_asset(
-                path.into(),
-                Path::new(path),
-                scale_css(include_str!("overlay.css"), scale.0).into_bytes(),
-            );
-    }
-    app.insert_resource(scale);
+    // The person's sizes (the Display section) if saved, else the config's; the stylesheet at
+    // them replaces, at the same embedded path, what `embedded_asset!` put there.
+    let (scale, text, display) = display::load(scale, display::file_beside(keys.file.as_deref()));
+    display::write_stylesheet(app.world(), scale, text);
+    app.insert_resource(scale)
+        .insert_resource(text)
+        .insert_resource(display);
     crate::dispatch::register(app, "game/panel", panel_method);
     app.insert_resource(bindings::Bindings::load(keys))
         .init_resource::<bindings::BindState>()
@@ -622,7 +644,10 @@ fn read_signals(
                     Some(action) => Action::Dialog(action),
                     None => match bindings::KeysAction::from_signal(name, &signal.payload) {
                         Some(action) => Action::Keys(action),
-                        None => continue,
+                        None => match display::DisplayAction::from_signal(name, &signal.payload) {
+                            Some(action) => Action::Display(action),
+                            None => continue,
+                        },
                     },
                 },
             },
@@ -651,6 +676,7 @@ fn run_actions(world: &mut World) {
             Action::Close => close(world),
             Action::Runs(action) => runs::act(world, action),
             Action::Keys(action) => bindings::run(world, action),
+            Action::Display(action) => display::run(world, action),
             Action::Pause => {
                 call(world, "game/time", json!({"action": "pause"}));
                 // The person paused it: closing leaves it paused.
@@ -843,6 +869,11 @@ fn update_controls(
     phase: Option<Res<crate::record::Phase>>,
     blackout: Option<Res<crate::brp::curtain::CaptureBlackout>>,
     offscreen: Option<Res<crate::headless::CaptureTarget>>,
+    sizes: (
+        Res<display::DisplayState>,
+        Res<OverlayScale>,
+        Res<display::OverlayTextScale>,
+    ),
     mut controls: Query<&mut TemplateContext, With<Controls>>,
 ) {
     let Ok(mut context) = controls.single_mut() else {
@@ -884,6 +915,7 @@ fn update_controls(
         "windowed": offscreen.is_none(),
         "blackout": blackout.is_some_and(|b| b.0),
         "keys": bindings::context(&keys, &key_state),
+        "display": display::context(&sizes.0, *sizes.1, *sizes.2),
     }));
     if context.0 != next.0 {
         *context = next;
@@ -962,6 +994,7 @@ fn show_notice(
     mut notice: Query<(Entity, &mut Text), With<Notice>>,
     font: Option<Res<OverlayFont>>,
     scale: Res<OverlayScale>,
+    text_scale: Res<display::OverlayTextScale>,
     keys: Res<bindings::Bindings>,
 ) {
     let scale = *scale;
@@ -1009,7 +1042,7 @@ fn show_notice(
                         .as_ref()
                         .map(|font| font.0.clone().into())
                         .unwrap_or_default(),
-                    font_size: bevy::text::FontSize::Px(14.0 * scale.0),
+                    font_size: bevy::text::FontSize::Px(14.0 * scale.0 * text_scale.0),
                     ..default()
                 },
                 TextColor(Color::srgb(0.5, 0.86, 1.0)),

@@ -342,7 +342,9 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
 - `record: RecordMode` (feature `record`): `Off`, `Record { dir }` (`None` = the run's
   `recording/`), `Replay { dir }`.
 - `overlay_scale: f32` (feature `overlay`, default 1, clamped 0.5–4): the playtest
-  overlay's size, on top of the window's scale factor.
+  overlay's starting size, on top of the window's scale factor; the person's own UI and text
+  size from the overlay's Display section (kept in `overlay_display.json` beside the
+  bindings file) win over it at the next start.
 - `overlay_bindings: OverlayBindings` (feature `overlay`): what opens the overlay (`toggle`,
   default `F4`) and takes a quick capture (`quick_capture`, default `F5`), as strings —
   `"Shift+F5"`, `"Q"`, `"Mouse:Back"`, `"Wheel:Down"`, `"Gamepad:Select"` — two per action;
@@ -985,6 +987,16 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the larger size, so it stays sharp — `UiScale` would resize the game's UI too, a
   `UiTransform` scale would stretch rendered glyphs. Lengths an agent writes inline in its
   panel are not scaled; its text inherits the scaled font size.
+  The **Display section** (`overlay/display.rs`, the controls' Display button) changes it
+  while the game runs: UI size (`OverlayScale`, 50–400 % by 10 %) and Text size
+  (`OverlayTextScale`, 50–300 %, × the UI size, only `font-size` declarations —
+  `scale_css`'s `text` — and the notice). A change rewrites the stylesheet into the embedded
+  registry and `AssetServer::reload`s it, so bevy_markup restyles every overlay template in
+  place; `place_panels` re-reads the scale each frame (the controls column and the Runs
+  view's insets). Dialogs and the capture modal size at spawn — they cover the window, so the
+  controls can't change it under them. Kept in `overlay_display.json` beside
+  `OverlayBindings::file` (none in tests: they set that file to `None`); Reset goes back to
+  the config's UI size and 100 % text and removes the file.
 
 ## Known limitations
 

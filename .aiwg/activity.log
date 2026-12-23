@@ -5,3 +5,4 @@
 ## [2026-12-23 21:32] update | bevy_markup from crates.io 0.10.0 instead of the ../bevy_markup path dependency (CI, Build caches and Advisories failed to resolve it since 2026-12-20)
 ## [2026-12-23 22:47] update | capture modal: every view of a Capture uses its ids view for pixel-exact picking and outlines (views after ids fell back to boxes)
 ## [2026-12-23 22:56] update | capture modal outlines: thicker, framed by a dark halo on both sides (visible on normals/wireframe views)
+## [2026-12-23 23:02] update | overlay Display section: UI size and text size adjustable live, saved in overlay_display.json

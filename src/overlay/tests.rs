@@ -703,11 +703,115 @@ fn scale_css_scales_every_px_length_and_nothing_else() {
     let css = "html { font-size: 14px; padding: 8px 10px; border: 2px solid #3a4a5a }\n\
                .a { width: 340px; color: #1c232b; gap: 0.5px; opacity: 0.5; z: 12 }";
     assert_eq!(
-        super::scale_css(css, 1.5),
+        super::scale_css(css, 1.5, 1.0),
         "html { font-size: 21px; padding: 12px 15px; border: 3px solid #3a4a5a }\n\
          .a { width: 510px; color: #1c232b; gap: 0.75px; opacity: 0.5; z: 12 }"
     );
-    assert_eq!(super::scale_css(css, 1.0), css);
+    assert_eq!(super::scale_css(css, 1.0, 1.0), css);
+    // The text size multiplies font sizes only, on top of the UI size.
+    assert_eq!(
+        super::scale_css(css, 1.5, 2.0),
+        "html { font-size: 42px; padding: 12px 15px; border: 3px solid #3a4a5a }\n\
+         .a { width: 510px; color: #1c232b; gap: 0.75px; opacity: 0.5; z: 12 }"
+    );
+    assert_eq!(
+        super::scale_css("/* font-size: 2px */ .b { font-size: 10px }", 1.0, 1.5),
+        "/* font-size: 2px */ .b { font-size: 15px }",
+        "a comment"
+    );
+}
+
+/// The Display section sizes the overlay while it runs: UI size scales the buttons and the
+/// text, Text size only the text; both are kept beside the bindings file, win over the config
+/// at the next start, and Reset goes back to the config and removes the file.
+#[test]
+fn the_display_section_sizes_the_overlay_live_and_keeps_it() {
+    let dir = crate::brp::tests::test_run_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let bindings = dir.join("overlay_bindings.json");
+    let saved = dir.join("overlay_display.json");
+    let app_with_files = || {
+        let bindings = bindings.clone();
+        crate::brp::tests::no_render_app_with(move |config| {
+            config.overlay_bindings.file = Some(bindings);
+        })
+    };
+    // The Capture button's width and its text's size.
+    let measure = |app: &mut App| -> (f32, f32) {
+        let world = app.world_mut();
+        let (button, width) = world
+            .query::<(Entity, &HtmlElement, &ComputedNode)>()
+            .iter(world)
+            .find(|(_, element, _)| element.id.as_deref() == Some("capture"))
+            .map(|(entity, _, node)| (entity, node.size().x))
+            .expect("Capture");
+        let mut fonts = world.query::<&bevy::text::TextFont>();
+        let mut children = world.query::<&Children>();
+        let mut stack = vec![button];
+        let mut size = None;
+        while let Some(entity) = stack.pop() {
+            if let Ok(font) = fonts.get(world, entity)
+                && let bevy::text::FontSize::Px(px) = font.font_size
+            {
+                size = Some(px);
+                break;
+            }
+            if let Ok(kids) = children.get(world, entity) {
+                stack.extend(kids.iter());
+            }
+        }
+        (width, size.expect("the button's text"))
+    };
+    let open_display = |app: &mut App| {
+        frames(app, 3);
+        press_key(app, "F4");
+        until(app, "the controls", |app| {
+            element_center(app, "display").is_some()
+        });
+        click(app, "display");
+        until(app, "the Display section", |app| {
+            element_center(app, "display-ui-more").is_some()
+        });
+        frames(app, 3);
+    };
+    let press = |app: &mut App, id: &str, times: usize| {
+        for _ in 0..times {
+            click(app, id);
+            frames(app, 6);
+        }
+    };
+
+    let mut app = app_with_files();
+    open_display(&mut app);
+    let (width_1, font_1) = measure(&mut app);
+    assert_eq!(font_1, 14.0);
+    press(&mut app, "display-ui-more", 5);
+    until(&mut app, "the stylesheet at 150 %", |app| {
+        measure(app).1 == 21.0
+    });
+    frames(&mut app, 3);
+    let (width_2, _) = measure(&mut app);
+    assert!(
+        (width_2 / width_1 - 1.5).abs() < 0.05,
+        "{width_1} → {width_2}"
+    );
+    press(&mut app, "display-text-more", 5);
+    until(&mut app, "the text at 150 % of that", |app| {
+        measure(app).1 == 31.5
+    });
+    let file: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&saved).expect("kept")).unwrap();
+    assert_eq!(file, json!({"ui_scale": 1.5, "text_scale": 1.5}));
+    drop(app);
+
+    // The next start: the kept sizes, over the config's 100 %.
+    let mut app = app_with_files();
+    open_display(&mut app);
+    until(&mut app, "the kept sizes", |app| measure(app).1 == 31.5);
+    press(&mut app, "display-reset", 1);
+    until(&mut app, "back to 100 %", |app| measure(app).1 == 14.0);
+    assert!(!saved.exists(), "Reset removes the file");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// `overlay_scale` sizes the overlay: at 2 its buttons are twice as wide and its text twice

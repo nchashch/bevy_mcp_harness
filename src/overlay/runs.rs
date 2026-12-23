@@ -426,9 +426,9 @@ fn spawn_view(world: &mut World) {
             GlobalZIndex(i32::MAX - 8),
             Node {
                 position_type: PositionType::Absolute,
-                top: scale.px(12.0),
-                bottom: scale.px(12.0),
-                left: scale.px(12.0),
+                top: scale.px(super::RUNS_INSET),
+                bottom: scale.px(super::RUNS_INSET),
+                left: scale.px(super::RUNS_INSET),
                 // Within the window: at a large scale, 720 px × scale ran off its edge.
                 right: scale.px(12.0),
                 max_width: scale.px(720.0),

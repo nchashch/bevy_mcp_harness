@@ -508,3 +508,21 @@ input {
 button.key {
   min-width: 96px;
 }
+
+/* The Display section: UI and text size, − amount +. */
+.display {
+  margin-top: 6px;
+}
+
+button.step {
+  min-width: 32px;
+}
+
+button.off {
+  color: #5a6570;
+}
+
+.amount {
+  min-width: 64px;
+  text-align: center;
+}
