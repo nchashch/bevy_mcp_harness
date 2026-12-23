@@ -247,10 +247,18 @@ pub(crate) fn open_for_display(path: &std::path::Path) -> Option<image::DynamicI
     image::load_from_memory(&bytes).ok()
 }
 
+/// The dark halo on both sides of an outline: it keeps the outline visible on any view,
+/// light or dark, flat or busy (the normals and wireframe views blended a plain yellow line in).
+pub(crate) const OUTLINE_HALO: [u8; 4] = [10, 10, 14, 235];
+
 /// The outlines of the indices in `marked` (each with its RGBA colour) at `out` size, as RGBA
-/// bytes: a pixel is on an outline when its index is marked and one within `thickness` pixels
-/// (in the output) isn't the same. The indices are sampled nearest-neighbour, so the outline
-/// keeps its width however the capture is scaled. Only the marked indices' boxes are scanned.
+/// bytes. A marked shape's outline is its colour on its border, `thickness` pixels (in the
+/// output) inward from the edge, with an [`OUTLINE_HALO`] band `halo` pixels wide on each side
+/// of it: inside the shape past the colour, and outside it. Distances are Chebyshev (square)
+/// to the nearest edge pixel of a marked shape, where an edge pixel is a marked one whose
+/// 4-neighbour isn't the same index (or is off the image). The indices are sampled
+/// nearest-neighbour, so the outline keeps its width however the capture is scaled. Only the
+/// marked indices' boxes, grown by the outline's reach, are scanned.
 #[cfg_attr(not(feature = "overlay"), allow(dead_code))]
 pub(crate) fn outlines(
     values: &[u16],
@@ -258,10 +266,44 @@ pub(crate) fn outlines(
     out: [u32; 2],
     marked: &[(u16, [u8; 4])],
     thickness: u32,
+    halo: u32,
 ) -> Vec<u8> {
     let [ow, oh] = [out[0].max(1), out[1].max(1)];
     let mut rgba = vec![0u8; ow as usize * oh as usize * 4];
-    if values.len() as u64 != u64::from(width) * u64::from(height) || marked.is_empty() {
+    if values.len() as u64 != u64::from(width) * u64::from(height)
+        || width == 0
+        || height == 0
+        || marked.is_empty()
+    {
+        return rgba;
+    }
+    let colour_of = |v: u16| {
+        (v != 0)
+            .then(|| marked.iter().find(|(m, _)| *m == v).map(|&(_, c)| c))
+            .flatten()
+    };
+    let t = i64::from(thickness.max(1));
+    let h = i64::from(halo);
+    let reach = t + h;
+    // The marked indices' box in the source, then in the output, grown by the reach.
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
+    for (i, v) in values.iter().enumerate() {
+        if colour_of(*v).is_some() {
+            let (x, y) = ((i % width as usize) as u32, (i / width as usize) as u32);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+        }
+    }
+    if x1 == 0 {
+        return rgba;
+    }
+    let to_out =
+        |v: u32, from: u32, to: u32| (u64::from(v) * u64::from(to) / u64::from(from)) as i64;
+    let rx0 = (to_out(x0, width, ow) - 1 - reach).max(0);
+    let ry0 = (to_out(y0, height, oh) - 1 - reach).max(0);
+    let rx1 = (to_out(x1, width, ow) + 1 + reach).min(i64::from(ow));
+    let ry1 = (to_out(y1, height, oh) + 1 + reach).min(i64::from(oh));
+    let (rw, rh) = ((rx1 - rx0) as usize, (ry1 - ry0) as usize);
+    if rw == 0 || rh == 0 {
         return rgba;
     }
     let sample = |x: i64, y: i64| -> Option<u16> {
@@ -272,36 +314,88 @@ pub(crate) fn outlines(
         let sy = (y as u64 * u64::from(height) / u64::from(oh)) as usize;
         values.get(sy * width as usize + sx).copied()
     };
-    let t = i64::from(thickness.max(1));
-    // The marked indices' box in the source, then in the output (one pixel of slack).
-    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0u32, 0u32);
-    for (i, v) in values.iter().enumerate() {
-        if *v != 0 && marked.iter().any(|(m, _)| m == v) {
-            let (x, y) = ((i % width as usize) as u32, (i / width as usize) as u32);
-            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
-        }
-    }
-    if x1 == 0 {
-        return rgba;
-    }
-    let to_out =
-        |v: u32, from: u32, to: u32| (u64::from(v) * u64::from(to) / u64::from(from)) as i64;
-    let (ox0, oy0) = (to_out(x0, width, ow) - 1, to_out(y0, height, oh) - 1);
-    let (ox1, oy1) = (to_out(x1, width, ow) + 1, to_out(y1, height, oh) + 1);
-    for y in oy0.max(0)..oy1.min(i64::from(oh)) {
-        for x in ox0.max(0)..ox1.min(i64::from(ow)) {
-            let Some(v) = sample(x, y) else { continue };
-            let Some(&(_, colour)) = marked.iter().find(|(m, _)| *m == v) else {
-                continue;
-            };
-            let edge = (1..=t).any(|d| {
-                [(d, 0), (-d, 0), (0, d), (0, -d)]
+    // The region's indices, and its edge pixels (by their index; 0 = not an edge).
+    let mut label = vec![0u16; rw * rh];
+    let mut edge = vec![0u16; rw * rh];
+    for ry in 0..rh {
+        for rx in 0..rw {
+            let (x, y) = (rx0 + rx as i64, ry0 + ry as i64);
+            let v = sample(x, y).unwrap_or(0);
+            label[ry * rw + rx] = v;
+            if colour_of(v).is_some()
+                && [(1, 0), (-1, 0), (0, 1), (0, -1)]
                     .iter()
                     .any(|&(dx, dy)| sample(x + dx, y + dy) != Some(v))
-            });
-            if edge {
-                let i = (y as usize * ow as usize + x as usize) * 4;
-                rgba[i..i + 4].copy_from_slice(&colour);
+            {
+                edge[ry * rw + rx] = v;
+            }
+        }
+    }
+    // Chebyshev distance to the nearest edge pixel, capped past the reach, and its index:
+    // along each row first (two scans), then over a window of rows.
+    let far = reach + 1;
+    let mut row_near = vec![(far, 0u16); rw * rh];
+    for ry in 0..rh {
+        let row = &edge[ry * rw..(ry + 1) * rw];
+        let near = &mut row_near[ry * rw..(ry + 1) * rw];
+        let mut last: Option<(usize, u16)> = None;
+        for rx in 0..rw {
+            if row[rx] != 0 {
+                last = Some((rx, row[rx]));
+            }
+            if let Some((at, v)) = last {
+                near[rx] = (((rx - at) as i64).min(far), v);
+            }
+        }
+        last = None;
+        for rx in (0..rw).rev() {
+            if row[rx] != 0 {
+                last = Some((rx, row[rx]));
+            }
+            if let Some((at, v)) = last {
+                let d = ((at - rx) as i64).min(far);
+                if d < near[rx].0 {
+                    near[rx] = (d, v);
+                }
+            }
+        }
+    }
+    for ry in 0..rh {
+        for rx in 0..rw {
+            let mut best = (far, 0u16);
+            let lo = ry.saturating_sub(reach as usize);
+            let hi = (ry + reach as usize).min(rh - 1);
+            for ny in lo..=hi {
+                let (dh, v) = row_near[ny * rw + rx];
+                if v == 0 {
+                    continue;
+                }
+                let d = dh.max((ny as i64 - ry as i64).abs());
+                if d < best.0 {
+                    best = (d, v);
+                }
+            }
+            let (d, v) = best;
+            let Some(colour) = colour_of(v) else {
+                continue;
+            };
+            let paint = if label[ry * rw + rx] == v {
+                if d < t {
+                    Some(colour)
+                } else if d < reach {
+                    Some(OUTLINE_HALO)
+                } else {
+                    None
+                }
+            } else if d <= h {
+                Some(OUTLINE_HALO)
+            } else {
+                None
+            };
+            if let Some(paint) = paint {
+                let (x, y) = (rx0 as usize + rx, ry0 as usize + ry);
+                let i = (y * ow as usize + x) * 4;
+                rgba[i..i + 4].copy_from_slice(&paint);
             }
         }
     }
@@ -406,8 +500,9 @@ mod tests {
         assert!(ui_rows(&json!(7), [100, 100]).is_empty());
     }
 
-    /// An outline is drawn on the marked index's border, not inside it or elsewhere, and
-    /// keeps its width when the frame is scaled up.
+    /// An outline is drawn on the marked index's border, not inside it or elsewhere, keeps
+    /// its width when the frame is scaled up, and is framed by a dark halo on both sides —
+    /// inside the shape past the colour and outside it — so it shows on any background.
     #[test]
     fn outlines_trace_the_marked_shape() {
         let mut values = vec![0u16; 100];
@@ -417,20 +512,40 @@ mod tests {
             &[([2, 2, 6, 6], 1), ([0, 0, 2, 2], 2)],
         );
         let yellow = [255, 217, 26, 255];
-        let rgba = outlines(&values, [10, 10], [20, 20], &[(1, yellow)], 1);
-        let at = |x: usize, y: usize| &rgba[(y * 20 + x) * 4..(y * 20 + x) * 4 + 4];
+        let clear = [0, 0, 0, 0];
+        // Without a halo: the border only, one output pixel wide.
+        let rgba = outlines(&values, [10, 10], [20, 20], &[(1, yellow)], 1, 0);
+        let at = |x: usize, y: usize| rgba[(y * 20 + x) * 4..(y * 20 + x) * 4 + 4].to_vec();
         assert_eq!(at(4, 4), yellow, "the shape's corner");
         assert_eq!(at(4, 10), yellow, "its left edge");
-        assert_eq!(at(10, 10), [0, 0, 0, 0], "not its inside");
-        assert_eq!(at(1, 1), [0, 0, 0, 0], "not another shape");
-        assert_eq!(at(5, 10), [0, 0, 0, 0], "one output pixel wide");
+        assert_eq!(at(10, 10), clear, "not its inside");
+        assert_eq!(at(1, 1), clear, "not another shape");
+        assert_eq!(at(5, 10), clear, "one output pixel wide");
+        assert_eq!(at(3, 10), clear, "nothing outside");
+        // Two pixels of colour, a halo of two on each side. The shape spans 4..16 in the output.
+        let rgba = outlines(&values, [10, 10], [20, 20], &[(1, yellow)], 2, 2);
+        let at = |x: usize, y: usize| rgba[(y * 20 + x) * 4..(y * 20 + x) * 4 + 4].to_vec();
+        assert_eq!(at(4, 10), yellow, "the edge");
+        assert_eq!(at(5, 10), yellow, "two pixels of colour");
+        assert_eq!(at(6, 10), OUTLINE_HALO, "the halo inside");
+        assert_eq!(at(7, 10), OUTLINE_HALO);
+        assert_eq!(at(8, 10), clear, "then the shape itself");
+        assert_eq!(at(3, 10), OUTLINE_HALO, "the halo outside");
+        assert_eq!(at(2, 10), OUTLINE_HALO);
+        assert_eq!(at(1, 10), clear, "and no further");
+        assert_eq!(
+            at(2, 2),
+            OUTLINE_HALO,
+            "around the corner (square distance)"
+        );
+        assert_eq!(at(10, 10), clear, "not the inside");
         assert!(
-            outlines(&values, [10, 10], [20, 20], &[], 1)
+            outlines(&values, [10, 10], [20, 20], &[], 1, 2)
                 .iter()
                 .all(|&b| b == 0)
         );
         assert!(
-            outlines(&values[..5], [10, 10], [4, 4], &[(1, yellow)], 1)
+            outlines(&values[..5], [10, 10], [4, 4], &[(1, yellow)], 1, 2)
                 .iter()
                 .all(|&b| b == 0)
         );

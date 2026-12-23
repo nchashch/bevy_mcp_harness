@@ -941,7 +941,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   entities other notes on the capture are about blue — children of the image placed in
   percent, so nothing is measured; with an ids view, what has pixels is outlined along its
   shape instead (`ids::outlines`, an RGBA image over the capture, scanning only the marked
-  rows' box) and a single pick says how many pixels of it are in view; a clicked entity link in a note picks its entity (Clear picks drops it). The panel's
+  rows' box) and a single pick says how many pixels of it are in view. Every outline, shape
+  or box, is its colour (3 logical px for a pick, × the overlay scale) between two dark
+  `ids::OUTLINE_HALO` bands (2 px each): a plain line blended into the normals and wireframe
+  views; a clicked entity link in a note picks its entity (Clear picks drops it). The panel's
   "n of m things here" line is always there: when it appeared after the first pick, the
   image shrank and the second click missed. Write a note… opens the editor on the picks;
   its Add is `game/note` with `capture`, `picked` and `at`. Previous/Next go through the

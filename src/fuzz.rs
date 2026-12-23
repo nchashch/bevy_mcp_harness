@@ -1742,7 +1742,7 @@ fn check_png(bytes: &[u8]) -> ArbResult<()> {
                 (1u16, [255, 0, 0, 255]),
                 (crate::ids::UNIDENTIFIED, [0, 0, 255, 255]),
             ];
-            let out = crate::ids::outlines(&values, [iw, ih], [37, 23], &marked, 2);
+            let out = crate::ids::outlines(&values, [iw, ih], [37, 23], &marked, 2, 2);
             assert_eq!(out.len(), 37 * 23 * 4);
         }
     }

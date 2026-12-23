@@ -235,6 +235,11 @@ enum Mark {
 #[derive(Component, Default, PartialEq)]
 struct Marks(Vec<(Rect, Mark)>, Vec<(u16, Mark)>);
 
+/// A pick's outline width in logical pixels, before the overlay's scale (a noted entity's is
+/// one less, a link's one more), and the dark halo on each side of it.
+const OUTLINE_WIDTH: f32 = 3.0;
+const OUTLINE_HALO_WIDTH: f32 = 2.0;
+
 /// The side panel's width, before the overlay's scale.
 const SIDE_WIDTH: f32 = 380.0;
 
@@ -995,13 +1000,17 @@ fn update_marks(
             .map(|&(index, kind)| (index, rgba(kind)))
             .collect();
         let size = loaded.shown.max(UVec2::ONE);
-        let thickness = (2.0 * scale.0).round().max(1.0) as u32;
+        // The colour on the shape's border, a dark halo on both sides of it: visible on
+        // every view (normals and wireframe blended a thin yellow line in).
+        let thickness = (OUTLINE_WIDTH * scale.0).round().max(1.0) as u32;
+        let halo = (OUTLINE_HALO_WIDTH * scale.0).round().max(1.0) as u32;
         let pixels = crate::ids::outlines(
             &ids.values,
             ids.size.into(),
             size.into(),
             &colours,
             thickness,
+            halo,
         );
         let outline = Image::new(
             bevy::render::render_resource::Extent3d {
@@ -1028,12 +1037,16 @@ fn update_marks(
             },
         ));
     }
+    let [r, g, b, a] = crate::ids::OUTLINE_HALO;
+    let halo_colour = Color::srgba_u8(r, g, b, a);
     for (rect, mark) in &marks.0 {
         let (width, color) = match mark {
-            Mark::Picked => (2.0, Color::srgb(1.0, 0.85, 0.1)),
-            Mark::Noted => (1.0, Color::srgba(0.5, 0.86, 1.0, 0.8)),
-            Mark::Link => (3.0, Color::srgb(1.0, 0.45, 0.1)),
+            Mark::Picked => (OUTLINE_WIDTH, Color::srgb(1.0, 0.85, 0.1)),
+            Mark::Noted => (OUTLINE_WIDTH - 1.0, Color::srgba(0.5, 0.86, 1.0, 0.8)),
+            Mark::Link => (OUTLINE_WIDTH + 1.0, Color::srgb(1.0, 0.45, 0.1)),
         };
+        // The same framing as the shapes: a dark band under the colour, wider by the halo on
+        // each side; the colour is its child (one node per mark, drawn above it).
         commands.entity(image).with_child((
             HarnessUi,
             Pickable::IGNORE,
@@ -1045,7 +1058,22 @@ fn update_marks(
                 height: Val::Percent(rect.height()),
                 ..default()
             },
-            Outline::new(scale.px(width), Val::ZERO, color),
+            Outline::new(
+                scale.px(width + 2.0 * OUTLINE_HALO_WIDTH),
+                Val::ZERO,
+                halo_colour,
+            ),
+            children![(
+                HarnessUi,
+                Pickable::IGNORE,
+                Node {
+                    position_type: PositionType::Absolute,
+                    width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+                Outline::new(scale.px(width), scale.px(OUTLINE_HALO_WIDTH), color),
+            )],
         ));
     }
     *drawn = marks;
