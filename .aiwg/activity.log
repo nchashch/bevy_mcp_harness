@@ -8,3 +8,4 @@
 ## [2026-12-23 23:02] update | overlay Display section: UI size and text size adjustable live, saved in overlay_display.json
 ## [2026-12-23 23:08] update | capture modal: picked entities' component values pretty-printed as Markdown (bold names, nested field lists, tuples, rounded numbers)
 ## [2026-12-23 23:24] update | capture modal: Ctrl+wheel zooms at the pointer (to 8x); wheel/right-drag pans; Ctrl+0 fits
+## [2026-12-23 23:52] update | review_0003: playtest overlay review at 31afeaf (C01-C10, U1-U8, F01-F03)
