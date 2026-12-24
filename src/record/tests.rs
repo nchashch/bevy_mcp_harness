@@ -592,3 +592,219 @@ fn captures_get_names_in_their_sidecars() {
     drop(app);
     let _ = std::fs::remove_dir_all(base);
 }
+
+/// What the game made of every kind of input: pads, touches, the cursor, gestures, IME and
+/// file drops, as games read them.
+#[derive(Resource, Default, Clone, PartialEq, Debug)]
+struct Senses {
+    stick: f32,
+    right_stick: f32,
+    south_presses: u32,
+    pads: usize,
+    touch_starts: u32,
+    touch_sum: f32,
+    cursor: Option<Vec2>,
+    cursor_moves: u32,
+    ime: String,
+    gestures: Vec2,
+    double_taps: u32,
+    dropped: Vec<PathBuf>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sense(
+    pads: Query<&Gamepad>,
+    touches: Res<Touches>,
+    window: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut moved: MessageReader<bevy::window::CursorMoved>,
+    mut ime: MessageReader<bevy::window::Ime>,
+    mut pinch: MessageReader<bevy::input::gestures::PinchGesture>,
+    mut pan: MessageReader<bevy::input::gestures::PanGesture>,
+    mut taps: MessageReader<bevy::input::gestures::DoubleTapGesture>,
+    mut files: MessageReader<bevy::window::FileDragAndDrop>,
+    mut senses: ResMut<Senses>,
+) {
+    senses.pads = pads.iter().count();
+    for pad in &pads {
+        senses.stick += pad.get(GamepadAxis::LeftStickX).unwrap_or(0.0);
+        senses.right_stick += pad.get(GamepadAxis::RightStickY).unwrap_or(0.0);
+        senses.south_presses += u32::from(pad.just_pressed(GamepadButton::South));
+    }
+    senses.touch_starts += touches.iter_just_pressed().count() as u32;
+    senses.touch_sum += touches
+        .iter()
+        .map(|touch| touch.position().x + touch.position().y)
+        .sum::<f32>();
+    senses.cursor = window.single().ok().and_then(Window::cursor_position);
+    senses.cursor_moves += moved.read().count() as u32;
+    for event in ime.read() {
+        if let bevy::window::Ime::Commit { value, .. } = event {
+            senses.ime.push_str(value);
+        }
+    }
+    senses.gestures.x += pinch.read().map(|pinch| pinch.0).sum::<f32>();
+    senses.gestures += pan.read().map(|pan| pan.0).sum::<Vec2>();
+    senses.double_taps += taps.read().count() as u32;
+    for file in files.read() {
+        if let bevy::window::FileDragAndDrop::DroppedFile { path_buf, .. } = file {
+            senses.dropped.push(path_buf.clone());
+        }
+    }
+}
+
+fn sensing_game(mode: RecordMode) -> App {
+    let mut app = crate::brp::tests::no_render_app_with(|config| config.record = mode);
+    app.world_mut()
+        .spawn((Window::default(), bevy::window::PrimaryWindow));
+    app.init_resource::<Senses>()
+        .add_systems(Update, sense)
+        .record_digest(|world| json!(format!("{:?}", world.resource::<Senses>())));
+    app
+}
+
+/// Writes what a backend would before frame `frame`: winit's window messages, bevy_gilrs's
+/// raw pad events.
+fn play_every_input(app: &mut App, frame: u32, pad: &mut Option<Entity>) {
+    use bevy::input::gamepad::{
+        GamepadConnection, GamepadConnectionEvent, RawGamepadAxisChangedEvent,
+        RawGamepadButtonChangedEvent, RawGamepadEvent,
+    };
+    use bevy::input::touch::{TouchInput, TouchPhase};
+    let world = app.world_mut();
+    let window = world
+        .query_filtered::<Entity, With<bevy::window::PrimaryWindow>>()
+        .single(world)
+        .unwrap();
+    let touch = |phase, x, y| TouchInput {
+        phase,
+        position: Vec2::new(x, y),
+        window,
+        force: None,
+        id: 1,
+    };
+    let button = |pad, value| {
+        let event = RawGamepadButtonChangedEvent::new(pad, GamepadButton::South, value);
+        (RawGamepadEvent::Button(event), event)
+    };
+    match frame {
+        5 => {
+            let entity = world.spawn_empty().id();
+            *pad = Some(entity);
+            let event = GamepadConnectionEvent::new(
+                entity,
+                GamepadConnection::Connected {
+                    name: "Steam Deck".to_owned(),
+                    vendor_id: Some(0x28de),
+                    product_id: Some(0x1205),
+                },
+            );
+            world.write_message(RawGamepadEvent::Connection(event.clone()));
+            world.write_message(event);
+        }
+        10 => {
+            let (raw, own) = button(pad.unwrap(), 1.0);
+            world.write_message(raw);
+            world.write_message(own);
+            let axis = RawGamepadAxisChangedEvent::new(pad.unwrap(), GamepadAxis::LeftStickX, 0.8);
+            world.write_message(RawGamepadEvent::Axis(axis));
+            world.write_message(axis);
+        }
+        20 => {
+            let (raw, own) = button(pad.unwrap(), 0.0);
+            world.write_message(raw);
+            world.write_message(own);
+        }
+        12 => {
+            world.write_message(touch(TouchPhase::Started, 10.0, 20.0));
+        }
+        14 => {
+            world.write_message(touch(TouchPhase::Moved, 30.0, 40.0));
+        }
+        22 => {
+            world.write_message(touch(TouchPhase::Ended, 30.0, 40.0));
+        }
+        15 => {
+            // winit sets the window's cursor, then sends the message.
+            let position = Vec2::new(100.0, 50.0);
+            world
+                .get_mut::<Window>(window)
+                .unwrap()
+                .set_cursor_position(Some(position));
+            world.write_message(bevy::window::CursorMoved {
+                window,
+                position,
+                delta: None,
+            });
+        }
+        16 => {
+            world.write_message(bevy::window::Ime::Commit {
+                window,
+                value: "日本".to_owned(),
+            });
+            world.write_message(bevy::input::gestures::PinchGesture(0.5));
+            world.write_message(bevy::input::gestures::PanGesture(Vec2::new(3.0, 4.0)));
+            world.write_message(bevy::input::gestures::DoubleTapGesture);
+            world.write_message(bevy::window::FileDragAndDrop::DroppedFile {
+                window,
+                path_buf: PathBuf::from("/tmp/level.ron"),
+            });
+        }
+        25 => call(
+            app,
+            "game/gamepad",
+            json!({"input": "axis", "axis": "RightStickY", "value": 0.5}),
+        ),
+        _ => {}
+    }
+}
+
+#[test]
+fn every_kind_of_input_replays() {
+    let dir = session_dir("every_input");
+    let mut app = sensing_game(RecordMode::Record {
+        dir: Some(dir.clone()),
+    });
+    let mut pad = None;
+    for frame in 0..130 {
+        play_every_input(&mut app, frame, &mut pad);
+        app.update();
+    }
+    let recorded = app.world().resource::<Senses>().clone();
+    drop(app);
+    assert_eq!(
+        recorded.pads, 2,
+        "the Deck and game/gamepad's: {recorded:?}"
+    );
+    assert_eq!(recorded.south_presses, 1, "{recorded:?}");
+    assert!(
+        recorded.stick > 0.0 && recorded.right_stick > 0.0,
+        "{recorded:?}"
+    );
+    assert_eq!(recorded.touch_starts, 1, "{recorded:?}");
+    assert!(recorded.touch_sum > 0.0, "{recorded:?}");
+    assert_eq!(
+        recorded.cursor,
+        Some(Vec2::new(100.0, 50.0)),
+        "{recorded:?}"
+    );
+    assert_eq!(recorded.ime, "日本");
+    assert_eq!(recorded.gestures, Vec2::new(3.5, 4.0));
+    assert_eq!(recorded.double_taps, 1);
+    assert_eq!(recorded.dropped, [PathBuf::from("/tmp/level.ron")]);
+
+    let mut app = sensing_game(RecordMode::Replay { dir: dir.clone() });
+    // The update that finds the session over runs on live input: compare the one before.
+    let (ended, replayed) = (0..400)
+        .find_map(|_| {
+            let before = app.world().resource::<Senses>().clone();
+            app.update();
+            app.world()
+                .get_resource::<ReplayEnded>()
+                .map(|ended| (*ended, before))
+        })
+        .expect("the replay ended");
+    assert!(!ended.diverged, "{ended:?}");
+    assert_eq!(ended.digests_matched, 3, "{ended:?}");
+    assert_eq!(replayed, recorded);
+    let _ = std::fs::remove_dir_all(&dir);
+}

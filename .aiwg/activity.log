@@ -12,3 +12,4 @@
 ## [2026-12-24 00:24] update | review_0003 fixes in bevy_mcp_harness: input/RemSize isolation, Runs view off-thread and tabs, hierarchy outliner and tree outline, sharp zoom
 ## [2026-12-24 02:40] update | bevy_mcp_harness: overlay button tooltips; Keys menu modal rebinding all 18 overlay actions; settings in assets/bevy_mcp_harness.toml; run.json build metadata (crate, version, commit)
 ## [2026-12-24 03:45] update | bevy_mcp_harness: hotpath profiling features + profile_the_overlay; overlay no longer rebuilds templates on idle frames (Runs view 2.8→0.6 ms); note-field clicks fixed (0fdb226)
+## [2026-12-24 04:12] update | bevy_mcp_harness: Enter/Shift+Enter pick from the hierarchy cursor; GameFrame numbers frames by the game's clock

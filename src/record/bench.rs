@@ -823,6 +823,9 @@ mod binary {
             phase: TouchPhase,
         },
         KeyboardFocusLost,
+        /// The kinds the generated playtest doesn't produce (cursor, touch, gestures, IME,
+        /// files, gamepads), as the recorder's JSON.
+        Other(String),
     }
 
     #[derive(Serialize, Deserialize)]
@@ -905,6 +908,7 @@ mod binary {
                             Input::MouseWheel { unit, x, y, phase }
                         }
                         RecordedInput::KeyboardFocusLost => Input::KeyboardFocusLost,
+                        other => Input::Other(serde_json::to_string(&other).unwrap()),
                     })
                     .collect(),
                 entries: frame
@@ -989,6 +993,7 @@ mod binary {
                             RecordedInput::MouseWheel { unit, x, y, phase }
                         }
                         Input::KeyboardFocusLost => RecordedInput::KeyboardFocusLost,
+                        Input::Other(json) => serde_json::from_str(&json).unwrap(),
                     })
                     .collect(),
                 entries: frame

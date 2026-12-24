@@ -25,9 +25,10 @@ use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 
 use bevy::input::ButtonState;
+use bevy::input::gamepad::{GamepadAxis, GamepadButton};
 use bevy::input::keyboard::{Key, KeyCode};
 use bevy::input::mouse::{MouseButton, MouseScrollUnit};
-use bevy::input::touch::TouchPhase;
+use bevy::input::touch::{ForceTouch, TouchPhase};
 use bevy::math::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -76,7 +77,9 @@ pub(crate) struct FrameRecord {
 }
 
 /// One input message, as bevy's input types; the window it came from is left out (replay sends
-/// it to its own primary window).
+/// it to its own primary window). Positions are logical pixels, as bevy's messages have them.
+/// Every kind bevy turns into input: keyboard, mouse, cursor, touch, gestures, IME, file drops
+/// and gamepads (a pad by its recorded entity, `Entity::to_bits`: replay spawns its own).
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(tag = "input", rename_all = "snake_case")]
 pub(crate) enum RecordedInput {
@@ -103,6 +106,91 @@ pub(crate) enum RecordedInput {
         phase: TouchPhase,
     },
     KeyboardFocusLost,
+    /// The cursor's position in the window (`CursorMoved`; picking and `Window::cursor_position`
+    /// read it), and its entering and leaving the window.
+    CursorMoved {
+        position: Vec2,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delta: Option<Vec2>,
+    },
+    CursorEntered,
+    CursorLeft,
+    /// A finger on a touchscreen (phones, tablets, handhelds): `id` tells fingers apart.
+    Touch {
+        phase: TouchPhase,
+        position: Vec2,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        force: Option<ForceTouch>,
+        id: u64,
+    },
+    /// Touchpad gestures (macOS, iOS).
+    Pinch {
+        delta: f32,
+    },
+    Rotation {
+        delta: f32,
+    },
+    DoubleTap,
+    Pan {
+        delta: Vec2,
+    },
+    /// Text composed by an input method (CJK, a handheld's on-screen keyboard).
+    ImePreedit {
+        value: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<(usize, usize)>,
+    },
+    ImeCommit {
+        value: String,
+    },
+    ImeEnabled,
+    ImeDisabled,
+    /// A file dragged onto the window (replay drops the same path: it must still be there).
+    FileDropped {
+        path: std::path::PathBuf,
+    },
+    FileHovered {
+        path: std::path::PathBuf,
+    },
+    FileHoverCanceled,
+    /// A gamepad plugged in (on replay, a new entity stands in for `gamepad`) or unplugged.
+    GamepadConnected {
+        gamepad: u64,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vendor_id: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        product_id: Option<u16>,
+    },
+    GamepadDisconnected {
+        gamepad: u64,
+    },
+    /// A button's raw value (0–1; triggers in between) and an axis's (−1–1), before
+    /// `GamepadSettings` filter them, as bevy_gilrs sends them.
+    GamepadButton {
+        gamepad: u64,
+        button: GamepadButton,
+        value: f32,
+    },
+    GamepadAxis {
+        gamepad: u64,
+        axis: GamepadAxis,
+        value: f32,
+    },
+}
+
+impl RecordedInput {
+    /// Gamepad input arrives in `PreUpdate` (bevy_gilrs), the rest before the frame (winit):
+    /// each is recorded and replayed where it arrives.
+    pub(crate) fn is_gamepad(&self) -> bool {
+        matches!(
+            self,
+            Self::GamepadConnected { .. }
+                | Self::GamepadDisconnected { .. }
+                | Self::GamepadButton { .. }
+                | Self::GamepadAxis { .. }
+        )
+    }
 }
 
 /// Something that happened on a frame, other than input.

@@ -59,6 +59,7 @@ use bevy::input::ButtonState;
 use bevy::input::InputSystems;
 use bevy::input::keyboard::{Key, KeyboardInput, NativeKey, NativeKeyCode};
 use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseWheel};
+use bevy::input::touch::{TouchInput, TouchPhase, Touches};
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::PointerId;
 use bevy::prelude::*;
@@ -412,6 +413,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
             bindings::intercept_gamepad
                 .in_set(InputSystems)
                 .before(bevy::input::gamepad::gamepad_event_processing_system)
+                .before(RecordSystems::Gamepad)
                 .run_if(resource_exists::<Messages<bevy::input::gamepad::RawGamepadEvent>>),
         );
     app.add_observer(
@@ -681,17 +683,21 @@ fn mirror_keys(
     }
 }
 
-/// While open, the game's button state is empty: what the person types and clicks is the
-/// overlay's.
+/// While open, the game's button and touch state is empty: what the person types, clicks and
+/// touches is the overlay's.
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn isolate_input(
     overlay: Res<Overlay>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut buttons: ResMut<ButtonInput<MouseButton>>,
+    touches: Option<ResMut<Touches>>,
 ) {
     if overlay.open {
         keys.reset_all();
         buttons.reset_all();
+        if let Some(mut touches) = touches {
+            touches.reset_all();
+        }
     }
 }
 
@@ -908,6 +914,26 @@ fn open(world: &mut World) {
             window,
         });
     }
+    // Fingers down are lifted (canceled) and pads let go, the same way.
+    let fingers: Vec<(u64, Vec2)> = world
+        .get_resource::<Touches>()
+        .map(|touches| {
+            touches
+                .iter()
+                .map(|touch| (touch.id(), touch.position()))
+                .collect()
+        })
+        .unwrap_or_default();
+    for (id, position) in fingers {
+        world.write_message(TouchInput {
+            phase: TouchPhase::Canceled,
+            position,
+            window,
+            force: None,
+            id,
+        });
+    }
+    release_gamepads(world);
     let paused = world
         .get_resource::<Time<Virtual>>()
         .is_some_and(Time::is_paused);
@@ -922,6 +948,53 @@ fn open(world: &mut World) {
     crate::record::push_entry(world, crate::record::Entry::Overlay { open: true });
     spawn_overlay(world);
     info!("playtest overlay open ({} closes it)", toggle_label(world));
+}
+
+/// Raw events setting every button and axis a pad holds back to 0, read where a backend's
+/// are (bevy_gilrs writes each change twice: in `RawGamepadEvent` and on its own).
+fn release_gamepads(world: &mut World) {
+    use bevy::input::gamepad::{
+        GamepadInput, RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
+    };
+    if !world.contains_resource::<Messages<RawGamepadEvent>>() {
+        return;
+    }
+    let held: Vec<(Entity, GamepadInput)> = world
+        .query::<(Entity, &Gamepad)>()
+        .iter(world)
+        .flat_map(|(entity, pad)| {
+            let analog = pad
+                .analog()
+                .all_axes()
+                .filter(|input| pad.analog().get(**input).is_some_and(|value| value != 0.0))
+                .copied();
+            let digital = pad
+                .digital()
+                .get_pressed()
+                .map(|button| GamepadInput::Button(*button));
+            let mut inputs: Vec<GamepadInput> = Vec::new();
+            for input in analog.chain(digital) {
+                if !inputs.contains(&input) {
+                    inputs.push(input);
+                }
+            }
+            inputs.into_iter().map(move |input| (entity, input))
+        })
+        .collect();
+    for (pad, input) in held {
+        match input {
+            GamepadInput::Button(button) => {
+                let event = RawGamepadButtonChangedEvent::new(pad, button, 0.0);
+                world.write_message(RawGamepadEvent::Button(event));
+                world.write_message(event);
+            }
+            GamepadInput::Axis(axis) => {
+                let event = RawGamepadAxisChangedEvent::new(pad, axis, 0.0);
+                world.write_message(RawGamepadEvent::Axis(event));
+                world.write_message(event);
+            }
+        }
+    }
 }
 
 fn close(world: &mut World) {

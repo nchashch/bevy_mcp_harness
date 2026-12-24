@@ -28,7 +28,7 @@
 mod bench;
 mod format;
 pub(crate) mod recorder;
-mod replay;
+pub(crate) mod replay;
 mod snapshot;
 #[cfg(test)]
 mod tests;
@@ -180,6 +180,9 @@ pub(crate) fn replaying(phase: Option<Res<Phase>>) -> bool {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum RecordSystems {
     Input,
+    /// `PreUpdate`, in `InputSystems` before bevy applies the gamepads' raw events: records
+    /// them, or on replay puts the recorded ones in their place.
+    Gamepad,
     Digest,
 }
 
@@ -835,7 +838,14 @@ pub(crate) fn install(
 ) {
     app.init_resource::<Notes>()
         .init_resource::<FrameLog>()
-        .init_resource::<OverlayHasInput>();
+        .init_resource::<OverlayHasInput>()
+        .configure_sets(
+            PreUpdate,
+            RecordSystems::Gamepad
+                .in_set(bevy::input::InputSystems)
+                .before(bevy::input::gamepad::gamepad_connection_system)
+                .before(bevy::input::gamepad::gamepad_event_processing_system),
+        );
     crate::dispatch::register(app, "game/note", note_method);
     crate::dispatch::register(app, "game/notes", notes_method);
     match mode {

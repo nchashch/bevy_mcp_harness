@@ -3699,3 +3699,84 @@ fn profile_the_overlay() {
     drop(guard);
     let _ = std::fs::remove_dir_all(runs);
 }
+
+/// A stick held and a finger down when the overlay opens are let go — by real events, so the
+/// recording has them and a replay sees the game let go too, frame for frame.
+#[test]
+fn opening_lets_go_of_pads_and_fingers_in_the_recording() {
+    use crate::record::{RecordAppExt, RecordMode};
+    use bevy::input::touch::{TouchInput, TouchPhase};
+    fn held(world: &mut World) -> (f32, usize) {
+        let stick = world
+            .query::<&Gamepad>()
+            .iter(world)
+            .map(|pad| pad.get(GamepadAxis::LeftStickX).unwrap_or(0.0))
+            .sum();
+        (stick, world.resource::<Touches>().iter().count())
+    }
+    fn game(mode: RecordMode) -> App {
+        let mut app = crate::brp::tests::no_render_app_with(|config| config.record = mode);
+        app.record_digest(|world| json!(format!("{:?}", held(world))));
+        app
+    }
+    let dir = crate::brp::tests::test_run_dir().join("lets_go_session");
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut app = game(RecordMode::Record {
+        dir: Some(dir.clone()),
+    });
+    frames(&mut app, 3);
+    call(
+        &mut app,
+        "game/gamepad",
+        json!({"input": "axis", "axis": "LeftStickX", "value": 0.8}),
+    );
+    app.world_mut().write_message(TouchInput {
+        phase: TouchPhase::Started,
+        position: Vec2::new(40.0, 30.0),
+        window: Entity::PLACEHOLDER,
+        force: None,
+        id: 7,
+    });
+    frames(&mut app, 3);
+    let before = held(app.world_mut());
+    assert!(before.0 > 0.0 && before.1 == 1, "held: {before:?}");
+    press_key(&mut app, "F4");
+    until(&mut app, "the overlay opens", |app| {
+        app.world().resource::<Overlay>().open
+    });
+    frames(&mut app, 3);
+    assert_eq!(held(app.world_mut()), (0.0, 0), "the game holds nothing");
+    press_key(&mut app, "F4");
+    until(&mut app, "the overlay closes", |app| {
+        !app.world().resource::<Overlay>().open
+    });
+    // Past the digest at frame 60, with the stick and the finger still where the person left
+    // them: the game holds nothing until they move.
+    frames(&mut app, 70);
+    let after = held(app.world_mut());
+    assert_eq!(after, (0.0, 0));
+    drop(app);
+    let lines = std::fs::read_to_string(dir.join("frames.jsonl")).unwrap();
+    assert!(
+        lines.contains(r#""input":"gamepad_axis","gamepad":"#)
+            && lines.contains(r#""axis":"LeftStickX","value":0.0"#),
+        "the stick's release is recorded"
+    );
+    assert!(
+        lines.contains(r#""input":"touch","phase":"Canceled""#),
+        "the finger's cancel is recorded"
+    );
+
+    let mut app = game(RecordMode::Replay { dir: dir.clone() });
+    let ended = (0..400)
+        .find_map(|_| {
+            app.update();
+            app.world()
+                .get_resource::<crate::record::replay::ReplayEnded>()
+                .copied()
+        })
+        .expect("the replay ended");
+    assert!(!ended.diverged, "{ended:?}");
+    assert!(ended.digests_matched >= 2, "{ended:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

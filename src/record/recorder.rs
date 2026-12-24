@@ -7,10 +7,14 @@ use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use bevy::input::gamepad::{GamepadConnection, RawGamepadEvent};
+use bevy::input::gestures::{DoubleTapGesture, PanGesture, PinchGesture, RotationGesture};
 use bevy::input::keyboard::{KeyboardFocusLost, KeyboardInput};
 use bevy::input::mouse::{MouseButtonInput, MouseMotion, MouseWheel};
+use bevy::input::touch::{TouchInput, TouchPhase};
 use bevy::prelude::*;
 use bevy::time::TimeSystems;
+use bevy::window::{CursorEntered, CursorLeft, CursorMoved, FileDragAndDrop, Ime};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -84,6 +88,13 @@ pub(super) fn install(app: &mut App, dir: &Path, app_name: &str) {
                 .run_if(recording),
         )
         .add_systems(
+            PreUpdate,
+            collect_gamepads
+                .in_set(RecordSystems::Gamepad)
+                .run_if(recording)
+                .run_if(resource_exists::<Messages<RawGamepadEvent>>),
+        )
+        .add_systems(
             Last,
             record_digest
                 .in_set(RecordSystems::Digest)
@@ -96,23 +107,68 @@ pub(super) fn install(app: &mut App, dir: &Path, app_name: &str) {
     info!("recording the session to {}", dir.display());
 }
 
+/// The window's input messages (winit writes them before the frame): everything bevy turns
+/// into game input except the gamepads, which arrive in `PreUpdate` ([`collect_gamepads`]).
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct WindowInputs<'w, 's> {
+    keyboard: MessageReader<'w, 's, KeyboardInput>,
+    buttons: MessageReader<'w, 's, MouseButtonInput>,
+    motion: MessageReader<'w, 's, MouseMotion>,
+    wheel: MessageReader<'w, 's, MouseWheel>,
+    focus_lost: MessageReader<'w, 's, KeyboardFocusLost>,
+    cursor: MessageReader<'w, 's, CursorMoved>,
+    entered: MessageReader<'w, 's, CursorEntered>,
+    left: MessageReader<'w, 's, CursorLeft>,
+    touches: MessageReader<'w, 's, TouchInput>,
+    pinch: MessageReader<'w, 's, PinchGesture>,
+    rotation: MessageReader<'w, 's, RotationGesture>,
+    double_tap: MessageReader<'w, 's, DoubleTapGesture>,
+    pan: MessageReader<'w, 's, PanGesture>,
+    ime: MessageReader<'w, 's, Ime>,
+    files: MessageReader<'w, 's, FileDragAndDrop>,
+}
+
+/// What [`collect_inputs`] keeps between frames.
+#[derive(Default)]
+pub(super) struct InputTrack {
+    /// The overlay had the input last frame.
+    overlay: bool,
+    /// Fingers down in the recording, so a lift during the overlay is recorded only for a
+    /// finger whose touch was.
+    fingers: std::collections::HashSet<u64>,
+}
+
 /// Copies the input the game will see this frame (after the overlay rewrote its own keys).
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn collect_inputs(
-    mut keyboard: MessageReader<KeyboardInput>,
-    mut buttons: MessageReader<MouseButtonInput>,
-    mut motion: MessageReader<MouseMotion>,
-    mut wheel: MessageReader<MouseWheel>,
-    mut focus_lost: MessageReader<KeyboardFocusLost>,
+    mut input: WindowInputs,
     overlay: Res<OverlayHasInput>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
+    mut track: Local<InputTrack>,
     mut log: ResMut<FrameLog>,
 ) {
     let inputs = &mut log.current.inputs;
+    let was = std::mem::replace(&mut track.overlay, overlay.0);
+    if was && !overlay.0 {
+        // The pointer moved under the overlay, unrecorded: put it where the game finds it now
+        // (`Window::cursor_position`, which replay sets from these).
+        inputs.push(
+            match windows.single().ok().and_then(Window::cursor_position) {
+                Some(position) => RecordedInput::CursorMoved {
+                    position,
+                    delta: None,
+                },
+                None => RecordedInput::CursorLeft,
+            },
+        );
+    }
     if overlay.0 {
         // The person is using the overlay: the game sees nothing (`overlay::isolate_input`),
-        // so nothing is the game's input except releases.
+        // so nothing is the game's input except releases — keys, buttons and lifted fingers
+        // (the overlay releases what is held when it opens, by real messages).
         inputs.extend(
-            keyboard
+            input
+                .keyboard
                 .read()
                 .filter(|key| key.state == ButtonState::Released)
                 .map(|key| RecordedInput::Key {
@@ -124,7 +180,8 @@ fn collect_inputs(
                 }),
         );
         inputs.extend(
-            buttons
+            input
+                .buttons
                 .read()
                 .filter(|button| button.state == ButtonState::Released)
                 .map(|button| RecordedInput::MouseButton {
@@ -132,32 +189,177 @@ fn collect_inputs(
                     state: button.state,
                 }),
         );
-        motion.clear();
-        wheel.clear();
-        focus_lost.clear();
+        for touch in input.touches.read() {
+            if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Canceled)
+                && track.fingers.remove(&touch.id)
+            {
+                inputs.push(touch_input(touch));
+            }
+        }
+        input.motion.clear();
+        input.wheel.clear();
+        input.focus_lost.clear();
+        input.cursor.clear();
+        input.entered.clear();
+        input.left.clear();
+        input.pinch.clear();
+        input.rotation.clear();
+        input.double_tap.clear();
+        input.pan.clear();
+        input.ime.clear();
+        input.files.clear();
         return;
     }
-    inputs.extend(keyboard.read().map(|key| RecordedInput::Key {
+    inputs.extend(input.keyboard.read().map(|key| RecordedInput::Key {
         code: key.key_code,
         logical: key.logical_key.clone(),
         state: key.state,
         text: key.text.as_ref().map(ToString::to_string),
         repeat: key.repeat,
     }));
-    inputs.extend(buttons.read().map(|button| RecordedInput::MouseButton {
-        button: button.button,
-        state: button.state,
-    }));
-    inputs.extend(motion.read().map(|motion| RecordedInput::MouseMotion {
-        delta: motion.delta,
-    }));
-    inputs.extend(wheel.read().map(|wheel| RecordedInput::MouseWheel {
+    inputs.extend(
+        input
+            .buttons
+            .read()
+            .map(|button| RecordedInput::MouseButton {
+                button: button.button,
+                state: button.state,
+            }),
+    );
+    inputs.extend(
+        input
+            .motion
+            .read()
+            .map(|motion| RecordedInput::MouseMotion {
+                delta: motion.delta,
+            }),
+    );
+    inputs.extend(input.wheel.read().map(|wheel| RecordedInput::MouseWheel {
         unit: wheel.unit,
         x: wheel.x,
         y: wheel.y,
         phase: wheel.phase,
     }));
-    inputs.extend(focus_lost.read().map(|_| RecordedInput::KeyboardFocusLost));
+    inputs.extend(
+        input
+            .focus_lost
+            .read()
+            .map(|_| RecordedInput::KeyboardFocusLost),
+    );
+    inputs.extend(input.cursor.read().map(|moved| RecordedInput::CursorMoved {
+        position: moved.position,
+        delta: moved.delta,
+    }));
+    inputs.extend(input.entered.read().map(|_| RecordedInput::CursorEntered));
+    inputs.extend(input.left.read().map(|_| RecordedInput::CursorLeft));
+    for touch in input.touches.read() {
+        match touch.phase {
+            TouchPhase::Started => {
+                track.fingers.insert(touch.id);
+            }
+            TouchPhase::Ended | TouchPhase::Canceled => {
+                track.fingers.remove(&touch.id);
+            }
+            TouchPhase::Moved => {}
+        }
+        inputs.push(touch_input(touch));
+    }
+    inputs.extend(
+        input
+            .pinch
+            .read()
+            .map(|pinch| RecordedInput::Pinch { delta: pinch.0 }),
+    );
+    inputs.extend(
+        input
+            .rotation
+            .read()
+            .map(|rotation| RecordedInput::Rotation { delta: rotation.0 }),
+    );
+    inputs.extend(input.double_tap.read().map(|_| RecordedInput::DoubleTap));
+    inputs.extend(
+        input
+            .pan
+            .read()
+            .map(|pan| RecordedInput::Pan { delta: pan.0 }),
+    );
+    inputs.extend(input.ime.read().map(|ime| match ime {
+        Ime::Preedit { value, cursor, .. } => RecordedInput::ImePreedit {
+            value: value.clone(),
+            cursor: *cursor,
+        },
+        Ime::Commit { value, .. } => RecordedInput::ImeCommit {
+            value: value.clone(),
+        },
+        Ime::Enabled { .. } => RecordedInput::ImeEnabled,
+        Ime::Disabled { .. } => RecordedInput::ImeDisabled,
+    }));
+    inputs.extend(input.files.read().map(|file| match file {
+        FileDragAndDrop::DroppedFile { path_buf, .. } => RecordedInput::FileDropped {
+            path: path_buf.clone(),
+        },
+        FileDragAndDrop::HoveredFile { path_buf, .. } => RecordedInput::FileHovered {
+            path: path_buf.clone(),
+        },
+        FileDragAndDrop::HoveredFileCanceled { .. } => RecordedInput::FileHoverCanceled,
+    }));
+}
+
+fn touch_input(touch: &TouchInput) -> RecordedInput {
+    RecordedInput::Touch {
+        phase: touch.phase,
+        position: touch.position,
+        force: touch.force,
+        id: touch.id,
+    }
+}
+
+/// Copies the gamepad input the game will see this frame: the raw events a backend
+/// (bevy_gilrs, or `game/gamepad`'s virtual pad) wrote, after the overlay zeroed its own
+/// buttons (`intercept_gamepad`) and before bevy applies them. While the overlay has the
+/// input only releases are the game's: a button or axis back at 0 (the overlay zeroes what is
+/// held when it opens, by real events), and pads plugged in or out.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
+fn collect_gamepads(
+    mut raw: MessageReader<RawGamepadEvent>,
+    overlay: Res<OverlayHasInput>,
+    mut log: ResMut<FrameLog>,
+) {
+    for event in raw.read() {
+        let input = match event {
+            RawGamepadEvent::Connection(event) => match &event.connection {
+                GamepadConnection::Connected {
+                    name,
+                    vendor_id,
+                    product_id,
+                } => RecordedInput::GamepadConnected {
+                    gamepad: event.gamepad.to_bits(),
+                    name: name.clone(),
+                    vendor_id: *vendor_id,
+                    product_id: *product_id,
+                },
+                GamepadConnection::Disconnected => RecordedInput::GamepadDisconnected {
+                    gamepad: event.gamepad.to_bits(),
+                },
+            },
+            RawGamepadEvent::Button(event) if !overlay.0 || event.value == 0.0 => {
+                RecordedInput::GamepadButton {
+                    gamepad: event.gamepad.to_bits(),
+                    button: event.button,
+                    value: event.value,
+                }
+            }
+            RawGamepadEvent::Axis(event) if !overlay.0 || event.value == 0.0 => {
+                RecordedInput::GamepadAxis {
+                    gamepad: event.gamepad.to_bits(),
+                    axis: event.axis,
+                    value: event.value,
+                }
+            }
+            _ => continue,
+        };
+        log.current.inputs.push(input);
+    }
 }
 
 /// The pause and speed bevy's time update just used: a pause asked for during frame N (the

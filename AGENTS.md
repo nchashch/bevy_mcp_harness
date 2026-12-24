@@ -775,14 +775,41 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the game) and than a binary format compressed alike (postcard: 31 MB, for positional
   mirror types and an unreadable file). `serde_json/float_roundtrip` is on with `record`: a
   digest read back one ulp off was a divergence that wasn't there.
+- **Every input kind bevy has is recorded** (`RecordedInput`): keys, mouse buttons, motion,
+  wheel, focus loss, the cursor (`CursorMoved`/`Entered`/`Left`), touches, touchpad gestures
+  (pinch, rotation, double tap, pan), IME (preedit, commit, enabled, disabled), file drag and
+  drop (the path: replay needs the file still there) and gamepads. The window kinds are read
+  in `First` (`collect_inputs`, `WindowInputs`); the pads in `PreUpdate`
+  (`collect_gamepads`, `RecordSystems::Gamepad`: in `InputSystems` after bevy_gilrs and the
+  overlay's `intercept_gamepad`, before bevy applies them) as raw events — connection (name,
+  vendor and product ids), button values 0–1, axis values — keyed by the pad's
+  `Entity::to_bits`. While the overlay has the input only releases are recorded: keys and
+  buttons released, a finger lifted or canceled whose touch was recorded, a pad button or
+  axis back at 0, pads plugged in or out. Opening the overlay lets go of everything with real
+  messages (keys, buttons, a `Canceled` touch per finger down, `release_gamepads`: a raw 0
+  for each held button and axis), and `isolate_input` empties `Touches` while it is open;
+  closing records a `CursorMoved` to where the pointer is now (or `CursorLeft`), since its
+  moves under the overlay weren't. A gamepad's held stick stays at 0 after closing until it
+  moves, live and on replay alike.
 - **Replay** (`--replay <dir>`) refuses another build (a hash of the executable), then per
   frame, before `TimeSystems`: `ManualDuration(recorded dt)`, the recorded pause and speed,
-  live input dropped, the recorded input injected. Tool calls are not run again — their input
+  live input dropped, the recorded input injected — each window kind as its own message and
+  as a `WindowEvent` (picking reads the pointer from those; before, a replayed click never
+  reached picking), the cursor also put in `Window::cursor_position` (bevy_winit then moves
+  the system pointer there), other window events (resizes, focus) kept. The pads in
+  `PreUpdate` (`drive_gamepads`, `Pads`): live pad events dropped (a pad on the replaying
+  machine stays unconnected, also after detaching), a recorded pad spawned when it connects,
+  or at its first input for one with no connection event (`game/gamepad`'s virtual pad, a
+  pad there before recording). `game/mouse`'s `move_to` goes to picking directly
+  (`PointerInput`) and is not in the recording. Tool calls are not run again — their input
   and time effects are already in the frame; `game/set` writes are not reproduced. It stops at
   the first digest that differs (logging the differing keys) or at the end, and detaches:
   live time and input from there. `src/record/tests.rs` records a game through the methods
   (keys, a pause, a note) and replays it to the same `f32`; a changed game diverges at frame
-  60.
+  60; `every_kind_of_input_replays` plays a pad (connected, a button, a stick), the virtual
+  pad, a touch, the cursor, IME text, gestures and a file drop, and the replay's game reads
+  the same; the overlay's `opening_lets_go_of_pads_and_fingers_in_the_recording` holds a
+  stick and a finger across F4 and replays it.
 - **Notes** (`game/note`, `game/notes`) are kept in a ring of 256 with a per-client read
   cursor, recorded or not, and each is appended as a JSON line to
   the run folder's `notes.jsonl` (created at the first note; both methods answer its path
@@ -912,9 +939,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the stylesheet's `caret-color` (bevy_markup gives every field the `TextCursorStyle`
   Bevy's renderer needs to draw one). A dialog's field takes the focus once it exists
   (`focus_fields`): otherwise bevy_markup focused the first focusable element of whichever
-  template loaded first. Opening releases every held key and button with real
-  messages, and only releases are recorded while open (`OverlayHasInput`), so a replay
-  agrees on what is held after it closes. The agent pointer's clicks go to picking directly
+  template loaded first. Opening releases every held key, button, finger and pad input with
+  real messages, and only releases are recorded while open (`OverlayHasInput`), so a replay
+  agrees on what is held after it closes (see the recording section). The agent pointer's clicks go to picking directly
   (`PointerInput`), not through these rewrites.
 - **The overlay is not in captures or `game/ui`.** Every node under an overlay root carries
   `HarnessUi` (`mark_overlay_nodes`), which `collect_rows` filters. While the overlay feature

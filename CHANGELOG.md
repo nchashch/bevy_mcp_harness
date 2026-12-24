@@ -43,6 +43,12 @@ The design history behind these changes lives in
   removes it, as Shift+click does, so several can be picked from the keyboard. In the search,
   Enter picks the row walked to, or the best match, and leaves the search field. Both keys
   are rebindable in Keys….
+- **Every kind of input is recorded and replayed**: gamepads (plugged in and out, buttons,
+  triggers, sticks; `game/gamepad`'s virtual pad too), touchscreens (each finger), touchpad
+  gestures (pinch, rotation, double tap, pan), the cursor's position (a replay puts the
+  window's cursor where it was), text from an input method (IME) and files dropped on the
+  window — for phones, tablets and handhelds like the Steam Deck. Before, only keyboard and
+  mouse input was recorded.
 - **Game frames**: notes, captures, the log, `run.json` and `game/time` number frames by
   the game's frames, the updates in which its clock ran (the new `GameFrame` resource).
   With the overlay open, or the game paused, the number stands still; Step advances it by
@@ -233,6 +239,11 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- **A replayed click reaches the UI**: replay now also writes the input as the window events
+  picking reads, so clicks and hovers on UI and picked meshes happen in the replay too.
+- **Opening the overlay lets go of fingers and gamepads**, as it did of keys and mouse
+  buttons: a held stick or a finger on the screen no longer keeps acting in the game while
+  the overlay is open, and the game no longer sees touches meant for the overlay.
 - Clicking in the overlay's text fields (the note editor, the captions, the search) moves
   the cursor: two quick clicks at different places selected a word, and a third the whole
   text. A double or triple click now needs its clicks within 4 px of each other.
