@@ -79,8 +79,7 @@ impl std::fmt::Display for MethodError {
     }
 }
 
-/// `game/set` and the default `game/state` call two of `bevy_remote`'s built-in method
-/// functions directly (they need only the type registry and a `World`, not its plugins).
+/// The default `game/state` calls `bevy_remote`'s built-in method functions directly (they need only the type registry and a `World`, not its plugins).
 impl From<bevy::remote::BrpError> for MethodError {
     fn from(error: bevy::remote::BrpError) -> Self {
         Self {
@@ -156,6 +155,12 @@ pub(crate) struct HarnessDispatch;
 #[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct DispatchRun;
 
+/// The methods the game registered (`register_game_method`), as opposed to the harness's own:
+/// the only way a tool call changes the game other than input and time (ADR 0022), so replay
+/// runs them again at the frame they ran.
+#[derive(Resource, Default)]
+pub(crate) struct GameMethods(pub std::collections::HashSet<String>);
+
 /// A request as the recorder sees it, after it ran (the `record` feature logs every one).
 #[cfg(feature = "record")]
 #[derive(Message, Clone, Debug)]
@@ -175,6 +180,7 @@ pub(crate) fn install(app: &mut App) {
     }
     let (sender, receiver) = async_channel::unbounded();
     app.init_resource::<HarnessMethods>()
+        .init_resource::<GameMethods>()
         .insert_resource(RequestSender(sender))
         .insert_resource(RequestReceiver(receiver))
         .init_schedule(HarnessDispatch);

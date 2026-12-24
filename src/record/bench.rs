@@ -6,7 +6,7 @@
 //! playtest — a person playing (held movement keys with OS key repeat, mouse look, clicks,
 //! game messages), menus (typing, scrolling), idle stretches, the overlay (paused, a Capture
 //! of five views, notes with entity snapshots, an agent's panel) and an agent driving the game
-//! (keys, typing, clicks, screenshots, frame steps with scripts, `set_value`, annotations) —
+//! (keys, typing, clicks, screenshots, frame steps with scripts, a game's own method, annotations) —
 //! with a digest every 60 frames and the wall clock every 60. JSON Lines is written the way
 //! `recorder.rs` writes it: `serde_json::to_string` of the frame, a line, a flush per frame
 //! (the writer thread empties its channel every frame in a running game).
@@ -648,9 +648,8 @@ impl Playtest {
                 let enemy = self.enemies[self.rng.next() as usize % self.enemies.len()].id;
                 out.entries.push(self.tool(
                     "mcp",
-                    "game/set",
-                    json!({"entity": enemy, "component": "game::Health",
-                           "path": ".current", "value": 1.0, "client": client}),
+                    "game/wound",
+                    json!({"entity": enemy, "health": 1.0, "client": client}),
                 ));
             }
             _ => {

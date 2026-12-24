@@ -444,21 +444,6 @@ pub struct InspectParams {
     pub path: Option<String>,
 }
 
-/// The `set_value` tool's parameters: entity + component, or resource.
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-pub struct SetValueParams {
-    /// Entity id whose component to write.
-    pub entity: Option<u64>,
-    /// Component short name, with `entity`.
-    pub component: Option<String>,
-    /// Resource short name, instead of entity + component.
-    pub resource: Option<String>,
-    /// Reflect path of the field (e.g. `.translation.x`); empty or omitted = the whole value.
-    pub path: Option<String>,
-    /// The new value, in the shape inspect shows.
-    pub value: Value,
-}
-
 /// The `time_control` tool's parameters.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct TimeControlParams {
@@ -2050,26 +2035,6 @@ impl GameTools {
         let params =
             json!({"entity": entity, "components": components, "resource": resource, "path": path});
         let result = self.brp(&self.method("inspect"), params).await?;
-        Self::text_result(result)
-    }
-
-    /// Writes one reflected field of a component or resource.
-    #[rmcp::tool(description = descriptions::SET_VALUE)]
-    async fn set_value(
-        &self,
-        Parameters(SetValueParams {
-            entity,
-            component,
-            resource,
-            path,
-            value,
-        }): Parameters<SetValueParams>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let params = json!({
-            "entity": entity, "component": component, "resource": resource,
-            "path": path.unwrap_or_default(), "value": value,
-        });
-        let result = self.brp(&self.method("set"), params).await?;
         Self::text_result(result)
     }
 

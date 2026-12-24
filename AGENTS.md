@@ -89,7 +89,7 @@ Two layers, in one process, and no BRP (ADR 0020):
    `game/state`, `game/client_info`,
    `game/cameras`, `game/entities_on_screen`, `game/screenshot` + `game/screenshot/get`,
    `game/ui`, `game/gamepad`, `game/keyboard`, `game/type`, `game/mouse`, `game/find` +
-   `game/inspect` + `game/set` (reflected world data), `game/time` (pause, speed, exact frame
+   `game/inspect` (reflected world data, read only — no method writes the world, ADR 0022), `game/time` (pause, speed, exact frame
    steps with scripted inputs, recorded values and a stop condition), `game/logs` (the
    captured log), `game/annotate` + `game/annotate/get` (an SVG overlay drawn onto a copy of
    a capture), `game/plan_check` (pre-flight for an intended call sequence against
@@ -111,7 +111,7 @@ Two layers, in one process, and no BRP (ADR 0020):
    `LocalSessionManager`), on `127.0.0.1:15710/mcp`, behind a bearer token (`McpAuth`: by
    default `BEVY_MCP_HARNESS_TOKEN`, else 32 random bytes written 0600 to
    `mcp_harness/mcp_token` (`mcp_token-<port>` off the default port); `require_token`
-   compares in constant time and answers 401 with `WWW-Authenticate: Bearer`). 30 built-in
+   compares in constant time and answers 401 with `WWW-Authenticate: Bearer`). 29 built-in
    tools plus host `extra_tools`, calling the methods through [`HarnessClient`] (the request
    channel; 30 s per-call timeout). Results are compact JSON text; a failed method call (the
    game said no) is a tool result with `isError: true`, a malformed call a JSON-RPC error.
@@ -125,7 +125,7 @@ Two layers, in one process, and no BRP (ADR 0020):
    `mouse_input`, `wait_until`, `logs`, `read_guide`, `enable_tools` — 12) plus the host's
    `extra_tools`; `enable_tools` adds `TOOL_GROUPS` to that session's list (`scene`:
    `cameras`, `entities_on_screen`, `click_entity`, `aim_at`; `world`: `find_entities`,
-   `inspect`, `set_value`; `time`: `time_control`, `step_frames`; `input`: `gamepad_input`,
+   `inspect`; `time`: `time_control`, `step_frames`; `input`: `gamepad_input`,
    `input_sequence`; `checks`: `game_assert`, `plan_check`; `report`: `annotate`, `utc_now`;
    `human`: `post_instructions`, `read_notes`, `wait_for_human` — answering that the game was
    built without `overlay`/`record` when it was) and sends
@@ -160,7 +160,7 @@ composition and the smoke-test fixture. Four demo games show the tools on real g
 and are played over MCP by `tests/demos.rs`: `menu_ui` (menus, widgets, a scroll list,
 typing), `arena_2d` (real-time 2D, no state hook — pause, step, inspect), `fps_3d`
 (first-person 3D — camera, aiming, mesh picking), `quest_3d` (third-person 3D, no state hook —
-set_value set-ups, the log as a run's record; the README's annotated screenshot). They share `examples/shared/host.rs`; each
+set-ups with its own `teleport` cheat, the log as a run's record; the README's annotated screenshot). They share `examples/shared/host.rs`; each
 file's doc comment lists the agent walkthrough the test runs. A fifth, `physics_3d`
 (`required-features = ["physics_debug"]`, not in `tests/demos.rs`), is the live fixture for
 the `physics` debug view: Avian3D bodies on a ramp, the barrel's collider a box.
@@ -647,9 +647,12 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   back), unpauses, and `advance_frame_step` (`Last`) counts the frames down, then pauses and
   releases the step's `hold_keys`. 30 frames × 10 ms advance `elapsed` by exactly 0.3 s.
   `Time::set_relative_speed` panics on negative/non-finite speeds — validated first.
-- **`game/set` checks the entity and component before calling the built-in mutate**:
-  `bevy_remote`'s `process_remote_mutate_components_request` calls `world.entity_mut`, which
-  panics on a missing entity — one bad id would kill the app.
+- **No tool writes the world** (ADR 0022): `game/set` / `set_value` were removed. An agent
+  plays through input like a person; a game's test shortcuts are its own methods
+  (`register_game_method` + a `HarnessTool`: `arena_2d`'s and `quest_3d`'s `teleport`), kept
+  in `dispatch::GameMethods`, and replay runs each again at its frame
+  (`replay::rerun_game_methods`, in `HarnessDispatch` before `DispatchRun`, warning when it
+  succeeds or fails differently from the recording).
 - **Typing** (`game/keyboard`, `game/type`): the logical key and text follow a US layout with
   Shift applied (`US_LAYOUT`: letters, digits/`!@#…`, punctuation). `game/type` writes every
   message in one frame (Shift down, key down/up, Shift up per character), so `just_pressed`
@@ -801,8 +804,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   machine stays unconnected, also after detaching), a recorded pad spawned when it connects,
   or at its first input for one with no connection event (`game/gamepad`'s virtual pad, a
   pad there before recording). `game/mouse`'s `move_to` goes to picking directly
-  (`PointerInput`) and is not in the recording. Tool calls are not run again — their input
-  and time effects are already in the frame; `game/set` writes are not reproduced. It stops at
+  (`PointerInput`) and is not in the recording. The harness's tool calls are not run again —
+  their input and time effects are already in the frame, and none writes the world; the
+  game's own methods are (above). It stops at
   the first digest that differs (logging the differing keys) or at the end, and detaches:
   live time and input from there. `src/record/tests.rs` records a game through the methods
   (keys, a pause, a note) and replays it to the same `f32`; a changed game diverges at frame
@@ -1246,8 +1250,8 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   drawn opaque (their cut-outs are lost). It matches the plain capture exactly only while
   the game is paused; in a window the flat colours show for the frames it takes; the game
   sees its material components removed and re-added.
-- Replay reproduces input, frame times, pauses and speed, not `game/set` writes or anything
-  outside the frame loop; a game with gameplay outside `FixedUpdate`-style determinism (an
+- Replay reproduces input, frame times, pauses and speed, and the game's own methods; not
+  anything outside the frame loop; a game with gameplay outside `FixedUpdate`-style determinism (an
   unseeded RNG — use `RecordSeed` — or wall-clock reads) diverges, and the digest says where.
 - In a window, the agent and a person share one pointer (bevy_picking's `PointerId::Mouse`)
   and one left button: moving the real mouse over the window moves the agent's pointer.
@@ -1277,7 +1281,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   gamepad stick or keys needs `step_frames` with a held input instead.
 - `game/keyboard` / `game/type` follow a US layout; Shift is the only modifier applied
   (no AltGr, no Caps Lock, no dead keys).
-- `game/find` / `game/inspect` / `game/set` see only reflected types: a component or resource
+- `game/find` / `game/inspect` see only reflected types: a component or resource
   without `#[derive(Reflect)]` + `#[reflect(Component/Resource)]` (and registration) is listed
   under `unreflected` / absent. `arena_2d` shows the two lines that fix it.
 - Frame stepping drives `Time<Virtual>`; systems that read `Time<Real>` or wall-clock time,

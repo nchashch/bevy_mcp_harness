@@ -136,7 +136,7 @@ Hard rules learned the hard way:
 `logs`, `read_guide`, `enable_tools`) plus the host's own. The rest come in groups:
 `enable_tools {"groups":["scene"]}` lists them (the server notifies the client that the
 tool list changed) — `scene` (`cameras`, `entities_on_screen`, `click_entity`, `aim_at`),
-`world` (`find_entities`, `inspect`, `set_value`), `time` (`time_control`,
+`world` (`find_entities`, `inspect`), `time` (`time_control`,
 `step_frames`), `input` (`gamepad_input`, `input_sequence`), `checks` (`game_assert`,
 `plan_check`), `report` (`annotate`, `utc_now`), `human` (`post_instructions`,
 `read_notes`, `wait_for_human` — §9a), or `all`. `enable_tools {}` describes the groups without adding any. An
@@ -162,7 +162,7 @@ The methods (the host may register more — §11), with the tool that calls each
 | `game/gamepad` | see §4a | Device-level gamepad mock (buttons/axes); drives UI navigation |
 | `game/keyboard` | see §4b | Device-level keyboard mock: injected `KeyboardInput` messages → `ButtonInput<KeyCode>`/`ButtonInput<Key>`, `just_pressed` included; a held Shift applies (US layout) |
 | `game/type` (MCP `type_text`) | `{"text":"Bob 7!\n"}` | Types a whole string (≤ 2000 characters) as the key presses that produce it — Shift for capitals and `!@#…`, `\n` Enter, `\t` Tab, `\b` Backspace — all in one frame, each key's `just_pressed` once. Focus the field first (`click_node`); clear it with `\b`s |
-| `game/find` / `game/inspect` / `game/set` (MCP `find_entities` / `inspect` / `set_value`) | see §5; `inspect` takes `component` + `path` for one value | The reflected world by **short** type names: find entities, read components/resources, write one field |
+| `game/find` / `game/inspect` (MCP `find_entities` / `inspect`) | see §5; `inspect` takes `component` + `path` for one value | The reflected world by **short** type names: find entities, read components/resources. Reading only: nothing writes the world |
 | `game/time` (MCP `time_control`, `step_frames`) | see §4d | Pause / resume / speed for game time, and exact frame steps with held keys, scripted inputs, recorded values and a stop condition |
 | `game/entities_on_screen` also | — | answers the camera's `viewport` `[x,y,w,h]` (physical pixels) |
 | `game/mouse` | see §4b | Device-level mouse mock: buttons, `move_to`, relative motion, wheel; drives real UI clicks through `bevy_picking` |
@@ -541,10 +541,10 @@ game time and is.
 true` to list each entity's components) → `inspect {"entity":<id>}` (all reflected
 components, or `"components":["Transform"]`) → `inspect {"resource":"Score"}`, or
 `inspect {}` for the list of resources; `inspect {"entity":<id>,"component":"Transform",
-"path":".translation.x"}` (or `{"resource":"Score","path":".0"}`) reads one value. `set_value {"entity":<id>,
-"component":"Transform","path":".translation.x","value":2.5}` writes one field — set
-up a test situation directly instead of playing to it (teleport, refill health,
-skip to level 7). Only reflected types are visible (`#[derive(Reflect)]` +
+"path":".translation.x"}` (or `{"resource":"Score","path":".0"}`) reads one value. No tool writes the world: you get to a test situation by
+playing to it, or with a shortcut the game itself offers as a tool of its own (a
+`teleport`, a level skip — `arena_2d` and `quest_3d` have `teleport`); its calls
+are recorded and replayed like your input. Only reflected types are visible (`#[derive(Reflect)]` +
 `#[reflect(Component)]`, registered); components the game didn't reflect are
 listed under `unreflected`. When a short name is ambiguous the error lists the
 full paths — pass one. Spawning and despawning are the game's own methods (§11).
@@ -986,7 +986,10 @@ For a game/app that wants to be drivable by this playbook:
   click `"name_field"` far more reliably than a guessed label.
 - Derive `Reflect` on the components and resources an agent should see
   (`#[reflect(Component)]` / `#[reflect(Resource)]`, `app.register_type`):
-  `inspect` and `set_value` then reach them without a custom method.
+  `inspect` then reads them without a custom method. Shortcuts for tests (teleport,
+  refill health, skip to level 7) are methods the game registers
+  (`register_game_method`) with a tool that calls them: typed, named by the game, and
+  run again on replay.
 
 ## 12. prototype_19 specifics
 

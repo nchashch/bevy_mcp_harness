@@ -328,7 +328,7 @@ pub enum ToolProfile {
     #[default]
     Core,
     /// Core plus these groups: `scene` (cameras, entities_on_screen, click_entity, aim_at),
-    /// `world` (find_entities, inspect, set_value), `time` (time_control, step_frames),
+    /// `world` (find_entities, inspect), `time` (time_control, step_frames),
     /// `input` (gamepad_input, input_sequence), `checks` (game_assert, plan_check).
     With(Vec<String>),
     /// Every built-in — for clients that don't re-read `tools/list` when told it changed.
@@ -461,7 +461,14 @@ fn port_flag(args: &[String], flag: &str) -> Option<u16> {
 
 /// Registers a custom method (the harness's own `game/*` methods are registered the same
 /// way): `system` runs in the main world with `&mut World` access whenever an agent's tool (a
-/// [`HarnessTool`] callback, through its [`HarnessClient`]) calls `<name>`. Call it from `main`
+/// [`HarnessTool`] callback, through its [`HarnessClient`]) calls `<name>`.
+///
+/// This is where a game's test shortcuts go — a teleport, a level skip, god mode — named and
+/// typed by the game: the harness has no tool that writes the world (ADR 0022). A call is
+/// recorded, and **replay runs it again** with the same params at the frame it ran, so a run
+/// that used one still replays: the method must do the same given the same world and params
+/// (no wall clock, no unseeded randomness). A method that only reads is run again too,
+/// harmlessly. Call it from `main`
 /// or any plugin's `build`, before or after [`BevyMcpHarnessPlugin`]. Returns the registered
 /// system's id. The method is reachable only through the harness — never over BRP.
 ///
@@ -500,6 +507,10 @@ where
 {
     let name = name.into();
     let id = dispatch::register(app, name.clone(), system);
+    app.world_mut()
+        .resource_mut::<dispatch::GameMethods>()
+        .0
+        .insert(name.clone());
     if let Some(precondition) = precondition {
         app.init_resource::<brp::GamePreconditions>();
         app.world_mut()
@@ -723,7 +734,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     app.add_systems(Last, brp::advance_frame_step);
 
     dispatch::install(app);
-    let methods: [(&str, dispatch::MethodId); 19] = [
+    let methods: [(&str, dispatch::MethodId); 18] = [
         ("state", app.register_system(brp::game_state_method)),
         (
             "screenshot",
@@ -747,7 +758,6 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
         ("type", app.register_system(brp::type_method)),
         ("find", app.register_system(brp::find_method)),
         ("inspect", app.register_system(brp::inspect_method)),
-        ("set", app.register_system(brp::set_method)),
         ("time", app.register_system(brp::time_method)),
         ("logs", app.register_system(brp::logs_method)),
         ("annotate", app.register_system(brp::annotate_method)),

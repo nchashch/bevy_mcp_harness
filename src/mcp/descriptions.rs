@@ -11,8 +11,8 @@ pub(super) const INSTRUCTIONS: &str = "\
     the index; then guide \"playtest\"). Look with game_state, ui_tree, screenshot (marks:true \
     numbers what you can act on) and logs; act with click_node, keyboard_input, type_text, \
     mouse_input; wait with wait_until. More tools come in groups — enable_tools lists them: \
-    scene (cameras, entities_on_screen, click_entity, aim_at), world (find_entities, inspect, \
-    set_value), time (time_control, step_frames: pause, step exact frames with scripted input), \
+    scene (cameras, entities_on_screen, click_entity, aim_at), world (find_entities, inspect), \
+    time (time_control, step_frames: pause, step exact frames with scripted input), \
     input (gamepad_input, input_sequence), checks (game_assert, plan_check), report (annotate: \
     draw on a screenshot for a human).";
 
@@ -202,12 +202,6 @@ pub(super) const INSPECT: &str = "\
     Read the game's data: {entity} → its reflected components (`components` narrows); \
     {resource} → a resource; add `path` (\".translation.x\") with one component or the \
     resource for just that value; no arguments → the resources present.";
-
-/// `set_value`.
-pub(super) const SET_VALUE: &str = "\
-    Write a component field ({entity, component, path, value}) or resource field ({resource, \
-    path, value}); `path` is a reflect path (\".translation.x\"; omit for the whole value). \
-    Bypasses the game's rules — say so in reports.";
 
 /// `time_control`.
 pub(super) const TIME_CONTROL: &str = "\

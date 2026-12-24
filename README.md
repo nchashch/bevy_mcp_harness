@@ -140,7 +140,7 @@ agent plays it too.
 | | `plan_check` | Check ahead of time that a planned series of calls would be allowed. |
 | **Control time** | `time_control` | Pause, resume, or slow the game down. Menus, input and rendering keep working while the game is paused. |
 | | `step_frames` | Run exactly N frames, then pause again, like a tool-assisted speedrun. Inputs can be scripted for exact frames, values recorded on every frame, and the step can stop on the frame a condition comes true. Returns the new state and, optionally, a screenshot. |
-| **The world** | `find_entities`, `inspect`, `set_value` | Find entities by name or component, read any component or resource (or one field of it), change a field. Covers any type that derives `Reflect`. |
+| **The world** | `find_entities`, `inspect` | Find entities by name or component, read any component or resource (or one field of it). Covers any type that derives `Reflect`. Reading only: an agent changes the game by playing it, or with shortcuts the game offers as its own tools. |
 | **Report** | `annotate`, `utc_now` | Draw boxes, arrows and text on a copy of a screenshot to show a person what the agent found, positioned on the objects and UI elements the capture recorded; read the current time in UTC for dates in reports. |
 | **Help** | `client_info`, `read_guide`, `enable_tools` | What this game instance supports, the agent guides compiled into the plugin, and more tools. |
 
@@ -209,7 +209,7 @@ walkthroughs in CI, so they stay true.
 | `menu_ui` | Main menu → settings (text field, slider, checkbox, a scrolling list of 30 levels) → HUD → pause menu | Reading widget state, clicking classic and widget buttons, scrolling, typing, UI diffs, checking results |
 | `arena_2d` | Top-down 2D: collect coins and dodge patrolling enemies | Pausing, frame stepping with scripted input, recording values per frame, stopping on a condition, the game's log, and reading a game that exposes nothing on purpose: it only derives `Reflect` |
 | `fps_3d` | First-person room: shoot targets, open a door, reach the exit | Cameras, `aim_at`, clicking 3D objects with `click_entity`, stepping a walk |
-| `quest_3d` | Third-person castle courtyard: dodge goblins, find the Ring of Opening, open the gate (the screenshot at the top) | The default state snapshot of a reflected game, mesh picking, setting up a test with `set_value`, the log as a record of a run, annotated captures |
+| `quest_3d` | Third-person castle courtyard: dodge goblins, find the Ring of Opening, open the gate (the screenshot at the top) | The default state snapshot of a reflected game, mesh picking, setting up a test with the game's own `teleport` cheat, the log as a record of a run, annotated captures |
 
 Each opens a window you can play with a keyboard and mouse, and an agent can play the same
 window over MCP at the same time. Two flags run them without a window, the way an agent runs
@@ -288,7 +288,11 @@ The harness works with any Bevy game. A few habits make agents noticeably better
   problem saves it a lot of guessing.
 - **Derive `Reflect` on the types an agent should see** (`#[derive(Reflect)]`,
   `#[reflect(Component)]` or `#[reflect(Resource)]`, then `app.register_type::<T>()`).
-  `inspect` and `set_value` can't reach types that skip this.
+  `inspect` can't read types that skip this.
+- **Offer test shortcuts as your own tools.** The harness has no tool that rewrites the world:
+  an agent plays your game the way a person does. A teleport, a level skip or god mode is a
+  method you register (`register_game_method`) with a tool that calls it (`HarnessTool`),
+  typed and named by you; replay runs it again at the frame it ran.
 - **Name things.** A `Name` component on a widget or an entity gives the agent a stable handle
   to use: `click_node {"text_contains": "name_field"}`.
 - **Use real widgets.** Classic `Button` + `Interaction` buttons and the `bevy_ui_widgets`

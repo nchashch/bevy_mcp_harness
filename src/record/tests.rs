@@ -833,3 +833,44 @@ fn runs_record_unless_told_not_to() {
         RecordMode::Record { dir: None }
     ));
 }
+
+/// A game's own method (its cheat) changes the world outside input: replay runs it again at
+/// its frame, so the run still replays.
+#[test]
+fn a_games_own_method_runs_again_on_replay() {
+    fn push(params: In<Option<serde_json::Value>>, world: &mut World) -> crate::MethodResult {
+        let by = params.0.and_then(|p| p["by"].as_f64()).unwrap_or(0.0) as f32;
+        world.resource_mut::<Walker>().x += by;
+        Ok(json!({"x": world.resource::<Walker>().x}))
+    }
+    let pushing_game = |mode| {
+        let mut app = game(mode, 3.0);
+        crate::register_game_method(&mut app, "game/push", push);
+        app
+    };
+    let dir = session_dir("game_method");
+    let mut app = pushing_game(RecordMode::Record {
+        dir: Some(dir.clone()),
+    });
+    for frame in 0..70 {
+        if frame == 30 {
+            call(&mut app, "game/push", json!({"by": 10.0}));
+        }
+        app.update();
+    }
+    let recorded = app.world().resource::<Walker>().x;
+    drop(app);
+    assert_eq!(recorded, 10.0);
+
+    let mut app = pushing_game(RecordMode::Replay { dir: dir.clone() });
+    let ended = (0..200)
+        .find_map(|_| {
+            app.update();
+            app.world().get_resource::<ReplayEnded>().copied()
+        })
+        .expect("the replay ended");
+    assert!(!ended.diverged, "{ended:?}");
+    assert_eq!(ended.digests_matched, 2, "frames 0 and 60: {ended:?}");
+    assert_eq!(app.world().resource::<Walker>().x, recorded);
+    let _ = std::fs::remove_dir_all(&dir);
+}

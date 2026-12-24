@@ -51,7 +51,6 @@ fn the_method_list_is_the_documented_surface() {
             "game/run_name",
             "game/screenshot",
             "game/screenshot/get",
-            "game/set",
             "game/state",
             "game/time",
             "game/type",

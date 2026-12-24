@@ -5,9 +5,10 @@
 //! one (`TimeUpdateStrategy::ManualDuration`) and `Time<Virtual>`'s pause and speed to the
 //! recorded ones, so `Time<Virtual>` and the `FixedUpdate` accumulator advance exactly as they
 //! did, and injects the frame's recorded input. Live input is dropped first: the replay is the
-//! only player. Tool calls are not run again: their input and time effects are what was
-//! recorded (a `game/set` writes the world directly and is not reproduced — ADR 0019, open
-//! question 1). In `Last`, [`check`] compares the digest.
+//! only player. The harness's tool calls are not run again: their input and time effects are
+//! what was recorded, and none writes the world (ADR 0022). The game's own methods
+//! (`register_game_method`: its cheats) are, at the frame they ran ([`rerun_game_methods`]).
+//! In `Last`, [`check`] compares the digest.
 //!
 //! When the session ends, or a digest differs, replay detaches: time and input are live again
 //! and the game plays on from there.
@@ -41,6 +42,11 @@ struct Replay {
     digests_matched: u64,
 }
 
+/// The game's methods this frame called ([`crate::dispatch::GameMethods`]), for
+/// [`rerun_game_methods`] at the point they ran: the dispatch after `Last`.
+#[derive(Resource, Default)]
+struct Reruns(Vec<(u64, String, Option<Value>, bool)>);
+
 /// This frame's gamepad input, for [`drive_gamepads`] in `PreUpdate` (where a backend writes
 /// it), and the entity standing in for each recorded pad.
 #[derive(Resource, Default)]
@@ -70,6 +76,13 @@ pub(super) fn install(app: &mut App, dir: &Path) {
             digests_matched: 0,
         })
         .init_resource::<Pads>()
+        .init_resource::<Reruns>()
+        .add_systems(
+            crate::dispatch::HarnessDispatch,
+            rerun_game_methods
+                .before(crate::dispatch::DispatchRun)
+                .run_if(replaying),
+        )
         .add_systems(First, drive.before(TimeSystems).run_if(replaying))
         .add_systems(
             PreUpdate,
@@ -199,6 +212,25 @@ fn pad(world: &mut World, id: u64) -> Entity {
     }
 }
 
+/// Runs the game's methods the recorded frame called, in their order, where they ran (the
+/// dispatch after `Last`, before this frame's live requests).
+fn rerun_game_methods(world: &mut World) {
+    for (frame, method, params, ok) in std::mem::take(&mut world.resource_mut::<Reruns>().0) {
+        let result = crate::dispatch::run_as(world, &method, params, Some("replay"));
+        if result.is_ok() != ok {
+            warn!(
+                "frame {frame}: {method} {} on replay, {} when recorded",
+                if result.is_ok() {
+                    "succeeded"
+                } else {
+                    "failed"
+                },
+                if ok { "succeeded" } else { "failed" }
+            );
+        }
+    }
+}
+
 fn clear<M: Message>(world: &mut World) {
     if let Some(mut messages) = world.get_resource_mut::<Messages<M>>() {
         messages.clear();
@@ -211,6 +243,19 @@ fn check(world: &mut World) {
         return;
     };
     let recorded_digest = frame.digest.clone();
+    let game_methods = world.resource::<crate::dispatch::GameMethods>();
+    let reruns: Vec<_> = frame
+        .entries
+        .iter()
+        .filter_map(|entry| match entry {
+            Entry::Tool {
+                method, params, ok, ..
+            } if game_methods.0.contains(method) => {
+                Some((index, method.clone(), params.clone(), *ok))
+            }
+            _ => None,
+        })
+        .collect();
     for entry in &frame.entries {
         match entry {
             Entry::Note(note) => {
@@ -231,6 +276,7 @@ fn check(world: &mut World) {
         }
     }
 
+    world.resource_mut::<Reruns>().0 = reruns;
     if let Some(recorded) = recorded_digest {
         let Some(live) = super::digest(world) else {
             warn!(

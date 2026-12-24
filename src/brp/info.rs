@@ -158,7 +158,7 @@ struct PlanCheckParams {
 /// Position and angles come from the `GlobalTransform`: a first-person camera is usually a
 /// child of the player body, and its local `Transform` (eye height, no yaw) put it at the
 /// origin looking down -Z whatever the player did (observed on `examples/lab_fps.rs`).
-/// `parent` names that case, because `game/set` on `Transform` writes the *local* value.
+/// `parent` names that case: its `Transform` is the local value.
 pub(crate) fn cameras_method(
     _params: In<Option<serde_json::Value>>,
     world: &mut World,

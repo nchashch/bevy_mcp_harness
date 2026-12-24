@@ -25,8 +25,10 @@
 //! - `find_entities {"name_contains":"goblin"}` + `inspect` — each `Goblin`'s patrol and
 //!   whether it is `chasing`.
 //! - A real run: short `step_frames` toward the ring, re-reading the hero's `Transform`
-//!   between steps, then up the path to the gate — or `set_value` the hero onto the ring and
-//!   in front of the gate to set up a test directly.
+//!   between steps, then up the path to the gate — or this game's own cheat, `teleport
+//!   {"to":"ring"}` / `{"to":"gate"}` (a method it registers, and the tool that calls it), to
+//!   set up a test directly. The harness has no tool that writes the world; a game offers
+//!   the shortcuts it wants tested with, and a replay runs them again.
 //! - `logs {"level":"info","target":"quest_3d","since":0}` — the story of the run: `opened
 //!   the chest`, `hero hit by goblin_1`, `picked up the Ring of Opening`, `the gate opens`, `the hero
 //!   entered the castle`.
@@ -112,9 +114,71 @@ const CAMERA_LOOK: Vec3 = Vec3::new(0.0, 1.5, -6.0);
 
 const TITLE: &str = "quest_3d — bevy_mcp_harness demo";
 
+/// Where the cheat puts the hero.
+#[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+enum Place {
+    /// On the Ring of Opening (picked up the next frame).
+    Ring,
+    /// On the path, two metres before the gate (close enough to open it with the ring).
+    Gate,
+    /// Where the hero starts.
+    Start,
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct TeleportArgs {
+    to: Place,
+}
+
+/// The cheat's tool: typed arguments, calling the game's method.
+fn teleport_tool() -> bevy_mcp_harness::HarnessTool {
+    bevy_mcp_harness::HarnessTool::new(
+        "teleport",
+        "Cheat (quest_3d's own): puts the hero on the ring, before the gate, or at the start. \
+         Returns where the hero is.",
+        |client: bevy_mcp_harness::HarnessClient, args: TeleportArgs| async move {
+            client
+                .call("game/teleport", serde_json::json!({"to": args.to}))
+                .await
+        },
+    )
+}
+
+/// `game/teleport {"to": "ring" | "gate" | "start"}`.
+fn teleport(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> bevy_mcp_harness::MethodResult {
+    let TeleportArgs { to } = params
+        .0
+        .and_then(|params| serde_json::from_value(params).ok())
+        .ok_or_else(|| {
+            bevy_mcp_harness::MethodError::invalid_params("`to`: ring, gate or start")
+        })?;
+    let at = match to {
+        Place::Ring => world
+            .query_filtered::<&Transform, With<RingOfOpening>>()
+            .iter(world)
+            .next()
+            .map(|ring| ring.translation)
+            .ok_or_else(|| bevy_mcp_harness::MethodError::invalid_params("the ring is taken"))?,
+        Place::Gate => Vec3::new(0.0, 0.0, GATE_Z + 2.0),
+        Place::Start => HERO_START,
+    };
+    let mut hero = world.query_filtered::<&mut Transform, With<Hero>>();
+    let mut hero = hero
+        .single_mut(world)
+        .map_err(|_| bevy_mcp_harness::MethodError::internal("no hero"))?;
+    hero.translation.x = at.x;
+    hero.translation.z = at.z;
+    Ok(serde_json::json!({"x": at.x, "z": at.z}))
+}
+
 #[cfg_attr(feature = "hotpath", hotpath::main)]
 fn main() {
-    let mut app = host::host_app(TITLE, |_| {});
+    let mut app = host::host_app(TITLE, |config| config.extra_tools.push(teleport_tool()));
+    bevy_mcp_harness::register_game_method(&mut app, "game/teleport", teleport);
     app.add_plugins(MeshPickingPlugin)
         .register_type::<Quest>()
         .register_type::<Goblin>()

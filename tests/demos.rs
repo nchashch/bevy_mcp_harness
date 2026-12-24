@@ -288,7 +288,7 @@ fn arena_2d_walkthrough() {
     runtime().block_on(async {
         let mut demo = launch("arena_2d").await;
         let enabled = demo.call("enable_tools", json!({"groups": ["world", "time", "scene"]})).await;
-        assert_eq!(enabled["added"].as_array().map(Vec::len), Some(9), "{enabled}");
+        assert_eq!(enabled["added"].as_array().map(Vec::len), Some(8), "{enabled}");
         let paused = demo.call("time_control", json!({"action": "pause"})).await;
         assert_eq!(paused["paused"], json!(true));
         // No snapshot hook: the default one shows the Phase state and the Score resource.
@@ -350,21 +350,15 @@ fn arena_2d_walkthrough() {
         })).await;
         assert_eq!(met["met"], json!(true), "{met}");
 
-        // Teleport onto a coin: the next frame collects it.
-        let coin = demo.call("find_entities", json!({"name_contains": "coin_4"})).await["entities"][0]["entity"].clone();
-        let coin_at = demo.call("inspect", json!({"entity": coin, "components": ["Transform"]})).await["components"]["Transform"]["translation"].clone();
-        for (axis, path) in [(0, ".translation.x"), (1, ".translation.y")] {
-            let value = coin_at[axis].clone();
-            demo.call("set_value", json!({"entity": player, "component": "Transform", "path": path, "value": value})).await;
-        }
+        // The game's own cheat, onto a coin: the next frame collects it.
+        demo.call("teleport", json!({"to": "coin_4"})).await;
         demo.call("step_frames", json!({"frames": 1})).await;
         assert_eq!(demo.call("inspect", json!({"resource": "Score"})).await["value"], json!(1));
 
         // Onto an enemy: the step stops on the frame the game ends, and the game's own warning
         // is in the log.
         demo.call("logs", json!({})).await;
-        let enemy_at = demo.call("inspect", json!({"entity": enemy["entity"], "components": ["Transform"], "path": ".translation"})).await;
-        demo.call("set_value", json!({"entity": player, "component": "Transform", "path": ".translation", "value": [enemy_at["value"][0], enemy_at["value"][1], 1.0]})).await;
+        demo.call("teleport", json!({"to": enemies["entities"][0]["name"]})).await;
         let over = demo.call("step_frames", json!({"frames": 10, "until": {"resource": "State<Phase>", "value": "GameOver"}})).await;
         assert_eq!((&over["stopped_by"], &over["stepped"]), (&json!("until"), &json!(1)), "{over}");
         let logs = demo.call("logs", json!({})).await;
@@ -498,28 +492,18 @@ fn quest_3d_walkthrough() {
             "{goblin}"
         );
 
-        // Set up the end game directly: onto the ring, then in front of the gate.
-        let place = |x: f64, z: f64| [(".translation.x", x), (".translation.z", z)];
-        for (path, value) in place(5.2, -1.4) {
-            demo.call(
-                "set_value",
-                json!({"entity": hero, "component": "Transform", "path": path, "value": value}),
-            )
-            .await;
-        }
+        // Set up the end game directly, with the game's own cheat: onto the ring, then in
+        // front of the gate.
+        demo.call("teleport", json!({"to": "ring"})).await;
         let stepped = demo.call("step_frames", json!({"frames": 1})).await;
         assert_eq!(
             stepped["state"]["resources"]["Quest"]["has_ring"],
             json!(true),
             "{stepped}"
         );
-        for (path, value) in place(0.0, -10.0) {
-            demo.call(
-                "set_value",
-                json!({"entity": hero, "component": "Transform", "path": path, "value": value}),
-            )
-            .await;
-        }
+        let refused = demo.call_err("teleport", json!({"to": "ring"})).await;
+        assert!(refused.contains("the ring is taken"), "{refused}");
+        demo.call("teleport", json!({"to": "gate"})).await;
         let walked = demo
             .call(
                 "step_frames",

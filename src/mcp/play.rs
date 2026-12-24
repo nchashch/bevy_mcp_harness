@@ -32,8 +32,8 @@ pub(crate) const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
     ),
     (
         "world",
-        "read and write the game's reflected components and resources",
-        &["find_entities", "inspect", "set_value"],
+        "read the game's reflected components and resources",
+        &["find_entities", "inspect"],
     ),
     (
         "time",

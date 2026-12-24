@@ -1,4 +1,5 @@
-//! World access by short names: `game/find`, `game/inspect`, `game/set`. The built-in
+//! World access by short names: `game/find`, `game/inspect` — reading only (ADR 0022: no tool
+//! writes the world; a game exposes its own shortcuts as methods). The built-in
 //! `world.*` methods need full type paths (`bevy_transform::components::transform::Transform`)
 //! and an entity id up front; an agent knows "the player" and "Transform". These resolve
 //! short names through the app's type registry and then reuse `bevy_remote`'s own reflection
@@ -331,68 +332,6 @@ fn inspect_entity(
         answer["unreflected"] = json!(total.saturating_sub(shown));
     }
     Ok(answer)
-}
-
-/// `game/set` params (see [`set_method`]).
-#[derive(serde::Deserialize)]
-pub(crate) struct SetParams {
-    entity: Option<EntityParam>,
-    component: Option<String>,
-    resource: Option<String>,
-    #[serde(default)]
-    path: String,
-    value: serde_json::Value,
-}
-
-/// `game/set` — writes one reflected field by short names: `{"entity": id, "component":
-/// "Transform", "path": ".translation.x", "value": 3.0}` or `{"resource": "Time<Virtual>",
-/// "path": ".context.paused", "value": true}`. `path` is a bevy reflect path (empty = the whole
-/// value). Validates the entity and component first — the built-in mutate panics on a missing
-/// entity — then applies through `bevy_remote`'s own mutate handlers.
-pub(crate) fn set_method(params: In<Option<serde_json::Value>>, world: &mut World) -> MethodResult {
-    use bevy::remote::builtin_methods as builtin;
-    let params: SetParams = parse_params(params.0)?;
-    let registry = world.resource::<AppTypeRegistry>().clone();
-    let registry = registry.read();
-    match (params.entity, params.component, params.resource) {
-        (Some(EntityParam(entity)), Some(component), None) => {
-            let registration = resolve_type(&registry, &component, TypeKind::Component)?;
-            let entity_ref = world
-                .get_entity(entity)
-                .map_err(|_| invalid_params(format!("no entity {entity}")))?;
-            if !entity_ref.contains_type_id(registration.type_id()) {
-                return Err(invalid_params(format!(
-                    "entity {entity} has no {}",
-                    short_name(registration)
-                )));
-            }
-            let path = registration.type_info().type_path().to_owned();
-            drop(registry);
-            builtin::process_remote_mutate_components_request(
-                In(Some(
-                    json!({"entity": entity, "component": path, "path": params.path, "value": params.value}),
-                )),
-                world,
-            )?;
-        }
-        (None, None, Some(resource)) => {
-            let registration = resolve_type(&registry, &resource, TypeKind::Resource)?;
-            let path = registration.type_info().type_path().to_owned();
-            drop(registry);
-            builtin::process_remote_mutate_resources_request(
-                In(Some(
-                    json!({"resource": path, "path": params.path, "value": params.value}),
-                )),
-                world,
-            )?;
-        }
-        _ => {
-            return Err(invalid_params(
-                "pass entity + component (a component field) or resource (a resource field)",
-            ));
-        }
-    }
-    Ok(json!({"set": true}))
 }
 
 /// One watched value, as callers name it: a component field (`entity` + `component`) or a

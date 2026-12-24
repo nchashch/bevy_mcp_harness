@@ -13,6 +13,13 @@ The design history behind these changes lives in
 
 ### Breaking
 
+- **Removed `set_value` (`game/set`)** ([ADR 0022](docs/agents/adr/0022-one-input-path-recordings-as-the-agents-input.md)):
+  no tool writes the world any more. An agent plays the game through input as a person does,
+  so its runs are about the game, not the engine, and replay from their input. A game offers
+  test shortcuts (a teleport, a level skip) as its own methods (`register_game_method`) and
+  tools (`HarnessTool`); `arena_2d` and `quest_3d` now have a `teleport` tool.
+- **Replay runs the game's own methods again**, at the frame and in the order they ran, so a
+  run that used a game's cheat replays; a method that succeeds or fails differently warns.
 - **Every run is recorded by default** ([ADR 0022](docs/agents/adr/0022-one-input-path-recordings-as-the-agents-input.md)):
   `record` is a default feature and recording the default mode, into the run folder's
   `recording/`; forgetting to turn it on lost runs that couldn't be played again, and it

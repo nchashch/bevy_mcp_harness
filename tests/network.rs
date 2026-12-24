@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 /// Built-in tools a session lists at first (`ToolProfile::Core`), and in all.
 const CORE_TOOLS: usize = 12;
-const BUILTIN_TOOLS: usize = 30;
+const BUILTIN_TOOLS: usize = 29;
 
 struct Server {
     mcp: String,
@@ -672,15 +672,14 @@ fn mcp_tools_do_what_they_say() {
         assert_eq!(clicked["at"], json!([640.0, 400.0]), "{clicked}");
         assert_eq!(clicked["state"]["play_presses"], json!(2), "{clicked}");
 
-        // World access by short names: find, inspect, set.
+        // World access by short names: find, inspect (reading only: no tool writes the world).
         let found = tool(&mut mcp, "find_entities", json!({"name_contains": "FUZZ_CUBE", "with": ["Transform"]})).await;
         assert_eq!(found["total"], json!(1), "{found}");
         let cube = found["entities"][0]["entity"].clone();
         let inspected = tool(&mut mcp, "inspect", json!({"entity": cube, "components": ["Transform"]})).await;
         assert_eq!(inspected["components"]["Transform"]["translation"], json!([0.0, 0.0, 0.0]), "{inspected}");
-        tool(&mut mcp, "set_value", json!({"entity": cube, "component": "transform", "path": ".translation.x", "value": 2.5})).await;
-        let inspected = tool(&mut mcp, "inspect", json!({"entity": cube, "components": ["Transform"]})).await;
-        assert_eq!(inspected["components"]["Transform"]["translation"][0], json!(2.5), "{inspected}");
+        let gone = mcp.request("tools/call", json!({"name": "set_value", "arguments": {}})).await;
+        assert!(gone["error"].is_object() || gone["result"]["isError"] == json!(true), "{gone}");
         let unknown = mcp
             .request("tools/call", json!({"name": "inspect", "arguments": {"entity": cube, "components": ["NoSuchThing"]}}))
             .await;
@@ -688,7 +687,7 @@ fn mcp_tools_do_what_they_say() {
         let clock = tool(&mut mcp, "inspect", json!({"resource": "Time<Virtual>"})).await;
         assert!(clock["value"]["context"].is_object(), "{clock}");
         let x = tool(&mut mcp, "inspect", json!({"entity": cube, "components": ["Transform"], "path": ".translation.x"})).await;
-        assert_eq!(x["value"], json!(2.5), "{x}");
+        assert_eq!(x["value"], json!(0.0), "{x}");
         let paused = tool(&mut mcp, "inspect", json!({"resource": "Time<Virtual>", "path": ".context.paused"})).await;
         assert_eq!(paused["value"], json!(false), "{paused}");
 
@@ -725,10 +724,10 @@ fn mcp_tools_do_what_they_say() {
         })).await;
         let held = scripted["state"]["w_held_secs"].as_f64().unwrap() - before;
         assert!((held - 0.05).abs() < 1e-6, "W held frames 0..5: {scripted}");
-        assert_eq!(scripted["recorded"][0]["values"], json!(vec![2.5; 11]), "{scripted}");
+        assert_eq!(scripted["recorded"][0]["values"], json!(vec![0.0; 11]), "{scripted}");
         assert_eq!(scripted["stopped_by"], json!("frames"), "{scripted}");
         let until = tool(&mut mcp, "step_frames", json!({
-            "frames": 50, "until": {"entity": cube, "component": "Transform", "path": ".translation.x", "op": "gte", "value": 2.5},
+            "frames": 50, "until": {"entity": cube, "component": "Transform", "path": ".translation.x", "op": "gte", "value": 0.0},
         })).await;
         assert_eq!((until["stopped_by"].clone(), until["stepped"].clone()), (json!("until"), json!(1)), "{until}");
         let typo = mcp.request("tools/call", json!({"name": "step_frames", "arguments": {
@@ -741,7 +740,7 @@ fn mcp_tools_do_what_they_say() {
         })).await;
         assert_eq!((waited["met"].clone(), waited["frames"].clone()), (json!(false), json!(6)), "{waited}");
         let world_met = tool(&mut mcp, "wait_until", json!({
-            "source": "world", "entity": cube, "component": "Transform", "path": ".translation.x", "equals": 2.5,
+            "source": "world", "entity": cube, "component": "Transform", "path": ".translation.x", "equals": 0.0,
         })).await;
         assert_eq!(world_met["met"], json!(true), "{world_met}");
 

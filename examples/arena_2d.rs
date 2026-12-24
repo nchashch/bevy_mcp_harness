@@ -31,8 +31,10 @@
 //! - `logs` — after walking into an enemy: the game's own `game over: the player was hit by
 //!   enemy_0 …` warning.
 //! - `entities_on_screen` — every sprite's screen box, front-most (highest z) first.
-//! - `set_value {"entity":<player>,"component":"Transform","path":".translation.x","value":300}`
-//!   — teleport, to set up a test situation directly.
+//! - `teleport {"to":"coin_4"}` — this game's own cheat (a method it registers, and the tool
+//!   that calls it): the player onto a named thing, to set up a test situation directly. The
+//!   harness has no tool that writes the world; a game offers the shortcuts it wants tested
+//!   with, and a replay runs them again.
 #[path = "shared/host.rs"]
 mod host;
 
@@ -61,7 +63,7 @@ struct Enemy {
 #[derive(Component)]
 struct ScoreText;
 /// `Reflect` + `#[reflect(Resource)]` (and the `register_type` below) is all it takes for
-/// `inspect {"resource":"Score"}` and `set_value` to reach it.
+/// `inspect {"resource":"Score"}` to reach it.
 #[derive(Resource, Default, Reflect)]
 #[reflect(Resource)]
 struct Score(u32);
@@ -70,7 +72,8 @@ const TITLE: &str = "arena_2d — bevy_mcp_harness demo";
 
 #[cfg_attr(feature = "hotpath", hotpath::main)]
 fn main() {
-    let mut app = host::host_app(TITLE, |_| {});
+    let mut app = host::host_app(TITLE, |config| config.extra_tools.push(teleport_tool()));
+    bevy_mcp_harness::register_game_method(&mut app, "game/teleport", teleport);
     if host::mode() == host::Mode::NoRender {
         // A render-less host has no SpritePlugin: sprites get no `Aabb`.
         app.add_plugins(bevy::sprite::SpritePlugin);
@@ -92,6 +95,54 @@ fn main() {
         )
         .add_systems(Update, (hud, restart.run_if(in_state(Phase::GameOver))))
         .run();
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+struct TeleportArgs {
+    /// The name of the coin or enemy to put the player on (`coin_4`, `enemy_0`).
+    to: String,
+}
+
+/// The cheat's tool: typed arguments, calling the game's method.
+fn teleport_tool() -> bevy_mcp_harness::HarnessTool {
+    bevy_mcp_harness::HarnessTool::new(
+        "teleport",
+        "Cheat (arena_2d's own): puts the player on the named coin or enemy; the next frame \
+         collects the coin or ends the game. Returns where the player is.",
+        |client: bevy_mcp_harness::HarnessClient, args: TeleportArgs| async move {
+            client
+                .call("game/teleport", serde_json::json!({"to": args.to}))
+                .await
+        },
+    )
+}
+
+/// `game/teleport {"to": name}` — the player onto a named thing.
+fn teleport(
+    params: In<Option<serde_json::Value>>,
+    world: &mut World,
+) -> bevy_mcp_harness::MethodResult {
+    let to = params
+        .0
+        .as_ref()
+        .and_then(|params| params["to"].as_str())
+        .ok_or_else(|| bevy_mcp_harness::MethodError::invalid_params("missing `to`"))?
+        .to_owned();
+    let target = world
+        .query::<(&Name, &Transform)>()
+        .iter(world)
+        .find(|(name, _)| name.as_str() == to)
+        .map(|(_, transform)| transform.translation)
+        .ok_or_else(|| {
+            bevy_mcp_harness::MethodError::invalid_params(format!("nothing named {to}"))
+        })?;
+    let mut player = world.query_filtered::<&mut Transform, With<Player>>();
+    let mut player = player
+        .single_mut(world)
+        .map_err(|_| bevy_mcp_harness::MethodError::internal("no player (game over?)"))?;
+    player.translation.x = target.x;
+    player.translation.y = target.y;
+    Ok(serde_json::json!({"x": target.x, "y": target.y}))
 }
 
 fn setup(mut commands: Commands) {
