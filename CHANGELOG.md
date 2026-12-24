@@ -13,6 +13,21 @@ The design history behind these changes lives in
 
 ### Breaking
 
+- **Tool errors are tool results** ([ADR 0024](docs/agents/adr/0024-tool-errors-as-results-exit-taps-tool-plans.md)):
+  bad arguments and failures answer `isError: true` with the message as text, instead of a
+  JSON-RPC `-32602`/`-32603` error that some clients never show the model. An unknown tool
+  is still a protocol error. Messages name tools (`ui_tree`, `game_state`), never `game/*`
+  methods, and `HarnessClient::call`'s error text no longer wraps a JSON-RPC error object.
+- **`plan_check` checks tool calls**: `{"calls": [{"tool": "click_node", "arguments":
+  {…}}, "step_frames"]}`. Per call: whether the tool exists (with a near name), whether it
+  is listed yet (and the `enable_tools` group that lists it), its arguments against the
+  tool's schema, and whether the game can run it now. It took `game/*` method names.
+- **SIGTERM and SIGHUP end the game gracefully**, as SIGINT does: through `AppExit`, so
+  `run.json` records the end (exit code 130). A game started as a background job (SIGINT
+  ignored) is covered too.
+- **Screenshot marks are numbered in reading order** (top to bottom, left to right), not
+  back to front, and their labels scale with `max_dimension`.
+
 - **An MCP session must call `identify` first** ([ADR 0023](docs/agents/adr/0023-who-made-each-call.md)):
   `identify {"model": "claude-opus-5-5", "harness": "Claude Code"}` (and a `label` to tell
   several agents apart); every other tool refuses until then. Every call in a run's record
@@ -55,6 +70,26 @@ The design history behind these changes lives in
 
 ### Added
 
+- **`exit_game {code?}`** (a core tool): ends the game 300 ms after answering, so the run
+  records its end.
+- **Taps**: `tap: true` (and `hold_frames`, default 2) on `keyboard_input`, `mouse_input`
+  buttons and `gamepad_input` buttons, and in `input_sequence` and `step_frames`' inputs:
+  pressed now, released exactly `hold_frames` game frames later, answered after the release.
+- **`click_node` does the whole gesture**: `at` [fx, fy] (a point of the node's rect),
+  `drag_to` [fx, fy] (drag there: how a slider is set), `scroll_into_view` (wheels the
+  node's scroll area until it shows), `wait_for` (`{source, path, equals}` or
+  `{source: "ui_tree", text_contains}`, polled after the click; checked before anything is
+  pressed). The answer reports `at`, `dragged_to`, `scrolled` and `waited`.
+- **`ui_tree {include_hidden: true}`** lists rows scrolled out of their area, with
+  `scrolled_out` (the side) and `scroll_area` (its entity and rect). `text_contains` also
+  matches a row's name (`"volume_slider"`), as `click_node` does.
+- **`type_text {clear: true}`** empties the focused field first.
+- `serverInfo` names the harness and its version.
+- An unknown key name answers "did you mean `Escape`?" and the naming pattern, not every
+  key; an unknown argument "did you mean `text_contains`?".
+- `find_entities {}` adds `common` (the most common components, with counts) and leaves
+  out Bevy's resource entities. `inspect` prints one line per unserializable component.
+- `wait_until` on a paused game says it is paused.
 - **Copy from the overlay with a click**: a click on any label (text that isn't a button,
   link or field), on a tooltip, or on a capture's component printout copies it to the
   clipboard, without the invisible break characters long words carry. A printout copies

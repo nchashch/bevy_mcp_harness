@@ -44,7 +44,8 @@ file in the same change; do not append changelog entries. Release-facing changes
 - **Every network input is untrusted** (ADR 0012): method params and MCP arguments answer with
   a result or a JSON-RPC error, never a panic — a panic in a method kills the host app.
   Caller mistakes are `invalid params` (-32602, the
-  `brp::invalid_params` helper), not `internal error`. A method reads its params through
+  `brp::invalid_params` helper), not `internal error` (an MCP tool answers either as an
+  `isError` result, ADR 0024). A method reads its params through
   a typed struct and `brp::parse_params` (a wrongly typed field is an error naming the field,
   never silently ignored). **Never call `Entity::from_bits` on caller input** (it panics on
   invalid bits — one request crashed the app): an entity id field is a `brp::EntityParam`.
@@ -92,10 +93,17 @@ Two layers, in one process, and no BRP (ADR 0020):
    `game/inspect` (reflected world data, read only — no method writes the world, ADR 0022), `game/time` (pause, speed, exact frame
    steps with scripted inputs, recorded values and a stop condition), `game/logs` (the
    captured log), `game/annotate` + `game/annotate/get` (an SVG overlay drawn onto a copy of
-   a capture), `game/plan_check` (pre-flight for an intended call sequence against
-   declared preconditions), `game/run_name` (a person's name for a run, in its `run.json`),
+   a capture), `game/plan_check` (a method's declared precondition; the MCP `plan_check`
+   tool checks tool calls — existence, listing, arguments against each tool's schema — and
+   asks it for the rest, ADR 0024), `game/exit` (`exit.rs`: `PendingExit`, `AppExit` 300 ms
+   later from `exit_when_due`; `install_exit_signals` in the plugin's `finish` makes SIGINT,
+   SIGTERM and SIGHUP end the game the same way, over an ignored SIGINT too), `game/run_name` (a person's name for a run, in its `run.json`),
    `game/capture_name` (one for a capture, in its sidecar);
    with feature `record`, `game/note` + `game/notes`; with `overlay`, `game/panel`.
+   Taps (`input.rs`): a device method with `tap: true` presses now and queues the release
+   in `PendingTaps`; `release_taps` (in `HarnessDispatch` after `DispatchRun`) arms it the
+   first frame and writes the release `hold_frames` game frames later. A test that calls a
+   method directly calls `release_taps` right after it, as the dispatch would.
    `game/note`, `game/run_name` and `game/capture_name` have no MCP tool: the overlay calls
    them in-process. One module per surface (`info`, `screenshot` + `marks` +
    `render_debug` + `ids_view`, `annotate`, `ui`, `cursor`, `input`, `world`, `time`, `logs`), all
@@ -111,11 +119,14 @@ Two layers, in one process, and no BRP (ADR 0020):
    `LocalSessionManager`), on `127.0.0.1:15710/mcp`, behind a bearer token (`McpAuth`: by
    default `BEVY_MCP_HARNESS_TOKEN`, else 32 random bytes written 0600 to
    `mcp_harness/mcp_token` (`mcp_token-<port>` off the default port); `require_token`
-   compares in constant time and answers 401 with `WWW-Authenticate: Bearer`). 29 built-in
+   compares in constant time and answers 401 with `WWW-Authenticate: Bearer`). 31 built-in
    tools plus host `extra_tools`, calling the methods through [`HarnessClient`] (the request
-   channel; 30 s per-call timeout). Results are compact JSON text; a failed method call (the
-   game said no) is a tool result with `isError: true`, a malformed call a JSON-RPC error.
-   **An argument the tool's schema doesn't declare is `invalid params`** (`call_tool` →
+   channel; 30 s per-call timeout). Results are compact JSON text. **Every tool error is a
+   tool result with `isError: true`** (ADR 0024: `answer_call` turns a tool's
+   `invalid params`/`internal error` into one; some clients never show the model a
+   JSON-RPC error); only an unknown tool or a malformed request stays a protocol error.
+   Messages name tools and arguments (`ui_tree`, `game_state`), never `game/*` methods.
+   **An argument the tool's schema doesn't declare is refused** (`call_tool` →
    `unknown_arguments`, for built-ins and `extra_tools` alike, naming the nearest declared
    name): serde drops unknown fields, so `screenshot {"debug_view": …}` once took a plain
    capture without a word. Schemas with combinators or open `additionalProperties` are not
@@ -131,7 +142,8 @@ Two layers, in one process, and no BRP (ADR 0020):
    `DispatchedRequest::by`).
    **A session lists the core tools first** (`mcp/play.rs` `CORE_TOOLS`: `identify`,
    `client_info`, `game_state`, `ui_tree`, `screenshot`, `click_node`, `keyboard_input`,
-   `type_text`, `mouse_input`, `wait_until`, `logs`, `read_guide`, `enable_tools` — 13) plus the host's
+   `type_text`, `mouse_input`, `wait_until`, `logs`, `read_guide`, `enable_tools`,
+   `exit_game` — 14) plus the host's
    `extra_tools`; `enable_tools` adds `TOOL_GROUPS` to that session's list (`scene`:
    `cameras`, `entities_on_screen`, `click_entity`, `aim_at`; `world`: `find_entities`,
    `inspect`; `time`: `time_control`, `step_frames`; `input`: `gamepad_input`,
@@ -155,7 +167,8 @@ Two layers, in one process, and no BRP (ADR 0020):
    `read_guide` serves the agent guides bundled into the binary at compile time
    (`include_str!` of `docs/agents/skills/playtest.md`, `docs/agents/skills/bugreport.md`,
    `AGENTS.md`, `README.md`) — whole document, one `## ` section by number/title prefix, or an
-   index. A pure-MCP agent can read the playbook from the server itself, zero setup.
+   index. (`docs/agents/skills/playtest-prototype19.md`, one consumer app's flow, is not
+   bundled.) A pure-MCP agent can read the playbook from the server itself, zero setup.
 
 `src/annotate.rs` owns the annotation pipeline as pure functions (anchors → allowlist →
 usvg parse → render); `src/lib.rs` owns `BevyMcpHarnessPlugin` + `McpHarnessConfig` (`build` = the MCP listener (unless
@@ -290,7 +303,7 @@ PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unc
 still serves an image), `game/entities_on_screen` (the example's five meshes, `red_cube` left of
 center and `metal_sphere` right — render-less too), `debug_view` `depth` then `normals` with
 `--features render_debug -- --render` (both show the scene, neither is black). MCP:
-`tools/list` shows 14 tools (13 core + the example's `demo_button`; 31 after `enable_tools
+`tools/list` shows 15 tools (14 core + the example's `demo_button`; 32 after `enable_tools
 {"groups":["all"]}`), `tools/call
 demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"6"}` returns
 the Screenshots section, `tools/call annotate` with an anchored `<rect>` on a capture

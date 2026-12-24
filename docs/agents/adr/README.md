@@ -47,5 +47,6 @@ everything learned from the first real host adoption (prototype_19 itself).
 | [0021](./0021-persistent-layered-entity-ids.md) | Persistent, layered ids for the things in a game | Proposed |
 | [0022](./0022-one-input-path-recordings-as-the-agents-input.md) | One input path; the recording is what an agent plays | Accepted |
 | [0023](./0023-who-made-each-call.md) | Who made each call: identified sessions, every call recorded, a run's kind | Accepted |
+| [0024](./0024-tool-errors-as-results-exit-taps-tool-plans.md) | Tool errors as results; ending the game; taps; plans over tools; one vocabulary | Accepted |
 
 New records should be added to this index in the same commit that adds the file.

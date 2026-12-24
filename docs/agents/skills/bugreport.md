@@ -77,7 +77,7 @@ Required fields:
 2. **Steps to reproduce** — exact, copy-pasteable, from a cold start: launch
    lines, every harness call with its *actual* JSON payload, waits/sleeps, and
    the observation command that shows the failure. A repro someone cannot paste
-   into a shell is not a repro. Prefer the QA harness (`game/state`, `game/ui`,
+   into a shell is not a repro. Prefer the QA harness (`game_state`, `ui_tree`,
    `find_entities`/`inspect`) over pixel/screenshot inspection (see `docs/agents/skills/playtest.md`
    §6 — data over pixels), and note which host mode it applies to (render-less
    vs rendered-headless vs windowed — several bugs are mode-specific).
@@ -87,7 +87,7 @@ Required fields:
    entity/component listings. Attach what you saw, not a paraphrase. When a
    screenshot is genuinely the evidence (a rendering defect), attach an
    **annotated copy** — marks drawn from the capture's machine-readable geometry
-   (`entities` table, `game/ui` rects) onto the full-resolution file on disk,
+   (`entities` table, `ui_tree` rects) onto the full-resolution file on disk,
    which the coordinate tables map onto 1:1, saved as `<name>-annotated.png`
    beside the untouched original, with the caption stating what the marks mean
    and where the coordinates came from. Annotation is the illustration; the exact
@@ -162,8 +162,8 @@ the number never changes.
   cite as "playtest NNNN F<finding>".
 - Bugs that produced harness/tooling fixes should name the tool method or tool
   that now covers them — e.g. prototype_19's `game/select` exists because
-  headless clients cannot aim a crosshair, and this harness's `game/ui` +
-  `game/mouse move_to` pair exists so an agent never has to guess pixel
+  headless clients cannot aim a crosshair, and this harness's `ui_tree` +
+  `mouse_input move_to` pair exists so an agent never has to guess pixel
   coordinates from a screenshot.
 - Backfilling known-open issues into this directory is encouraged — defects
   documented in prose elsewhere (AGENTS.md gaps, README caveats) deserve
@@ -199,7 +199,7 @@ repository was extracted from that project's `crates/client/src/dev/tool_api.rs`
   `p19_client::lifecycle/networking`, `dev::tool_api` — exact module paths of
   the code that actually ran.
 - **Repro env details**: `BEVY_ASSET_ROOT` for isolated asset sets
-  (`docs/agents/skills/playtest.md` §12), client modes (`--no-render` vs rendered vs
+  (`docs/agents/skills/playtest-prototype19.md`), client modes (`--no-render` vs rendered vs
   windowed — several p19 bugs were mode-specific), the `dev-tools` cargo
   feature gate for the tool API.
 - **Known open items at extraction time** (documented in p19's AGENTS.md

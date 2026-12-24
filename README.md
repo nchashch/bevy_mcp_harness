@@ -125,29 +125,30 @@ agent plays it too.
 
 | | Tools | What they do |
 |---|---|---|
-| **See** | `ui_tree` | Every UI element on screen: its text, its exact visible rectangle, whether it's clickable, and widget state. Widget state means a text field's contents, a slider's value, whether a checkbox is checked, and what has focus. Rows scrolled out of view are left out. Reading again after a change returns only what changed. |
+| **See** | `ui_tree` | Every UI element on screen: its text, its exact visible rectangle, whether it's clickable, and widget state. Widget state means a text field's contents, a slider's value, whether a checkbox is checked, and what has focus. Rows scrolled out of view are left out unless asked for (`include_hidden`, with the side they went out on). Reading again after a change returns only what changed. |
 | | `screenshot` | A capture of the frame, optionally cropped or downscaled to save tokens. Every capture comes with the game state and the positions of objects on screen. With `marks`, every object and clickable element is numbered on the image, with a table of where each number is. |
 | | `game_state` | Your game's own summary of its state, if you register one. Otherwise, every `State<T>` and your game's reflected resources (score, wave, settings). |
 | | `logs` | What the game logged since the agent last asked: warnings and errors by default. |
 | | `entities_on_screen`, `cameras` | Where each named 3D or 2D object is on screen, and where the cameras are. |
-| **Act** | `click_node` | Click a UI element by its text, name or id. Before pressing, it checks that nothing covers the element. |
+| **Act** | `click_node` | Click a UI element by its text, name or id, at its center or any point of it, or drag from there (a slider). Before pressing, it checks that nothing covers the element. It can scroll a list until the element shows, and wait for the state the click should cause, all in one call. |
 | | `click_entity` | Click a 3D or 2D object by name or id, after checking with Bevy's picking that the pointer is really over it. |
 | | `aim_at` | Turn a mouse-look camera onto an object, correcting until it is centered. |
-| | `type_text` | Type a string, including capitals, punctuation, Enter and Backspace. |
-| | `keyboard_input`, `mouse_input`, `gamepad_input` | Real input events: keys, mouse buttons and movement, the scroll wheel, a virtual gamepad. The game can't tell them apart from a person's input. |
+| | `type_text` | Type a string, including capitals, punctuation, Enter and Backspace, optionally clearing the field first. |
+| | `keyboard_input`, `mouse_input`, `gamepad_input` | Real input events: keys, mouse buttons and movement, the scroll wheel, a virtual gamepad. The game can't tell them apart from a person's input. A `tap` presses and releases after an exact number of frames. |
 | | `input_sequence` | A timed series of inputs in one call (a combo, a held key). |
 | **Check** | `wait_until`, `game_assert` | Wait for a condition, then check expectations against the game state, the UI or any reflected value, server-side, in one call. A wait can count frames instead of milliseconds. |
-| | `plan_check` | Check ahead of time that a planned series of calls would be allowed. |
+| | `plan_check` | Check a planned series of tool calls ahead of time: each tool exists, its arguments fit its schema, and the game would accept it now. |
 | **Control time** | `time_control` | Pause, resume, or slow the game down. Menus, input and rendering keep working while the game is paused. |
 | | `step_frames` | Run exactly N frames, then pause again, like a tool-assisted speedrun. Inputs can be scripted for exact frames, values recorded on every frame, and the step can stop on the frame a condition comes true. Returns the new state and, optionally, a screenshot. |
 | **The world** | `find_entities`, `inspect` | Find entities by name or component, read any component or resource (or one field of it). Covers any type that derives `Reflect`. Reading only: an agent changes the game by playing it, or with shortcuts the game offers as its own tools. |
 | **Report** | `annotate`, `utc_now` | Draw boxes, arrows and text on a copy of a screenshot to show a person what the agent found, positioned on the objects and UI elements the capture recorded; read the current time in UTC for dates in reports. |
 | **Help** | `identify`, `client_info`, `read_guide`, `enable_tools` | What this game instance supports, the agent guides compiled into the plugin, and more tools. |
+| **End** | `exit_game` | End the game, so the run records its end as a closed window does. So do Ctrl+C and `kill`. |
 
 Every tool description the agent is shown costs it context on every turn, so a session starts
 with the core tools: `identify`, `client_info`, `game_state`, `ui_tree`, `screenshot`, `click_node`,
-`keyboard_input`, `type_text`, `mouse_input`, `wait_until`, `logs`, `read_guide` and
-`enable_tools`. The first call is `identify {"model", "harness"}` (the model the agent is,
+`keyboard_input`, `type_text`, `mouse_input`, `wait_until`, `logs`, `read_guide`,
+`enable_tools` and `exit_game`. The first call is `identify {"model", "harness"}` (the model the agent is,
 the agent harness running it: Claude Code, Codex, OpenCode, …); the other tools refuse until
 then, and every call in the run's record names who made it. The agent lists the rest by group when it needs them: `scene` (cameras,
 entities on screen, clicking and aiming at them), `world`, `time`, `input`, `checks` and

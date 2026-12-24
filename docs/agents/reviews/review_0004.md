@@ -232,3 +232,53 @@ against each tool's schema.
 | D11 | low | fix |
 | D12 | low | serverInfo, inspect, marks order; the rest noted |
 | D13 | low | fix (G02) |
+
+## Fix disposition (2026-12-25)
+
+Every finding and all four proposals were addressed in the commits after `a9d2660`. Decisions
+are in [ADR 0024](../adr/0024-tool-errors-as-results-exit-taps-tool-plans.md). Each fix has
+a test; "fails off" marks those checked by turning the fix off. Afterwards `menu_ui` was
+played again over MCP, headless and offscreen, with every new surface. That pass found three
+more problems, fixed the same day (R01–R03 below).
+
+| Item | Fix | Test |
+|---|---|---|
+| D01 | Descriptions, errors (screenshot, render debug, info, world), the playtest and bug-report guides speak of tools; `wait_until`/`game_assert` take `source: "ui_tree"` (`game_ui` kept as an alias); errors no longer wrap a JSON-RPC object. | `network`: `plan_check`'s answers contain no `game/` |
+| D02, G04 | `plan_check {calls: [{tool, arguments} \| name]}`: existence (`nearest_name`), listing (the `enable_tools` group), `argument_problems` against the tool's schema (unknown, missing, top-level type, enum, array items), then the method's precondition. | `argument_problems_name_every_mismatch`, `network` |
+| D03, G01 | `exit_game {code?}` → `PendingExit`, `AppExit` 300 ms later. SIGINT/SIGTERM/SIGHUP through `ctrlc` (`termination`), installed when the game lacks Bevy's plugin, and over an ignored SIGINT (a background job: Bevy's own handler refused there, R03). | `exit_writes_app_exit_after_its_delay` (fails off: delay 0), `exit_game_ends_the_run_cleanly`, `demos` `menu_ui_walkthrough` SIGTERM → `run.json` `exit` (fails off: no `termination`) |
+| D04, G03 | `tap`/`hold_frames` on the three device tools, `input_sequence` and `step_frames` inputs; `PendingTaps` + `release_taps`; the tool answers after the release. | `a_tap_holds_its_key_for_exactly_hold_frames` (fails off: no arming), `tap_arguments_are_checked`, `network`, `demos` (`press` is a tap) |
+| D05 | `wait_until` on a paused game says so (`note_paused`). | `network` |
+| D06, G02 | `click_node` `at` [fx, fy], half a pixel inside the rect. | `click_points_stay_inside_the_rect`, `network` (`at` [0.1, 0.9] lands at [576, 432]) |
+| D07, G02 | `scroll_into_view` (wheel turns, pixel steps after an overshoot, ≤ 80 turns); `ui_tree {include_hidden}` with `scrolled_out` and `scroll_area`. | `hidden_rows_are_listed_with_their_side_and_scroll_area`, `rects_past_a_scroll_area_are_on_its_side`, `demos` (Level 20) |
+| D08 | `type_text {clear: true}`: Ctrl+A and Backspace, checked, else Ctrl+End and Backspaces. | `demos` (Player → Ada) |
+| D09 | Errors echo the id the agent sent, with its `NvG` form (`entity_label`). One form everywhere: next iteration. | `entity_errors_name_the_id_the_tools_use` |
+| D10 | Tool errors are `isError` results (`answer_call`). | `network` (every former `-32602` assertion) |
+| D11 | `parse_key`: "did you mean `Escape`?" and the naming pattern; aliases suggested, not accepted. | `key_names_are_exact_and_near_misses_are_named`, `network` |
+| D12 | `serverInfo` names the harness; marks in reading order (`in_reading_order`), glyphs sized for the downscale; reflect errors cut to their first sentence; `find_entities {}` adds `common`; the playtest guide's prototype_19 section moved to `playtest-prototype19.md` (89 → 79 KB). | `marks_read_top_to_bottom_left_to_right`, `reflect_errors_keep_their_first_sentence`, `network` (`serverInfo`) |
+| D13, G02 | `click_node` `wait_for`, checked before the click. | `click_waits_are_checked_before_the_click`, `network`, `demos` |
+| R01 | Re-probe: a Bevy slider ignores a click on its track (`TrackClick::Drag` starts a drag), so `at` couldn't set one: `click_node {drag_to}`. | `drag_targets_are_fractions_too`, `demos` (volume 50 → 70–95) |
+| R02 | Re-probe: `ui_tree {text_contains: "volume_slider"}` found nothing while `click_node` found it: the filter matches names too. `find_entities {}` listed 386 resource entities of 580: left out. | `ui_rows_match_by_name_and_find_skips_resource_entities` (fails off, both halves) |
+| R03 | Re-probe: `kill` on a game started in the background ended it unrecorded (see D03). | as D03 |
+| — | The arbtest MCP target aborted once in ten runs ("the MCP answer broke off"): `wait_for_human {}` waited its default 120 s past the target's 20 s limit. `cap_tool_waits` caps the default waits too. 120 runs after it: one "listener did not answer", not reproduced in 80 further runs; watch the nightly. | `arbtest` |
+
+Left for the next iteration:
+
+- D12's examples' `game_build` (all null): show what a game should set.
+- D12's pointer left hovering after a screen change: a guide line, or a `click_node`
+  `park_pointer` option.
+- D09's single id form (bits in JSON, `NvG` accepted on input).
+- The rare arbtest "listener did not answer" above.
+
+Seen while fixing:
+
+- `click_node`'s `post_ui` is the whole UI. A `diff` (as `ui_tree` gives on a re-read)
+  would cost much less after a small change.
+- `plan_check` doesn't simulate: a call valid only after an earlier one, such as a
+  `click_node` on the next screen's button, is judged against the current screen.
+  Reporting "not on screen now" separately from "not valid" would help.
+- A drag lands a few percent past its target on a slider whose thumb has width
+  (82.6 for 80%). Setting a value exactly would need either the widget's own range
+  through a game tool, or a check-and-nudge loop.
+- `keyboard_input` with a tap waits for the release inside the call, while
+  `input_sequence` steps run back to back. A `chord` step (Ctrl+A as one step) would
+  replace the three-step sequences `type_text {clear}` builds by hand.
