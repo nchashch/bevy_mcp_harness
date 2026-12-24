@@ -645,7 +645,7 @@ fn the_blackout_toggle_flips_the_option() {
             .resource::<crate::brp::curtain::CaptureBlackout>()
             .0
     };
-    assert!(!on(&app));
+    assert!(on(&app), "on by default");
     // As in a window: the toggle shows, and says the option's state.
     let target = app
         .world_mut()
@@ -686,15 +686,15 @@ fn the_blackout_toggle_flips_the_option() {
             .map(|(_, text)| text)
             .collect::<String>()
     };
-    assert!(label(&mut app).ends_with("off"), "{}", label(&mut app));
+    assert!(label(&mut app).ends_with("on"), "{}", label(&mut app));
     app.world_mut()
         .resource_mut::<Overlay>()
         .actions
         .push(super::Action::ToggleBlackout);
     frames(&mut app, 2);
-    assert!(on(&app));
+    assert!(!on(&app), "the toggle turns it off");
     frames(&mut app, 4);
-    assert!(label(&mut app).ends_with("on"), "{}", label(&mut app));
+    assert!(label(&mut app).ends_with("off"), "{}", label(&mut app));
     app.world_mut().insert_resource(target);
 }
 

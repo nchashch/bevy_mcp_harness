@@ -367,8 +367,9 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   of (default: the game's crates, whole; `CaptureComponents::salient_only()` for only those
   marked `#[reflect(Component, @bevy_mcp_harness::Salient)]`; `.with("Transform")` adds a
   type). Marked components are always kept.
-- `capture_blackout: bool` (`--capture-blackout`; default off; the overlay toggles it at run
-  time): accessibility — the window goes black while a debug view is captured instead of
+- `capture_blackout: bool` (default on — the captures are the same either way;
+  `--no-capture-blackout` turns it off, `--capture-blackout` is accepted; the overlay toggles
+  it at run time): accessibility — the window goes black while a debug view is captured instead of
   flashing its colours (below, "The capture curtain").
 - `clickable: Option<ClickableFn>`: the host's clickable-UI convention for `game/ui` beyond
   `bevy_ui::Interaction` and the accessibility roles (e.g. an HTML-markup UI's click hooks).

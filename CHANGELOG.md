@@ -67,10 +67,11 @@ The design history behind these changes lives in
   `--quick-capture-key`) — keys with modifiers, mouse buttons, wheel directions, gamepad
   buttons, two per action — and the person rebinds them in the overlay's Keys section; what
   they set is kept in `mcp_harness/overlay_bindings.json`.
-- **Black screen during captures** (accessibility): `McpHarnessConfig::capture_blackout`
-  (`--capture-blackout`), or the overlay's toggle in a window. While a debug view (ids,
-  depth, normals, wireframe, colliders) is captured, the game draws into an image and the
-  window shows black, instead of flashing the view's colours.
+- **Black screen during captures** (accessibility), on by default:
+  `McpHarnessConfig::capture_blackout`, or the overlay's toggle in a window. While a debug
+  view (ids, depth, normals, wireframe, colliders) is captured, the game draws into an image
+  and the window shows black, instead of flashing the view's colours. The captures are the
+  same either way. `--no-capture-blackout` (or `capture_blackout: false`) turns it off.
 - `McpHarnessConfig::mcp_listener` (`--no-listener`): no port; the methods still run
   in-process.
 - The `screenshot` tool takes `camera` (it was a BRP-only parameter).

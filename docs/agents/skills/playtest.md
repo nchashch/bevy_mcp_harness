@@ -879,9 +879,10 @@ button; the overlay's hints name the current ones):
 it pauses the game, and the person can step frames, capture every debug view at once (F5
 does that while they play, without opening it) and, in its Runs view, write you notes on
 the run or on a capture — picking things in the capture (an editor with a Markdown preview;
-Enter is a newline, Ctrl+Enter adds it). A person who finds the debug views' flash
-uncomfortable turns on "Black screen during captures" there (or the game runs with
-`--capture-blackout`); your captures are the same either way. `enable_tools {"groups":["human"]}`:
+Enter is a newline, Ctrl+Enter adds it). The window goes black while the debug
+views are captured, rather than flashing their colours ("Black screen during captures", on
+by default; a person turns it off there, or the game runs with `--no-capture-blackout`);
+your captures are the same either way. `enable_tools {"groups":["human"]}`:
 
 - `post_instructions {"markup":"…","format":"markdown"}` puts your panel in that overlay —
   what to try, what to look at, buttons for their answer. A button with
