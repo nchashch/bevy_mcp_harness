@@ -209,6 +209,12 @@ pub(crate) fn install(app: &mut App) {
         .resource_mut::<MainScheduleOrder>()
         .insert_after(Last, HarnessDispatch);
     app.add_systems(HarnessDispatch, process_requests.in_set(DispatchRun));
+    // Taps pressed this frame (by a request, or by a step's script in `Last`) arm here; the
+    // countdown starts next frame.
+    app.add_systems(
+        HarnessDispatch,
+        (crate::brp::release_taps, crate::brp::exit_when_due).after(DispatchRun),
+    );
 }
 
 /// Registers `system` as the method `name`, replacing any method of that name.

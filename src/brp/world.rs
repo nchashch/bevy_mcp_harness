@@ -111,6 +111,10 @@ pub(crate) struct FindParams {
 /// must all be present), `components: true` (list each match's reflected components by short
 /// name), `limit` (default 50, at most [`MAX_FIND`]). Returns `{total, entities: [{entity,
 /// name?, components?}]}`, entities in id order; `total` counts every match past the limit.
+/// Resource entities (Bevy keeps each resource on one) are left out. With neither filter, it
+/// adds `common`: the reflected components the most entities carry,
+/// with counts — what to pass as `with` (review_0004 D12: an unfiltered call was a list of
+/// the first 50 ids and nothing to narrow it by).
 pub(crate) fn find_method(
     params: In<Option<serde_json::Value>>,
     world: &mut World,
@@ -132,12 +136,28 @@ pub(crate) fn find_method(
 
     let mut entities: Vec<Entity> = world.query::<Entity>().iter(world).collect();
     entities.sort_unstable();
+    let unfiltered = needle.is_none() && required.is_empty();
+    let mut common: HashMap<&str, usize> = HashMap::new();
+    let components: Vec<_> = if unfiltered {
+        registry
+            .iter()
+            .filter(|r| TypeKind::Component.matches(r))
+            .map(|r| (r.type_id(), short_name(r)))
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut total = 0usize;
     let mut found = Vec::new();
     for entity in entities {
         let Ok(entity_ref) = world.get_entity(entity) else {
             continue;
         };
+        // Bevy 0.20 keeps each resource on an entity of its own: 386 of a small game's 580
+        // entities, burying its own. Resources are `inspect {"resource": …}`'s.
+        if entity_ref.contains::<bevy::ecs::resource::IsResource>() {
+            continue;
+        }
         let name = entity_ref
             .get::<Name>()
             .map(|name| name.as_str().to_owned());
@@ -155,6 +175,11 @@ pub(crate) fn find_method(
             continue;
         }
         total += 1;
+        for (type_id, name) in &components {
+            if entity_ref.contains_type_id(*type_id) {
+                *common.entry(name).or_default() += 1;
+            }
+        }
         if found.len() >= limit {
             continue;
         }
@@ -176,7 +201,19 @@ pub(crate) fn find_method(
         }
         found.push(serde_json::Value::Object(row));
     }
-    Ok(json!({"total": total, "entities": found}))
+    let mut answer = json!({"total": total, "entities": found});
+    if unfiltered {
+        let mut common: Vec<(&str, usize)> = common.into_iter().collect();
+        common.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        common.truncate(25);
+        answer["common"] = json!(
+            common
+                .into_iter()
+                .map(|(name, count)| json!({"component": name, "entities": count}))
+                .collect::<Vec<_>>()
+        );
+    }
+    Ok(answer)
 }
 
 /// `game/inspect` params (see [`inspect_method`]).
@@ -272,9 +309,12 @@ fn inspect_entity(
     entity: Entity,
     only: Option<Vec<String>>,
 ) -> MethodResult {
-    let entity_ref = world
-        .get_entity(entity)
-        .map_err(|_| invalid_params(format!("no entity {entity} (despawned, or never existed)")))?;
+    let entity_ref = world.get_entity(entity).map_err(|_| {
+        invalid_params(format!(
+            "no entity {} (despawned, or never existed)",
+            super::entity_label(entity)
+        ))
+    })?;
     let wanted: Option<Vec<std::any::TypeId>> = only
         .map(|names| {
             names
@@ -306,7 +346,7 @@ fn inspect_entity(
             registry,
         );
         let value = serde_json::to_value(&serializer)
-            .unwrap_or_else(|err| json!(format!("<not serializable: {err}>")));
+            .unwrap_or_else(|err| json!(format!("<not serializable: {}>", short_error(&err))));
         components.insert(short_name(registration).to_owned(), value);
         shown += 1;
     }
@@ -429,11 +469,11 @@ impl ResolvedValue {
         };
         let entity_ref = world
             .get_entity(holder)
-            .map_err(|_| format!("no entity {holder} (despawned?)"))?;
+            .map_err(|_| format!("no entity {} (despawned?)", super::entity_label(holder)))?;
         let reflected = registration
             .data::<ReflectComponent>()
             .and_then(|reflect| reflect.reflect(entity_ref))
-            .ok_or_else(|| format!("entity {holder} has no {name}"))?;
+            .ok_or_else(|| format!("entity {} has no {name}", super::entity_label(holder)))?;
         let value: &dyn bevy::reflect::PartialReflect = if self.path.is_empty() {
             reflected.as_partial_reflect()
         } else {
@@ -443,8 +483,13 @@ impl ResolvedValue {
                 .map_err(|err| format!("{name} has no path {:?}: {err}", self.path))?
         };
         let serializer = bevy::reflect::serde::TypedReflectSerializer::new(value, registry);
-        serde_json::to_value(&serializer)
-            .map_err(|err| format!("{name}{} is not serializable: {err}", self.path))
+        serde_json::to_value(&serializer).map_err(|err| {
+            format!(
+                "{name}{} is not serializable: {}",
+                self.path,
+                short_error(&err)
+            )
+        })
     }
 }
 
@@ -568,7 +613,7 @@ pub(crate) fn default_state_snapshot(world: &World) -> serde_json::Value {
     let mut snapshot = json!({
         "states": states,
         "resources": resources,
-        "note": "default snapshot (the host registered no game/state hook): State<T> values and \
+        "note": "default snapshot (the host registered no state_snapshot hook): State<T> values and \
                  the game's reflected resources",
     });
     if !large.is_empty() {
@@ -578,4 +623,22 @@ pub(crate) fn default_state_snapshot(world: &World) -> serde_json::Value {
         snapshot["more_resources"] = json!(skipped);
     }
     snapshot
+}
+
+/// A reflect serializer's error cut to its first sentence (at most 160 characters): bevy's
+/// explain how to register the missing type data at paragraph length, once per component
+/// (review_0004 D12).
+pub(crate) fn short_error(error: &dyn std::fmt::Display) -> String {
+    let text = error.to_string();
+    let first = text.lines().next().unwrap_or_default();
+    let sentence = first
+        .split_inclusive(". ")
+        .next()
+        .unwrap_or(first)
+        .trim_end();
+    if sentence.chars().count() > 160 {
+        format!("{}…", sentence.chars().take(159).collect::<String>())
+    } else {
+        sentence.to_owned()
+    }
 }

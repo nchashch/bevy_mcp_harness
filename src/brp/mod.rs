@@ -38,6 +38,7 @@ use crate::{McpHarnessConfig, NoRenderMode, PreconditionFn};
 mod annotate;
 mod cursor;
 pub(crate) mod curtain;
+mod exit;
 #[cfg(feature = "render_debug")]
 pub(crate) mod ids_view;
 mod info;
@@ -55,6 +56,7 @@ mod world;
 
 pub(crate) use annotate::*;
 pub(crate) use cursor::*;
+pub(crate) use exit::*;
 pub(crate) use info::*;
 pub(crate) use input::*;
 pub(crate) use logs::*;
@@ -71,7 +73,13 @@ pub(crate) fn invalid_params(message: impl ToString) -> MethodError {
     MethodError::invalid_params(message)
 }
 
-const ENTITY_ID: &str = "an entity id as game/cameras / game/ui report it (a u64)";
+const ENTITY_ID: &str = "an entity id as ui_tree, cameras or find_entities report it (a u64)";
+
+/// An entity as an error names it: the id an agent passes (`to_bits`), then Bevy's
+/// `index v generation` form that the game's own logs use (review_0004 D09).
+pub(crate) fn entity_label(entity: Entity) -> String {
+    format!("{} ({entity})", entity.to_bits())
+}
 
 /// An entity id from the network: a u64 (or its decimal string) as `to_bits` produced it.
 /// Uses `Entity::try_from_bits` — `Entity::from_bits` **panics** on bits that aren't a valid

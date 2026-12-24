@@ -35,6 +35,7 @@ fn the_method_list_is_the_documented_surface() {
             "game/capture_name",
             "game/client_info",
             "game/entities_on_screen",
+            "game/exit",
             "game/find",
             "game/gamepad",
             "game/inspect",

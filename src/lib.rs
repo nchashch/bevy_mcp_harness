@@ -540,6 +540,8 @@ impl Plugin for BevyMcpHarnessPlugin {
     /// one's.
     fn finish(&self, app: &mut App) {
         brp::mirror_pending_pipelines(app);
+        #[cfg(any(unix, windows))]
+        brp::install_exit_signals(app);
     }
 
     fn build(&self, app: &mut App) {
@@ -752,9 +754,10 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
         headless::drive_pointer_interaction.after(bevy::ui::UiSystems::Focus),
     );
     app.add_systems(Last, brp::advance_frame_step);
+    app.init_resource::<brp::PendingTaps>();
 
     dispatch::install(app);
-    let methods: [(&str, dispatch::MethodId); 18] = [
+    let methods: [(&str, dispatch::MethodId); 19] = [
         ("state", app.register_system(brp::game_state_method)),
         (
             "screenshot",
@@ -779,6 +782,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
         ("find", app.register_system(brp::find_method)),
         ("inspect", app.register_system(brp::inspect_method)),
         ("time", app.register_system(brp::time_method)),
+        ("exit", app.register_system(brp::exit_method)),
         ("logs", app.register_system(brp::logs_method)),
         ("annotate", app.register_system(brp::annotate_method)),
         (

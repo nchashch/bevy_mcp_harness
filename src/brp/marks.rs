@@ -22,19 +22,64 @@ pub(crate) struct Mark {
 }
 
 /// The marks for a capture through `camera` (else the default scene camera): on-screen
-/// entities by depth (nearest first), then clickable UI rows (front-most first). Returns the
-/// boxes to draw and the table the poll serves.
+/// entities by depth (nearest first), then clickable UI rows in reading order — top to
+/// bottom, left to right (review_0004 D12: numbered back to front, a menu's first button got
+/// the last number). When there are more than [`MAX_MARKS`], the front-most rows are kept.
+/// Returns the boxes to draw and the table the poll serves.
 pub(crate) fn collect_marks(
     world: &mut World,
     camera: Option<Entity>,
 ) -> (Vec<Mark>, Vec<serde_json::Value>) {
-    let mut marks = Vec::new();
-    let mut table = Vec::new();
-    let mut push = |rect: [f32; 4], mut row: serde_json::Value| {
-        if marks.len() >= MAX_MARKS || rect[2] < 1.0 || rect[3] < 1.0 {
-            return;
+    let usable = |rect: &[f32; 4]| rect[2] >= 1.0 && rect[3] >= 1.0;
+    let mut candidates: Vec<([f32; 4], serde_json::Value)> = Vec::new();
+    let camera = camera.or_else(|| default_scene_camera(world));
+    if let Some(camera) = camera
+        && let Ok(entities) = entities_on_screen_data(world, camera)
+    {
+        for entity in entities {
+            let Some(rect) = rect_of(&entity["bounding_box"]).filter(usable) else {
+                continue;
+            };
+            let mut row = json!({"kind": "entity", "entity": entity["entity"]});
+            if let Some(name) = entity.get("name") {
+                row["name"] = name.clone();
+            }
+            candidates.push((rect, row));
         }
-        let number = marks.len() as u32 + 1;
+    }
+    candidates.truncate(MAX_MARKS);
+    if world.contains_resource::<UiStack>() {
+        let filter = UiFilter {
+            clickable_only: true,
+            text_contains: None,
+            include_hidden: false,
+        };
+        let dump = ui_dump_snapshot(world, &filter);
+        // `nodes` is back-to-front; the front-most rows are the ones a click reaches, so they
+        // are the ones kept past the cap — then numbered as a person reads the screen.
+        let rows: Vec<([f32; 4], serde_json::Value)> = dump["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .rev()
+            .filter_map(|node| {
+                let rect = rect_of(&node["rect"]).filter(usable)?;
+                let mut row = json!({"kind": "ui", "entity": node["entity"]});
+                for key in ["text", "name", "role"] {
+                    if let Some(value) = node.get(key) {
+                        row[key] = value.clone();
+                    }
+                }
+                Some((rect, row))
+            })
+            .take(MAX_MARKS - candidates.len())
+            .collect();
+        candidates.extend(in_reading_order(rows));
+    }
+    let mut marks = Vec::with_capacity(candidates.len());
+    let mut table = Vec::with_capacity(candidates.len());
+    for (index, (rect, mut row)) in candidates.into_iter().enumerate() {
+        let number = index as u32 + 1;
         row["mark"] = json!(number);
         row["center"] = json!([
             (rect[0] + rect[2] / 2.0).round(),
@@ -43,43 +88,31 @@ pub(crate) fn collect_marks(
         row["rect"] = json!(rect.map(f32::round));
         marks.push(Mark { number, rect });
         table.push(row);
-    };
-    let camera = camera.or_else(|| default_scene_camera(world));
-    if let Some(camera) = camera
-        && let Ok(entities) = entities_on_screen_data(world, camera)
-    {
-        for entity in entities {
-            let Some(rect) = rect_of(&entity["bounding_box"]) else {
-                continue;
-            };
-            let mut row = json!({"kind": "entity", "entity": entity["entity"]});
-            if let Some(name) = entity.get("name") {
-                row["name"] = name.clone();
-            }
-            push(rect, row);
-        }
-    }
-    if world.contains_resource::<UiStack>() {
-        let filter = UiFilter {
-            clickable_only: true,
-            text_contains: None,
-        };
-        let dump = ui_dump_snapshot(world, &filter);
-        // `nodes` is back-to-front; the front-most rows are the ones a click reaches.
-        for node in dump["nodes"].as_array().into_iter().flatten().rev() {
-            let Some(rect) = rect_of(&node["rect"]) else {
-                continue;
-            };
-            let mut row = json!({"kind": "ui", "entity": node["entity"]});
-            for key in ["text", "name", "role"] {
-                if let Some(value) = node.get(key) {
-                    row[key] = value.clone();
-                }
-            }
-            push(rect, row);
-        }
     }
     (marks, table)
+}
+
+/// Puts rows in reading order by their `[x, y, w, h]` rects: by vertical center, grouped into
+/// lines — a rect whose center is within half the shorter height of the line's first one
+/// joins it (a row of buttons a few pixels out of line still reads left to right) — and each
+/// line left to right.
+pub(crate) fn in_reading_order<T>(mut rows: Vec<([f32; 4], T)>) -> Vec<([f32; 4], T)> {
+    let center = |rect: &[f32; 4]| rect[1] + rect[3] / 2.0;
+    rows.sort_by(|(a, _), (b, _)| center(a).total_cmp(&center(b)));
+    let mut ordered = Vec::with_capacity(rows.len());
+    let mut line: Vec<([f32; 4], T)> = Vec::new();
+    for row in rows {
+        if let Some((first, _)) = line.first()
+            && (center(&row.0) - center(first)).abs() > first[3].min(row.0[3]) / 2.0
+        {
+            line.sort_by(|(a, _), (b, _)| a[0].total_cmp(&b[0]));
+            ordered.append(&mut line);
+        }
+        line.push(row);
+    }
+    line.sort_by(|(a, _), (b, _)| a[0].total_cmp(&b[0]));
+    ordered.append(&mut line);
+    ordered
 }
 
 fn rect_of(value: &serde_json::Value) -> Option<[f32; 4]> {
@@ -136,7 +169,11 @@ pub(crate) fn draw_marks(
         }
     };
     // Glyph pixel size: readable on a downscaled overview, not huge on a full frame.
-    let glyph = if width.max(height) >= 1200 { 3 } else { 2 };
+    let glyph = match width.max(height) {
+        1600.. => 4,
+        700.. => 3,
+        _ => 2,
+    };
     for mark in marks {
         let color = PALETTE[(mark.number as usize - 1) % PALETTE.len()];
         let to_view = |v: f32, o: f32| ((v - o) * scale).round().clamp(-1e6, 1e6) as i64;

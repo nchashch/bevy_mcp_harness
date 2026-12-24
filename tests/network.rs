@@ -16,8 +16,8 @@ use bevy_mcp_harness::fuzz;
 use serde_json::{Value, json};
 
 /// Built-in tools a session lists at first (`ToolProfile::Core`), and in all.
-const CORE_TOOLS: usize = 13;
-const BUILTIN_TOOLS: usize = 30;
+const CORE_TOOLS: usize = 14;
+const BUILTIN_TOOLS: usize = 31;
 
 struct Server {
     mcp: String,
@@ -158,6 +158,8 @@ struct Mcp {
     next_id: u64,
     /// The server's `initialize` instructions.
     instructions: String,
+    /// The server's `initialize` `serverInfo`.
+    server_info: Value,
 }
 
 /// The JSON-RPC message in a Streamable HTTP response: plain JSON, or the `data:` line of an
@@ -226,15 +228,18 @@ impl Mcp {
             .unwrap_or("")
             .to_owned();
         let body = response.text().await.unwrap_or_default();
-        let instructions = message_of(&content_type, &body)
-            .and_then(|m| m["result"]["instructions"].as_str().map(str::to_owned))
-            .unwrap_or_default();
+        let initialized = message_of(&content_type, &body).unwrap_or_default();
+        let instructions = initialized["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned();
         let mcp = Self {
             client,
             url,
             session,
             next_id: 1,
             instructions,
+            server_info: initialized["result"]["serverInfo"].clone(),
         };
         mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .await;
@@ -329,6 +334,11 @@ fn mcp_tools_answer_wrong_typed_arguments() {
         ];
         for tool in &tools {
             let name = tool["name"].as_str().unwrap();
+            // `exit_game` ends the shared app on any valid call (`{}` among these): its own
+            // test serves an app of its own.
+            if name == "exit_game" {
+                continue;
+            }
             let properties: Vec<String> = tool["inputSchema"]["properties"]
                 .as_object()
                 .map(|props| props.keys().cloned().collect())
@@ -368,6 +378,8 @@ fn mcp_tools_answer_arbitrary_arguments() {
             .await
             .iter()
             .map(|tool| tool["name"].as_str().unwrap().to_owned())
+            // `exit_game` ends the shared app (see `mcp_tools_answer_wrong_typed_arguments`).
+            .filter(|name| name != "exit_game")
             .collect();
         for seed in 0..160u64 {
             let data = bytes(seed + 1000, 512);
@@ -493,8 +505,10 @@ fn mcp_tools_do_what_they_say() {
         let again = tool(&mut mcp, "enable_tools", json!({"groups": ["time"]})).await;
         assert_eq!(again["added"], json!([]), "{again}");
         assert_eq!(mcp.tools().await.len(), CORE_TOOLS + 2);
+        // A caller's mistake is a tool result with isError (ADR 0024), its message saying what
+        // to change — not a protocol error the agent's client may hide.
         let bad = mcp.request("tools/call", json!({"name": "enable_tools", "arguments": {"groups": ["nope"]}})).await;
-        assert_eq!(bad["error"]["code"], json!(-32602), "{bad}");
+        assert_eq!(bad["result"]["isError"], json!(true), "{bad}");
         assert_eq!(mcp.all_tools().await.len(), BUILTIN_TOOLS);
         // A schema as served: no `$schema`, no integer formats.
         let listed = serde_json::to_string(&mcp.tools().await).unwrap();
@@ -544,10 +558,10 @@ fn mcp_tools_do_what_they_say() {
         let misspelt = mcp
             .request("tools/call", json!({"name": "screenshot", "arguments": {"debug_view": "physics"}}))
             .await;
-        assert_eq!(misspelt["error"]["code"], json!(-32602), "{misspelt}");
-        assert!(misspelt["error"]["message"].as_str().unwrap().contains("did you mean `debug_views`?"), "{misspelt}");
+        assert_eq!(misspelt["result"]["isError"], json!(true), "{misspelt}");
+        assert!(misspelt["result"]["content"][0]["text"].as_str().unwrap().contains("did you mean `debug_views`?"), "{misspelt}");
         let extra = mcp.request("tools/call", json!({"name": "utc_now", "arguments": {"tz": "UTC"}})).await;
-        assert_eq!(extra["error"]["code"], json!(-32602), "{extra}");
+        assert_eq!(extra["result"]["isError"], json!(true), "{extra}");
         // utc_now: the clock, three ways that agree; {{utc}} writes it into an overlay.
         let clock = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs();
         let before = clock();
@@ -625,6 +639,11 @@ fn mcp_tools_do_what_they_say() {
         let missing = mcp.request("tools/call", json!({"name": "click_entity", "arguments": {"name": "nothing_named_this"}})).await;
         assert!(missing["result"]["content"][0]["text"].as_str().unwrap().contains("not on screen"), "{missing}");
 
+        assert_eq!(
+            mcp.server_info,
+            json!({"name": "bevy_mcp_harness", "version": bevy_mcp_harness::HARNESS_VERSION}),
+            "the server names itself, not rmcp"
+        );
         assert!(
             mcp.instructions.contains("read_guide") && mcp.instructions.contains("click_node"),
             "the server's instructions name the tools: {}",
@@ -636,7 +655,7 @@ fn mcp_tools_do_what_they_say() {
             let shot = mcp
                 .request("tools/call", json!({"name": "screenshot", "arguments": {"crop": bad_crop}}))
                 .await;
-            assert_eq!(shot["error"]["code"], json!(-32602), "crop {bad_crop}: {shot}");
+            assert_eq!(shot["result"]["isError"], json!(true), "crop {bad_crop}: {shot}");
         }
         let ui = tool(&mut mcp, "ui_tree", json!({"clickable_only": true, "refresh": true})).await;
         assert_eq!(ui["nodes"][0]["text"], json!("Play"), "{ui}");
@@ -649,8 +668,28 @@ fn mcp_tools_do_what_they_say() {
 
         let guide = tool(&mut mcp, "read_guide", json!({"guide": "playtest", "section": "6"})).await;
         assert!(guide.as_str().unwrap().starts_with("## 6. Screenshots"));
-        let plan = tool(&mut mcp, "plan_check", json!({"calls": [{"method": "game/screenshot"}]})).await;
-        assert_eq!(plan["all_ok"], json!(false), "no_render can't capture: {plan}");
+        // plan_check speaks tools: a precondition, a misspelt tool, arguments against the
+        // schema, a tool this session hasn't listed (none of it in BRP names).
+        let plan = tool(
+            &mut mcp,
+            "plan_check",
+            json!({"calls": [
+                "screenshot",
+                {"tool": "clik_node", "arguments": {}},
+                {"tool": "click_node", "arguments": {"text": "Play", "entity": "7"}},
+                {"tool": "ui_tree", "arguments": {"clickable_only": true}},
+                {"tool": "type_text", "arguments": {}},
+            ]}),
+        )
+        .await;
+        assert_eq!(plan["all_ok"], json!(false), "{plan}");
+        let problems = |index: usize| plan["calls"][index]["problems"].to_string();
+        assert!(problems(0).contains("no_render"), "no_render can't capture: {plan}");
+        assert!(problems(1).contains("did you mean `click_node`?"), "{plan}");
+        assert!(problems(2).contains("did you mean `text_contains`?") && problems(2).contains("`entity` is string"), "{plan}");
+        assert_eq!(plan["calls"][3]["ok"], json!(true), "{plan}");
+        assert!(problems(4).contains("missing required argument `text`"), "{plan}");
+        assert!(!plan.to_string().contains("game/"), "no method names: {plan}");
         // An execution failure is a tool error the agent can read, not an opaque protocol error.
         let shot = mcp.request("tools/call", json!({"name": "screenshot", "arguments": {}})).await;
         assert_eq!(shot["result"]["isError"], json!(true), "{shot}");
@@ -689,6 +728,28 @@ fn mcp_tools_do_what_they_say() {
         let clicked = tool(&mut mcp, "click_entity", json!({"name": "fuzz_cube", "skip_hover_check": true})).await;
         assert_eq!(clicked["at"], json!([640.0, 400.0]), "{clicked}");
         assert_eq!(clicked["state"]["play_presses"], json!(2), "{clicked}");
+        // click_node at a point of the node, then waiting for the state it causes, in one call.
+        let clicked = tool(
+            &mut mcp,
+            "click_node",
+            json!({"text_contains": "play", "at": [0.1, 0.9],
+                   "wait_for": {"source": "game_state", "path": "play_presses", "equals": 3}}),
+        )
+        .await;
+        assert_eq!(clicked["at"], json!([576.0, 432.0]), "{clicked}");
+        assert_eq!(clicked["waited"]["met"], json!(true), "{clicked}");
+        // A bad wait is refused before anything is pressed.
+        let refused = mcp
+            .request("tools/call", json!({"name": "click_node", "arguments": {"text_contains": "play", "wait_for": {"source": "world"}}}))
+            .await;
+        assert_eq!(refused["result"]["isError"], json!(true), "{refused}");
+        assert_eq!(tool(&mut mcp, "game_state", json!({})).await["play_presses"], json!(3));
+        // A tap answers once its key is up again: nothing is left held.
+        let tapped = tool(&mut mcp, "keyboard_input", json!({"key": "KeyW", "tap": true, "hold_frames": 5})).await;
+        assert_eq!(tapped["tap"]["hold_frames"], json!(5), "{tapped}");
+        assert_eq!(call("game/keyboard", json!({"reset": true})).await["released"], json!(0));
+        let near = mcp.request("tools/call", json!({"name": "keyboard_input", "arguments": {"key": "Esc", "tap": true}})).await;
+        assert!(near["result"]["content"][0]["text"].as_str().unwrap().contains("did you mean `Escape`?"), "{near}");
 
         // World access by short names: find, inspect (reading only: no tool writes the world).
         let found = tool(&mut mcp, "find_entities", json!({"name_contains": "FUZZ_CUBE", "with": ["Transform"]})).await;
@@ -813,7 +874,11 @@ fn a_session_identifies_itself_before_any_other_call() {
                 json!({"name": "identify", "arguments": {"model": "", "harness": "x"}}),
             )
             .await;
-        assert!(bad["error"].is_object(), "an empty model is refused: {bad}");
+        assert_eq!(
+            bad["result"]["isError"],
+            json!(true),
+            "an empty model is refused: {bad}"
+        );
         let identified = mcp
             .request(
                 "tools/call",
@@ -835,4 +900,50 @@ fn a_session_identifies_itself_before_any_other_call() {
             .await;
         assert_eq!(info["result"]["isError"], json!(false), "{info}");
     });
+}
+
+/// `exit_game` ends the app through `AppExit`: the answer arrives first, then the app stops
+/// answering, and its `run.json` records the end (review_0004 D03: a killed game's stayed
+/// unfinished). A private server: this one ends.
+#[test]
+fn exit_game_ends_the_run_cleanly() {
+    let server = start_server();
+    let run_dir = runtime().block_on(async {
+        let mut mcp = Mcp::connect_to(&server.mcp).await;
+        let info = tool(&mut mcp, "client_info", json!({})).await;
+        let exiting = tool(&mut mcp, "exit_game", json!({"code": 4})).await;
+        assert_eq!(
+            (exiting["exiting"].clone(), exiting["code"].clone()),
+            (json!(true), json!(4)),
+            "{exiting}"
+        );
+        assert_eq!(exiting["run_dir"], info["run_dir"], "{exiting}");
+        std::path::PathBuf::from(info["run_dir"].as_str().unwrap())
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let record = loop {
+        let record: Value = std::fs::read_to_string(run_dir.join("run.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default();
+        if !record["ended_utc"].is_null() {
+            break record;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "run.json never got its end: {record}"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(record["exit"], json!("error 4"), "{record}");
+    assert_eq!(record["kind"], json!("agent, headless"), "{record}");
+    assert_eq!(
+        record["participants"]["agents"][0]["calls"],
+        json!(3),
+        "{record}"
+    );
+    assert!(
+        server.app.call("game/client_info", json!({})).is_err(),
+        "the app stopped"
+    );
 }

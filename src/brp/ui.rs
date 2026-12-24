@@ -26,6 +26,9 @@ pub(crate) struct SeenUi {
 pub(crate) struct UiFilter {
     pub(crate) clickable_only: bool,
     pub(crate) text_contains: Option<String>,
+    /// Also list rows scrolled out of their scroll area (`scrolled_out`), and give every row
+    /// inside one its `scroll_area` (review_0004 D07).
+    pub(crate) include_hidden: bool,
 }
 
 /// `game/ui` params (see [`ui_dump_method`]).
@@ -33,6 +36,7 @@ pub(crate) struct UiFilter {
 pub(crate) struct UiParams {
     clickable_only: Option<bool>,
     text_contains: Option<String>,
+    include_hidden: Option<bool>,
     refresh: Option<bool>,
     peek: Option<bool>,
     client: Option<String>,
@@ -43,6 +47,7 @@ impl UiFilter {
     pub(crate) fn from_params(params: &UiParams) -> Self {
         Self {
             clickable_only: params.clickable_only.unwrap_or(false),
+            include_hidden: params.include_hidden.unwrap_or(false),
             text_contains: params
                 .text_contains
                 .as_deref()
@@ -98,8 +103,8 @@ impl UiFilter {
 ///
 /// Read filters (optional params):
 /// - `{"clickable_only": true}` — only interactive rows (the "find the button" read).
-/// - `{"text_contains": "Play"}` — rows whose text or value matches (case-insensitive
-///   substring).
+/// - `{"text_contains": "Play"}` — rows whose text, value or `Name` matches
+///   (case-insensitive substring).
 /// - `{"refresh": true}` — force a full dump even when the filtered node list is identical to
 ///   the last read.
 /// - `{"peek": true}` — a full dump that leaves the suppression state alone: for reads the
@@ -124,7 +129,7 @@ pub(crate) fn ui_dump_method(
 ) -> MethodResult {
     if !world.contains_resource::<UiStack>() {
         return Err(MethodError::internal(
-            "no UI on this host (bevy_ui's UiPlugin is not added): game/ui has nothing to dump",
+            "no UI on this host (bevy_ui's UiPlugin is not added): ui_tree has nothing to dump",
         ));
     }
     let params: UiParams = parse_params(params.0)?;
@@ -141,8 +146,9 @@ pub(crate) fn ui_dump_method(
         .unwrap_or(0);
     let hash = hash_value(&dump["nodes"]);
     let slot = format!(
-        "{client}\u{0}{}\u{0}{}",
+        "{client}\u{0}{}\u{0}{}\u{0}{}",
         filter.clickable_only,
+        filter.include_hidden,
         filter.text_contains.as_deref().unwrap_or_default()
     );
     let rows: Vec<serde_json::Value> = dump["nodes"].as_array().cloned().unwrap_or_default();
@@ -245,13 +251,20 @@ pub(crate) fn ui_diff(
 /// read filters.
 pub(crate) fn ui_dump_snapshot(world: &mut World, filter: &UiFilter) -> serde_json::Value {
     let scope = DumpScope::read(world);
-    let mut rows = collect_rows(world, &scope);
+    let mut rows = collect_rows(world, &scope, filter.include_hidden);
     // Read filters (`clickable_only` / `text_contains`) — applied before the ancestor fold so
     // a kept interactive row still folds its kept-label children.
+    // A row's text, its value or its `Name` (as `click_node` matches): a slider has no text
+    // and a number for a value; `"volume_slider"` found nothing here while click_node found it.
     rows.retain(|row| {
         let value = row.widget.value.as_ref().and_then(|value| value.as_str());
         filter.keeps(row.text.as_deref(), row.clickable)
             || value.is_some_and(|value| filter.keeps(Some(value), row.clickable))
+            || row
+                .widget
+                .name
+                .as_deref()
+                .is_some_and(|name| filter.keeps(Some(name), row.clickable))
     });
 
     let mut parents = world.query::<&ChildOf>();
@@ -359,6 +372,13 @@ struct Row {
     rect: [i32; 4],
     /// The node extends past what is visible (`rect` is the visible part).
     clipped: bool,
+    /// Listed with `include_hidden` only: the node is scrolled out of its scroll area, to this
+    /// side of it (`above`, `below`, `left`, `right`); `rect` is then its layout rect, where it
+    /// would be, not something to click.
+    scrolled_out: Option<&'static str>,
+    /// With `include_hidden`: the nearest scroll area the node is in — its entity and visible
+    /// rect (where to put the pointer to wheel it).
+    scroll_area: Option<(Entity, [i32; 4])>,
     clickable: bool,
     /// `None` for a plain node nothing is happening to (interactive rows are at least `Idle`).
     state: Option<RowState>,
@@ -445,6 +465,12 @@ impl Row {
         if self.clipped {
             entry.insert("clipped".into(), json!(true));
         }
+        if let Some(side) = self.scrolled_out {
+            entry.insert("scrolled_out".into(), json!(side));
+        }
+        if let Some((area, rect)) = self.scroll_area {
+            entry.insert("scroll_area".into(), json!({"entity": area, "rect": rect}));
+        }
         if self.clickable {
             entry.insert("clickable".into(), json!(true));
         }
@@ -494,7 +520,7 @@ pub(crate) struct HarnessUi;
 // it is the documented source of the dump's `interaction` field. The dump already reads the new
 // `Hovered` too; the full widgets migration is a separate change with its own verification.
 #[expect(deprecated)]
-fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
+fn collect_rows(world: &mut World, scope: &DumpScope, include_hidden: bool) -> Vec<Row> {
     let mut nodes = world.query_filtered::<(
         &ComputedNode,
         &UiGlobalTransform,
@@ -512,6 +538,8 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
     let mut spans = world.query::<&TextSpan>();
     let mut children = world.query::<&Children>();
     let mut clips = world.query::<&bevy::ui::CalculatedClip>();
+    let mut parents = world.query::<&ChildOf>();
+    let mut overflows = world.query::<(&Node, &ComputedNode, &UiGlobalTransform)>();
     let mut widgets = world.query::<(
         Option<&Name>,
         Option<&bevy::a11y::AccessibilityNode>,
@@ -548,12 +576,42 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
             continue;
         }
         let layout = Rect::from_center_size(translation, size);
-        let Some(visible) = visible_rect(layout, clips.get(world, entity).ok(), scope.target_size)
-        else {
+        // The nearest scrolling ancestor and its visible rect, for `include_hidden`.
+        let scroll_area = include_hidden
+            .then(|| {
+                let mut at = entity;
+                while let Ok(parent) = parents.get(world, at) {
+                    at = parent.parent();
+                    let Ok((style, node, transform)) = overflows.get(world, at) else {
+                        continue;
+                    };
+                    let scrolls = |axis: bevy::ui::OverflowAxis| {
+                        matches!(axis, bevy::ui::OverflowAxis::Scroll)
+                    };
+                    if scrolls(style.overflow.x) || scrolls(style.overflow.y) {
+                        let area = Rect::from_center_size(transform.translation, node.size());
+                        let area =
+                            visible_rect(area, clips.get(world, at).ok(), scope.target_size)?;
+                        return Some((at, area));
+                    }
+                }
+                None
+            })
+            .flatten();
+        let mut scrolled_out = None;
+        let visible = match visible_rect(layout, clips.get(world, entity).ok(), scope.target_size) {
+            Some(visible) => visible,
             // Scrolled out of its scroll area, or entirely off the frame: not on screen, and a
             // click at its rect would land on whatever IS there (a hidden list row's rect
             // overlapped the Back button below the list, and clicking the row pressed Back).
-            continue;
+            // With `include_hidden`, a row scrolled out of an area is listed, marked.
+            None => match scroll_area.and_then(|(_, area)| scrolled_side(layout, area)) {
+                Some(side) => {
+                    scrolled_out = Some(side);
+                    layout
+                }
+                None => continue,
+            },
         };
         let widget = read_widget(world, &mut widgets, entity, focus);
         let interactive_role = widget
@@ -586,12 +644,26 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
             visible.width().round() as i32,
             visible.height().round() as i32,
         ];
-        let clipped =
-            (visible.min - layout.min).length() > 0.5 || (visible.max - layout.max).length() > 0.5;
+        let clipped = scrolled_out.is_none()
+            && ((visible.min - layout.min).length() > 0.5
+                || (visible.max - layout.max).length() > 0.5);
+        let scroll_area = scroll_area.map(|(area, rect)| {
+            (
+                area,
+                [
+                    rect.min.x.round() as i32,
+                    rect.min.y.round() as i32,
+                    rect.width().round() as i32,
+                    rect.height().round() as i32,
+                ],
+            )
+        });
         rows.push(Row {
             entity,
             rect,
             clipped,
+            scrolled_out,
+            scroll_area,
             clickable,
             state,
             text,
@@ -599,6 +671,21 @@ fn collect_rows(world: &mut World, scope: &DumpScope) -> Vec<Row> {
         });
     }
     rows
+}
+
+/// Which side of a scroll area's visible rect `layout` lies wholly past, if it does.
+pub(crate) fn scrolled_side(layout: Rect, area: Rect) -> Option<&'static str> {
+    if layout.max.y <= area.min.y {
+        Some("above")
+    } else if layout.min.y >= area.max.y {
+        Some("below")
+    } else if layout.max.x <= area.min.x {
+        Some("left")
+    } else if layout.min.x >= area.max.x {
+        Some("right")
+    } else {
+        None
+    }
 }
 
 /// The part of `layout` that is on screen: inside every rect of its `CalculatedClip` (scroll

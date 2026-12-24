@@ -27,6 +27,9 @@ impl Drop for Demo {
     /// instrumented build (`cargo llvm-cov`) writes its profile — a killed one writes
     /// nothing. Killed if it is still running after a few seconds.
     fn drop(&mut self) {
+        if let Ok(Some(_)) = self.child.try_wait() {
+            return;
+        }
         #[cfg(unix)]
         {
             let _ = Command::new("kill")
@@ -146,17 +149,33 @@ impl Demo {
             .to_owned()
     }
 
+    /// Sends `signal` (`kill`'s spelling) and waits up to 10 s for the demo to exit.
+    #[cfg(unix)]
+    fn signal(&mut self, signal: &str) -> bool {
+        let _ = Command::new("kill")
+            .args([signal, &self.child.id().to_string()])
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < deadline {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
     async fn ui(&mut self) -> Vec<Value> {
         let dump = self.call("ui_tree", json!({"refresh": true})).await;
         dump["nodes"].as_array().cloned().unwrap_or_default()
     }
 
+    /// A key tap: down for two game frames, up before the call answers.
     async fn press(&mut self, key: &str) {
-        let steps = json!([
-            {"keyboard": {"key": key}}, {"ticks": 2},
-            {"keyboard": {"key": key, "pressed": false}}, {"ticks": 2},
-        ]);
-        self.call("input_sequence", json!({"steps": steps})).await;
+        let tapped = self
+            .call("keyboard_input", json!({"key": key, "tap": true}))
+            .await;
+        assert_eq!(tapped["tap"]["hold_frames"], json!(2), "{tapped}");
     }
 
     /// Polls `game_state` until `path` equals `expected` (UI and input act over frames).
@@ -280,6 +299,50 @@ fn menu_ui_walkthrough() {
         demo.call("click_node", json!({"text_contains": "Level 7"}))
             .await;
         demo.expect_state("level", json!(7)).await;
+
+        // The same gestures in one call each (ADR 0024): a row below the fold, clicked and
+        // waited for; a slider set by a drag (a click on its track doesn't move it); a field
+        // cleared and typed.
+        let clicked = demo
+            .call(
+                "click_node",
+                json!({"text_contains": "Level 20", "scroll_into_view": true,
+                       "wait_for": {"source": "game_state", "path": "level", "equals": 20}}),
+            )
+            .await;
+        assert!(
+            clicked["scrolled"]["wheel_turns"].as_u64().unwrap_or(0) > 0,
+            "{clicked}"
+        );
+        assert_eq!(clicked["waited"]["met"], json!(true), "{clicked}");
+        let dragged = demo
+            .call(
+                "click_node",
+                json!({"text_contains": "volume_slider", "drag_to": [0.8, 0.5]}),
+            )
+            .await;
+        let volume = demo.call("game_state", json!({})).await["volume"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("a volume: {dragged}"));
+        assert!((70.0..=95.0).contains(&volume), "{volume}: {dragged}");
+        demo.call("click_node", json!({"text_contains": "name_field"}))
+            .await;
+        demo.call("type_text", json!({"text": "Ada", "clear": true}))
+            .await;
+        demo.expect_state("player_name", json!("Ada")).await;
+
+        // SIGTERM ends the game through `AppExit`: the run records its end.
+        #[cfg(unix)]
+        {
+            let info = demo.call("client_info", json!({})).await;
+            let run_dir = std::path::PathBuf::from(info["run_dir"].as_str().expect("a run_dir"));
+            assert!(demo.signal("-TERM"), "the demo outlived SIGTERM");
+            let record: Value =
+                serde_json::from_str(&std::fs::read_to_string(run_dir.join("run.json")).unwrap())
+                    .unwrap();
+            assert_eq!(record["exit"], json!("error 130"), "{record}");
+            assert!(record["ended_utc"].is_string(), "{record}");
+        }
     });
 }
 

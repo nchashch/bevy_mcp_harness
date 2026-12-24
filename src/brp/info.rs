@@ -332,7 +332,7 @@ pub(crate) fn entities_on_screen_method(
         None => default_scene_camera(world).ok_or_else(|| {
             MethodError::internal(
                 "no active scene camera renders to the capture target (pass `camera`; \
-                 game/cameras lists them)",
+                 cameras lists them)",
             )
         })?,
     };

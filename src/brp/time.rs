@@ -201,9 +201,9 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), MethodError> 
         .iter()
         .flatten()
         .map(|name| {
-            serde_json::from_value::<KeyCode>(json!(name))
+            super::input::parse_key(name)
                 .map(|key| (key, name.clone()))
-                .map_err(|_| invalid_params(format!("hold_keys: unknown key {name:?}")))
+                .map_err(|err| invalid_params(format!("hold_keys: {}", err.message)))
         })
         .collect::<Result<_, _>>()?;
     if !keys.is_empty() {

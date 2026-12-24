@@ -22,6 +22,7 @@ pub(crate) const CORE_TOOLS: &[&str] = &[
     "logs",
     "read_guide",
     "enable_tools",
+    "exit_game",
 ];
 
 /// The optional tool groups: name, what it is for (shown by `enable_tools`), its tools.
@@ -657,6 +658,20 @@ impl GameTools {
         }
     }
 
+    /// Ends the game as closing it does, so its run records the end (review_0004 D03).
+    #[rmcp::tool(description = descriptions::EXIT_GAME)]
+    async fn exit_game(
+        &self,
+        Parameters(ExitGameParams { code }): Parameters<ExitGameParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let mut params = json!({});
+        if let Some(code) = code {
+            params["code"] = json!(code);
+        }
+        let result = self.brp(&self.method("exit"), params).await?;
+        Self::text_result(result)
+    }
+
     /// The current time in UTC, from the game process's clock — for stamping reports and
     /// annotated images without a shell (or a guess).
     #[rmcp::tool(description = descriptions::UTC_NOW)]
@@ -918,7 +933,7 @@ impl GameTools {
 
 impl GameTools {
     /// The app's current frame number (`game/time` status).
-    async fn frame(&self) -> Result<u64, ErrorData> {
+    pub(super) async fn frame(&self) -> Result<u64, ErrorData> {
         let status = self
             .brp(&self.method("time"), json!({"action": "status"}))
             .await?;
@@ -928,9 +943,11 @@ impl GameTools {
             .unwrap_or_default())
     }
 
-    /// Waits until `frames` frames have run after `since` (at most 2 s).
-    async fn wait_frames(&self, since: u64, frames: u64) -> Result<(), ErrorData> {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    /// Waits until `frames` frames have run after `since` (at most 2 s plus 50 ms a frame).
+    pub(super) async fn wait_frames(&self, since: u64, frames: u64) -> Result<(), ErrorData> {
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_secs(2)
+            + std::time::Duration::from_millis(50 * frames);
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(15)).await;
             if self.frame().await? >= since + frames || std::time::Instant::now() > deadline {
@@ -1045,12 +1062,16 @@ impl GameTools {
             let met = compare_op(&op, &value, &expected)
                 .map_err(|err| ErrorData::internal_error(err, None))?;
             if met || std::time::Instant::now() >= deadline {
-                return Self::text_result(json!({
+                let mut response = json!({
                     "met": met,
                     "attempts": attempts,
                     "elapsed_ms": started.elapsed().as_millis() as u64,
                     "last": value,
-                }));
+                });
+                if !met {
+                    self.note_paused(&mut response).await;
+                }
+                return Self::text_result(response);
             }
             tokio::time::sleep(interval).await;
         }

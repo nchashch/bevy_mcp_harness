@@ -130,13 +130,105 @@ pub(crate) fn read_guide_body(
     }
 }
 
+/// The `exit_game` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct ExitGameParams {
+    /// The process's exit code: 0 (the default) for success, 1..=255 for a failure (a test
+    /// run that found a bug).
+    pub code: Option<u8>,
+}
+
 /// The `plan_check` tool's parameters.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct PlanCheckParams {
-    /// The calls to pre-flight check: BRP method names (`"game/trigger"`) or objects
-    /// `{"method": "game/input", "params": {...}}` for methods whose precondition reads
-    /// params. Full method names, including the prefix.
+    /// The calls to check, in order: `{"tool": "click_node", "arguments": {...}}`, or a bare
+    /// tool name (`"screenshot"`) to check only that it exists and can run now.
     pub calls: Vec<serde_json::Value>,
+}
+
+/// What is wrong with `args` for a tool with input schema `schema`: unknown arguments,
+/// missing required ones, and arguments whose JSON type (or `enum` value) the schema doesn't
+/// allow — every problem, not the first. A property without a `type` (a free JSON value, a
+/// `$ref`) is taken as given. What the tool checks beyond its schema (one selector of
+/// several, a value range) shows only when it runs.
+pub(crate) fn argument_problems(
+    tool: &str,
+    schema: &serde_json::Map<String, Value>,
+    args: &serde_json::Map<String, Value>,
+) -> Vec<String> {
+    fn type_name(value: &Value) -> &'static str {
+        match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(number) if number.is_i64() || number.is_u64() => "integer",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        }
+    }
+    fn allows(schema: &Value, value: &Value) -> Option<String> {
+        let actual = type_name(value);
+        let types: Vec<&str> = match schema.get("type") {
+            Some(Value::String(name)) => vec![name.as_str()],
+            Some(Value::Array(names)) => names.iter().filter_map(Value::as_str).collect(),
+            _ => return None,
+        };
+        let fits = types
+            .iter()
+            .any(|expected| *expected == actual || (*expected == "number" && actual == "integer"));
+        if !fits {
+            // `null` is how an optional argument's schema says "may be left out".
+            let expected: Vec<&str> = types.into_iter().filter(|name| *name != "null").collect();
+            return Some(format!("is {actual}, expected {}", expected.join(" or ")));
+        }
+        if let Some(Value::Array(options)) = schema.get("enum")
+            && !options.contains(value)
+        {
+            return Some(format!(
+                "is {value}, expected one of {}",
+                options
+                    .iter()
+                    .map(Value::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if let (Value::Array(items), Some(item_schema)) = (value, schema.get("items")) {
+            for (index, item) in items.iter().enumerate() {
+                if let Some(problem) = allows(item_schema, item) {
+                    return Some(format!("[{index}] {problem}"));
+                }
+            }
+        }
+        None
+    }
+    let mut problems = Vec::new();
+    if let Some(message) = unknown_arguments(tool, schema, args) {
+        problems.push(message);
+    }
+    for name in schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if !args.contains_key(name) {
+            problems.push(format!("{tool}: missing required argument `{name}`"));
+        }
+    }
+    if let Some(Value::Object(properties)) = schema.get("properties") {
+        for (name, value) in args {
+            if let Some(problem) = properties
+                .get(name)
+                .and_then(|schema| allows(schema, value))
+            {
+                problems.push(format!("{tool}: `{name}` {problem}"));
+            }
+        }
+    }
+    problems
 }
 
 /// The `entities_on_screen` tool's parameters.
@@ -152,11 +244,15 @@ pub struct EntitiesOnScreenParams {
 pub struct UiTreeParams {
     /// Only dump interactive rows (the "find the button" read).
     pub clickable_only: Option<bool>,
-    /// Only rows whose text contains this substring (case-insensitive).
+    /// Only rows whose text, value or name contains this substring (case-insensitive).
     pub text_contains: Option<String>,
     /// Force a full dump. By default a re-read answers `{unchanged: true}` (nodes omitted) or
     /// `{diff: {added, removed, changed}}` against the last dump you were shown.
     pub refresh: Option<bool>,
+    /// Also list rows scrolled out of view, marked `scrolled_out` (above | below | left |
+    /// right; their rect is where they would be — not clickable there), and give rows in a
+    /// scroll area its `scroll_area` {entity, rect}. click_node scroll_into_view reaches them.
+    pub include_hidden: Option<bool>,
 }
 
 /// The `wait_until` tool's parameters. Conditions: `path` + `equals` (a dot-separated key path
@@ -165,7 +261,7 @@ pub struct UiTreeParams {
 /// required.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct WaitUntilParams {
-    /// `game_state`, `game_ui`, or `world`.
+    /// `game_state`, `ui_tree`, or `world`.
     pub source: String,
     /// world: the entity, with `component`.
     pub entity: Option<u64>,
@@ -178,12 +274,12 @@ pub struct WaitUntilParams {
     /// world: step up to this many frames instead of waiting in real time (1..=3600; ends
     /// paused).
     pub max_frames: Option<u32>,
-    /// game_state/game_ui: dot path into the payload (`player.hp`); world: reflect path
+    /// game_state/ui_tree: dot path into the payload (`player.hp`); world: reflect path
     /// (`.translation.y`). Omitted = the whole value.
     pub path: Option<String>,
     /// The value to compare with (numbers compare numerically).
     pub equals: Option<serde_json::Value>,
-    /// game_ui: any node's text contains this (case-insensitive).
+    /// ui_tree: any node's text contains this (case-insensitive).
     pub text_contains: Option<String>,
     /// Poll interval, ms (200; 50..=2000).
     pub interval_ms: Option<u64>,
@@ -207,10 +303,11 @@ pub(crate) fn plan_wait(
 ) -> Result<(&'static str, WaitCondition), ErrorData> {
     let source_method = match source {
         "game_state" => "state",
-        "game_ui" => "ui",
+        // The tool's name; `game_ui` is the older spelling (review_0004 D01).
+        "ui_tree" | "game_ui" => "ui",
         other => {
             return Err(ErrorData::invalid_params(
-                format!("unknown source {other:?} (expected game_state|game_ui)"),
+                format!("unknown source {other:?} (expected game_state|ui_tree|world)"),
                 None,
             ));
         }
@@ -223,9 +320,9 @@ pub(crate) fn plan_wait(
                 None,
             ));
         }
-        (Some(_), None) if source != "game_ui" => {
+        (Some(_), None) if source_method != "ui" => {
             return Err(ErrorData::invalid_params(
-                "text_contains only applies to source game_ui (use path+equals for game_state)",
+                "text_contains only applies to source ui_tree (use path+equals for game_state)",
                 None,
             ));
         }
@@ -234,7 +331,7 @@ pub(crate) fn plan_wait(
         (None, Some(expected)) => WaitCondition::PathEquals(path.unwrap_or_default(), expected),
         (None, None) => {
             return Err(ErrorData::invalid_params(
-                "provide path+equals, or text_contains (game_ui only)",
+                "provide path+equals, or text_contains (ui_tree only)",
                 None,
             ));
         }
@@ -263,13 +360,113 @@ pub struct ClickNodeParams {
     /// Case-insensitive substring of the node's text (buttons aggregate their label, so
     /// `"Connect"` matches the Connect button's row).
     pub text_contains: Option<String>,
-    /// The node's entity id, as `game/ui` dumps it.
+    /// The node's entity id, as ui_tree lists it.
     pub entity: Option<u64>,
-    /// The node's exact `[x, y, w, h]` rect, as a previous `game/ui` dump reported it.
+    /// The node's exact `[x, y, w, h]` rect, as ui_tree reported it.
     pub rect: Option<Vec<f64>>,
+    /// Where in the node to click, as fractions of its visible rect: `[0, 0]` its top-left,
+    /// `[1, 1]` its bottom-right; default `[0.5, 0.5]`, the center. A slider at 80%:
+    /// `[0.8, 0.5]`.
+    pub at: Option<Vec<f64>>,
+    /// When the node is scrolled out of its scroll area (or cut by it), wheel that area —
+    /// real input, as a person would — until it is in view, then click. Fails naming the area
+    /// if it never comes into view.
+    pub scroll_into_view: Option<bool>,
+    /// Drag instead of click: press at `at`, move to this point (fractions of the same rect)
+    /// in steps, release there — a slider's thumb or track to 80%: `at` its thumb or
+    /// `[0.5, 0.5]`, `drag_to` `[0.8, 0.5]`. Bevy's sliders take a click on the track as the
+    /// start of a drag (`TrackClick::Drag`, the default), so a click alone doesn't move them.
+    pub drag_to: Option<Vec<f64>>,
+    /// After the click, wait for this (wait_until's condition: `{source: game_state|ui_tree,
+    /// path, equals}` or `{source: ui_tree, text_contains}`, `timeout_ms` (5000)); the answer
+    /// carries `waited: {met, elapsed_ms, last}`.
+    pub wait_for: Option<serde_json::Value>,
     /// Milliseconds between move→press→release so bevy's per-frame hover/click processing
     /// sees each step. Default 50, clamped 0..=1000.
     pub step_delay_ms: Option<u64>,
+}
+
+/// `click_node`'s `at`, checked: two fractions in 0..=1.
+pub(crate) fn click_fraction(at: Option<&[f64]>) -> Result<[f64; 2], ErrorData> {
+    match at {
+        None => Ok([0.5, 0.5]),
+        Some(&[fx, fy]) if (0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy) => Ok([fx, fy]),
+        Some(other) => Err(ErrorData::invalid_params(
+            format!("at: {other:?} must be [fx, fy], each in 0..=1 (fractions of the node's rect)"),
+            None,
+        )),
+    }
+}
+
+/// `click_node`'s `wait_for`, checked: the poll source, the condition and the timeout (ms).
+pub(crate) fn plan_click_wait(
+    wait: &Value,
+) -> Result<(&'static str, WaitCondition, u64), ErrorData> {
+    let object = wait.as_object().ok_or_else(|| {
+        ErrorData::invalid_params(
+            "wait_for must be an object like wait_until's arguments",
+            None,
+        )
+    })?;
+    for key in object.keys() {
+        if !["source", "path", "equals", "text_contains", "timeout_ms"].contains(&key.as_str()) {
+            return Err(ErrorData::invalid_params(
+                format!(
+                    "wait_for: unknown field `{key}` (source, path, equals, text_contains, \
+                     timeout_ms; for a world value use wait_until)"
+                ),
+                None,
+            ));
+        }
+    }
+    let source = object
+        .get("source")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            ErrorData::invalid_params("wait_for: missing source (game_state | ui_tree)", None)
+        })?;
+    let (method, condition) = plan_wait(
+        source,
+        object
+            .get("path")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        object.get("equals").cloned(),
+        object.get("text_contains").and_then(Value::as_str),
+    )
+    .map_err(|err| ErrorData::invalid_params(format!("wait_for: {}", err.message), None))?;
+    let timeout = object
+        .get("timeout_ms")
+        .map(|value| {
+            value.as_u64().ok_or_else(|| {
+                ErrorData::invalid_params("wait_for: timeout_ms must be a whole number", None)
+            })
+        })
+        .transpose()?
+        .unwrap_or(5000);
+    Ok((method, condition, timeout))
+}
+
+fn source_is_ui(wait: Option<&Value>) -> bool {
+    matches!(
+        wait.and_then(|wait| wait.get("source"))
+            .and_then(Value::as_str),
+        Some("ui_tree" | "game_ui")
+    )
+}
+
+/// The point `at` (fractions) of a `[x, y, w, h]` rect, kept a pixel inside it.
+pub(crate) fn point_in(rect: [f64; 4], [fx, fy]: [f64; 2]) -> [f64; 2] {
+    let [x, y, w, h] = rect;
+    let inside = |start: f64, size: f64, fraction: f64| {
+        let point = start + size * fraction;
+        if size >= 2.0 {
+            point.clamp(start + 0.5, start + size - 0.5)
+        } else {
+            start + size / 2.0
+        }
+    };
+    [inside(x, w, fx), inside(y, h, fy)]
 }
 
 /// `click_node`'s selector: exactly one of the three.
@@ -322,16 +519,29 @@ impl ClickSelector {
     }
 }
 
-/// The first clickable node in a `game/ui` dump that the selector matches (dump order =
-/// back-to-front), and its rect's center in pointer-pixel space.
+/// The first clickable node in a UI dump that the selector matches (dump order =
+/// back-to-front), and its rect's center in pointer-pixel space: what the fuzz glue checks;
+/// `click_node` uses [`find_click_node`] and its `at`.
+#[cfg(feature = "fuzzing")]
 pub(crate) fn find_click_target<'a>(
     dump: &'a Value,
     selector: &ClickSelector,
 ) -> Result<(&'a Value, [f64; 2]), ErrorData> {
+    let (node, [x, y, w, h]) = find_click_node(dump, selector)?;
+    Ok((node, [x + w / 2.0, y + h / 2.0]))
+}
+
+/// The first clickable node in a UI dump that the selector matches, and its rect. A row the
+/// dump marks `scrolled_out` (an `include_hidden` read) is found too: the caller scrolls it
+/// into view before clicking.
+pub(crate) fn find_click_node<'a>(
+    dump: &'a Value,
+    selector: &ClickSelector,
+) -> Result<(&'a Value, [f64; 4]), ErrorData> {
     let nodes = dump
         .get("nodes")
         .and_then(Value::as_array)
-        .ok_or_else(|| ErrorData::internal_error("game/ui returned no nodes array", None))?;
+        .ok_or_else(|| ErrorData::internal_error("the UI read returned no nodes array", None))?;
     let node = nodes
         .iter()
         .find(|node| {
@@ -341,9 +551,9 @@ pub(crate) fn find_click_target<'a>(
             ErrorData::internal_error(
                 match selector {
                     ClickSelector::Text(needle) => format!(
-                        "no clickable node with text, value or name containing {needle:?} — call ui_tree and pick from the clickable rows (clickable_only:true keeps this read small)"
+                        "no clickable node with text, value or name containing {needle:?} — call ui_tree and pick from the clickable rows (clickable_only:true keeps this read small); a row scrolled out of view: pass scroll_into_view: true"
                     ),
-                    _ => "no clickable node matches — call ui_tree and pick from the clickable rows".to_owned(),
+                    _ => "no clickable node matches — call ui_tree and pick from the clickable rows; a row scrolled out of view: pass scroll_into_view: true".to_owned(),
                 },
                 None,
             )
@@ -359,7 +569,7 @@ pub(crate) fn find_click_target<'a>(
             None,
         ));
     };
-    Ok((node, [x + w / 2.0, y + h / 2.0]))
+    Ok((node, [x, y, w, h]))
 }
 
 /// Whether the pointer is over `node`, per a `game/ui` dump taken after moving onto it: the
@@ -414,6 +624,10 @@ pub struct TypeTextParams {
     /// Backspace; capitals
     /// and symbols hold Shift as a person would on a US layout.
     pub text: String,
+    /// `true`: empty the focused field first, as a person would (Ctrl+A, Backspace; then, if
+    /// ui_tree still shows a value, Ctrl+End and a Backspace per character). `text` may then
+    /// be empty.
+    pub clear: Option<bool>,
 }
 
 /// The `find_entities` tool's parameters — all optional.
@@ -597,9 +811,9 @@ pub(crate) fn plan_sequence(
 /// The `game_assert` tool's parameters.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct AssertParams {
-    /// Expectations, each `{"source": "game_state"|"game_ui", "path": "dot.separated.key",
+    /// Expectations, each `{"source": "game_state"|"ui_tree", "path": "dot.separated.key",
     /// "op": "eq"|"ne"|"gt"|"gte"|"lt"|"lte"|"exists"|"text_contains", "value": …}`.
-    /// `text_contains` (game_ui) checks any node's text, case-insensitive; numbers compare
+    /// `text_contains` (ui_tree) checks any node's text, case-insensitive; numbers compare
     /// numerically.
     pub expectations: Vec<serde_json::Value>,
 }
@@ -626,10 +840,14 @@ pub(crate) fn assert_sources(
             Some("game_ui") => {
                 sources.insert("game_ui");
             }
+            // The tool's name; `game_ui` is the older spelling (review_0004 D01).
+            Some("ui_tree") => {
+                sources.insert("ui_tree");
+            }
             other => {
                 return Err(ErrorData::invalid_params(
                     format!(
-                        "expectation {idx}: unknown source {} (expected game_state|game_ui)",
+                        "expectation {idx}: unknown source {} (expected game_state|ui_tree)",
                         other.map_or("(missing)".to_owned(), |source| format!("{source:?}"))
                     ),
                     None,
@@ -667,7 +885,7 @@ pub(crate) fn evaluate_expectations(
         let Some(payload) = payloads.get(source) else {
             failures.push(json!({
                 "expectation": expectation,
-                "error": format!("source {source:?} was not fetched (expected game_state|game_ui)"),
+                "error": format!("source {source:?} was not fetched (expected game_state|ui_tree)"),
             }));
             continue;
         };
@@ -787,8 +1005,9 @@ impl HarnessClient {
         self
     }
 
-    /// One method call: its result, or the error as text naming the method, the JSON-RPC
-    /// code and the message.
+    /// One method call: its result, or the error as the text an agent reads: the method's
+    /// message (and its `data`, when it has some). Never the internal method name or the
+    /// JSON-RPC code: an agent knows only tools (review_0004 D01).
     pub async fn call(
         &self,
         method: &str,
@@ -799,13 +1018,16 @@ impl HarnessClient {
             .send_as(method, Some(params), self.origin.clone());
         match tokio::time::timeout(CALL_TIMEOUT, answer.recv()).await {
             Err(_) => Err(format!(
-                "the app did not answer {method} within {} s (frozen, paused in a debugger, \
-                 or blocked in a long load?)",
+                "the app did not answer within {} s (frozen, paused in a debugger, or blocked \
+                 in a long load?)",
                 CALL_TIMEOUT.as_secs()
             )),
-            Ok(Err(_)) => Err(format!("{method}: the app stopped before answering")),
+            Ok(Err(_)) => Err("the app stopped before answering".to_owned()),
             Ok(Ok(Ok(result))) => Ok(result),
-            Ok(Ok(Err(error))) => Err(format!("error from {method}: {error}")),
+            Ok(Ok(Err(error))) => Err(match &error.data {
+                Some(data) => format!("{} ({data})", error.message),
+                None => error.message,
+            }),
         }
     }
 }
@@ -1134,6 +1356,11 @@ pub struct GamepadInputParams {
     /// `button`: `true` to press (default), `false` to release. Held until you explicitly
     /// release it — this is level-triggered like a real controller, not duration-based.
     pub pressed: Option<bool>,
+    /// `true`: press, hold `hold_frames` frames, release — a tap in one call (answers once
+    /// it is released). Without it a press is held until you release it.
+    pub tap: Option<bool>,
+    /// With `tap`: frames to hold (default 2, 1..=600).
+    pub hold_frames: Option<u32>,
     /// `axis`: one of the 6 standard `GamepadAxis` names (`LeftStickX`, `LeftStickY`, `LeftZ`,
     /// `RightStickX`, `RightStickY`, `RightZ`).
     pub axis: Option<String>,
@@ -1141,7 +1368,7 @@ pub struct GamepadInputParams {
     pub value: Option<f64>,
 }
 
-/// The `keyboard_input` tool's parameters — see `game/keyboard`'s doc comment.
+/// The `keyboard_input` tool's parameters — see `brp::keyboard_method`'s doc comment.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct KeyboardInputParams {
     /// `true` to release every currently-pressed key, ignoring `key`/`pressed`.
@@ -1152,9 +1379,14 @@ pub struct KeyboardInputParams {
     /// `true` to press (default), `false` to release. Held until you explicitly release it —
     /// level-triggered like a real key, not duration-based.
     pub pressed: Option<bool>,
+    /// `true`: press, hold `hold_frames` frames, release — a tap in one call (answers once
+    /// it is released). Without it a press is held until you release it.
+    pub tap: Option<bool>,
+    /// With `tap`: frames to hold (default 2, 1..=600).
+    pub hold_frames: Option<u32>,
 }
 
-/// The `mouse_input` tool's parameters — see `game/mouse`'s doc comment for the
+/// The `mouse_input` tool's parameters — see `brp::mouse_method`'s doc comment for the
 /// full design (why cursor motion/clicks go through `bevy_picking`'s real event pipeline).
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct MouseInputParams {
@@ -1164,19 +1396,40 @@ pub struct MouseInputParams {
     pub button: Option<String>,
     /// `button`: `true` to press (default), `false` to release. Held until released.
     pub pressed: Option<bool>,
+    /// `true`: press, hold `hold_frames` frames, release — a tap in one call (answers once
+    /// it is released). Without it a press is held until you release it.
+    pub tap: Option<bool>,
+    /// With `tap`: frames to hold (default 2, 1..=600).
+    pub hold_frames: Option<u32>,
     /// `motion`: relative X delta this call. `move_to`: absolute X in the screenshot pixel
     /// space. `wheel`: horizontal scroll amount.
     pub x: Option<f64>,
     /// `motion`: relative Y delta this call. `move_to`: absolute Y. `wheel`: vertical scroll
     /// amount (most wheels only use this one).
     pub y: Option<f64>,
-    /// `motion`: alias for `x` (relative dx) — either name works, `dx`/`dy` mirror the BRP
-    /// method's own param names exactly.
+    /// `motion`: alias for `x` (relative dx) — either name works.
     pub dx: Option<f64>,
     /// `motion`: alias for `y` (relative dy).
     pub dy: Option<f64>,
     /// `wheel`: `Line` (default, one detent per unit) or `Pixel` (raw pixel scroll).
     pub unit: Option<String>,
+}
+
+/// A device call's params with `pressed` (when given) and `tap`/`hold_frames` (when given)
+/// filled in; the method checks them.
+fn with_tap(mut params: Value, tap: Option<bool>, hold_frames: Option<u32>) -> Value {
+    if params.get("pressed") == Some(&Value::Null) {
+        params
+            .as_object_mut()
+            .map(|object| object.remove("pressed"));
+    }
+    if let Some(tap) = tap {
+        params["tap"] = json!(tap);
+    }
+    if let Some(frames) = hold_frames {
+        params["hold_frames"] = json!(frames);
+    }
+    params
 }
 
 /// The MCP tool surface — every tool is a thin proxy to a BRP method over loopback HTTP; all
@@ -1311,11 +1564,7 @@ pub(crate) fn unknown_arguments(
         if unknown.len() == 1 { "" } else { "s" },
         names(&unknown)
     );
-    let nearest = known
-        .iter()
-        .map(|name| (edit_distance(first, name), *name))
-        .filter(|(distance, name)| *distance <= 2.max(name.len() / 4))
-        .min();
+    let nearest = nearest_name(first, &known);
     if let Some((_, name)) = nearest {
         message.push_str(&format!(" — did you mean `{name}`?"));
     }
@@ -1325,6 +1574,32 @@ pub(crate) fn unknown_arguments(
         message.push_str(&format!("; {tool} takes {}", names(&known)));
     }
     Some(message)
+}
+
+/// The declared name an agent most likely meant by `given`: one that contains it or that it
+/// contains, as a word (`text` → `text_contains`, `debug_view` → `debug_views`), else the
+/// nearest by edit distance within a quarter of its length (at least 2). Containment comes
+/// first: `text` is as near `rect` by edits as it is a prefix of `text_contains`.
+pub(crate) fn nearest_name<'a>(given: &str, known: &[&'a str]) -> Option<(usize, &'a str)> {
+    let given_lower = given.to_lowercase();
+    let contained = known
+        .iter()
+        .filter(|name| {
+            let name = name.to_lowercase();
+            given_lower.len() >= 3
+                && (name.starts_with(&given_lower)
+                    || given_lower.starts_with(&name)
+                    || name.split('_').any(|word| word == given_lower))
+        })
+        .min_by_key(|name| name.len().abs_diff(given.len()));
+    if let Some(name) = contained {
+        return Some((0, name));
+    }
+    known
+        .iter()
+        .map(|name| (edit_distance(given, name), *name))
+        .filter(|(distance, name)| *distance <= 2.max(name.len() / 4))
+        .min()
 }
 
 /// Levenshtein distance over chars (argument names are short).
@@ -1462,6 +1737,263 @@ impl GameTools {
             .call(method, params)
             .await
             .map_err(|err| rmcp::ErrorData::internal_error(err, None))
+    }
+
+    /// `wait_until`'s poll for a `game_state` / `ui_tree` condition: `{met, attempts,
+    /// elapsed_ms, last}` (and the paused note when it ends unmet).
+    async fn poll_until(
+        &self,
+        source_method: &str,
+        condition: &WaitCondition,
+        interval_ms: u64,
+        timeout_ms: u64,
+    ) -> Result<Value, ErrorData> {
+        let interval = std::time::Duration::from_millis(interval_ms.clamp(50, 2000));
+        let deadline = std::time::Instant::now()
+            + std::time::Duration::from_millis(timeout_ms.clamp(100, 60_000));
+        let mut attempts = 0u32;
+        let started = std::time::Instant::now();
+        loop {
+            attempts += 1;
+            let fetch_params = match &condition {
+                WaitCondition::UiText(needle) => {
+                    json!({"text_contains": needle, "peek": true})
+                }
+                _ => json!({}),
+            };
+            let payload = self.brp(&self.method(source_method), fetch_params).await?;
+            let met = wait_met(condition, &payload);
+            if met || std::time::Instant::now() >= deadline {
+                let mut response = json!({
+                    "met": met,
+                    "attempts": attempts,
+                    "elapsed_ms": started.elapsed().as_millis() as u64,
+                    "last": payload,
+                });
+                if !met {
+                    self.note_paused(&mut response).await;
+                }
+                return Ok(response);
+            }
+            tokio::time::sleep(interval).await;
+        }
+    }
+
+    /// Wheels `node`'s scroll area until it is in view (not `scrolled_out`, not `clipped`)
+    /// and answers it as the UI now shows it, with the wheel lines it took. Real input: the
+    /// pointer goes over the area and the wheel turns, so a recording replays it. A turn that
+    /// overshoots (the row went from below to above) switches to 24 px turns.
+    async fn scroll_into_view(&self, mut node: Value) -> Result<(Value, [f64; 4], u32), ErrorData> {
+        const MAX_TURNS: u32 = 80;
+        let rect_of = |node: &Value| -> Option<[f64; 4]> {
+            let rect: Vec<f64> = node
+                .get("rect")?
+                .as_array()?
+                .iter()
+                .map(Value::as_f64)
+                .collect::<Option<_>>()?;
+            rect.try_into().ok()
+        };
+        let entity = node
+            .get("entity")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| ErrorData::internal_error("the node has no entity id", None))?;
+        let mut turns = 0u32;
+        let mut fine = false;
+        let mut last_direction = 0.0f64;
+        let mut stuck = 0u32;
+        loop {
+            let rect = rect_of(&node)
+                .ok_or_else(|| ErrorData::internal_error("the node has no rect", None))?;
+            let side = node.get("scrolled_out").and_then(Value::as_str);
+            let clipped = node.get("clipped") == Some(&json!(true));
+            let area = node.get("scroll_area").and_then(rect_of);
+            if side.is_none() && (!clipped || area.is_none()) {
+                return Ok((node, rect, turns));
+            }
+            let Some(area) = area else {
+                return Err(ErrorData::internal_error(
+                    format!(
+                        "not clicked: the node is scrolled out ({side:?}) and no scroll area holds it"
+                    ),
+                    None,
+                ));
+            };
+            // Wheel up (+1) when the node is above, or cut at the area's top; down otherwise.
+            let [ax, ay, aw, ah] = area;
+            let [_, ny, _, nh] = rect;
+            let (dx, dy) = match side {
+                Some("above") => (0.0, 1.0),
+                Some("below") => (0.0, -1.0),
+                Some("left") => (1.0, 0.0),
+                Some("right") => (-1.0, 0.0),
+                _ if ny <= ay + 0.5 => (0.0, 1.0),
+                _ if ny + nh >= ay + ah - 0.5 => (0.0, -1.0),
+                // Cut at a side: horizontal.
+                _ if rect[0] <= ax + 0.5 => (1.0, 0.0),
+                _ => (-1.0, 0.0),
+            };
+            let direction = dx + dy * 2.0;
+            if last_direction != 0.0 && direction == -last_direction {
+                fine = true;
+            }
+            last_direction = direction;
+            if turns >= MAX_TURNS || stuck >= 3 {
+                if side.is_none() {
+                    // As far as it scrolls: cut, but on screen.
+                    return Ok((node, rect, turns));
+                }
+                return Err(ErrorData::internal_error(
+                    format!(
+                        "not clicked: {turns} wheel turns over the scroll area at {area:?} didn't \
+                         bring the node into view (still {}). Node: {node}",
+                        side.unwrap_or("cut")
+                    ),
+                    None,
+                ));
+            }
+            let center = json!({"input": "move_to", "x": ax + aw / 2.0, "y": ay + ah / 2.0});
+            self.brp(&self.method("mouse"), center).await?;
+            let wheel = if fine {
+                json!({"input": "wheel", "x": dx * 24.0, "y": dy * 24.0, "unit": "Pixel"})
+            } else {
+                json!({"input": "wheel", "x": dx, "y": dy, "unit": "Line"})
+            };
+            self.brp(&self.method("mouse"), wheel).await?;
+            turns += 1;
+            let since = self.frame().await?;
+            self.wait_frames(since, 2).await?;
+            let dump = self
+                .brp(
+                    &self.method("ui"),
+                    json!({"peek": true, "include_hidden": true}),
+                )
+                .await?;
+            let (found, _) = find_click_node(&dump, &ClickSelector::Entity(entity))?;
+            let found = found.clone();
+            stuck = if rect_of(&found) == Some(rect) {
+                stuck + 1
+            } else {
+                0
+            };
+            node = found;
+        }
+    }
+
+    /// Empties the focused text field with key presses (review_0004 D08): Ctrl+A and
+    /// Backspace, then — when the UI still shows a value — Ctrl+End and one Backspace per
+    /// character. Answers `true` when the field reads empty after, `"unverified"` when no
+    /// focused row with a value is in the UI dump (a game's own field).
+    async fn clear_focused_field(&self) -> Result<Value, ErrorData> {
+        self.chord("ControlLeft", "KeyA").await?;
+        self.brp(&self.method("type"), json!({"text": "\u{8}"}))
+            .await?;
+        let since = self.frame().await?;
+        self.wait_frames(since, 2).await?;
+        let Some(left) = self.focused_value().await? else {
+            return Ok(json!("unverified"));
+        };
+        let count = left.chars().count();
+        if count == 0 {
+            return Ok(json!(true));
+        }
+        if count > crate::brp::MAX_TYPE_CHARS {
+            return Err(ErrorData::internal_error(
+                format!(
+                    "the field holds {count} characters; clearing it needs at most {}",
+                    crate::brp::MAX_TYPE_CHARS
+                ),
+                None,
+            ));
+        }
+        self.chord("ControlLeft", "End").await?;
+        self.brp(&self.method("type"), json!({"text": "\u{8}".repeat(count)}))
+            .await?;
+        let since = self.frame().await?;
+        self.wait_frames(since, 2).await?;
+        match self.focused_value().await? {
+            Some(rest) if !rest.is_empty() => Err(ErrorData::internal_error(
+                format!("couldn't clear the focused field: it still reads {rest:?}"),
+                None,
+            )),
+            _ => Ok(json!(true)),
+        }
+    }
+
+    /// Holds `modifier`, taps `key`, lets go of `modifier`, a frame apart each, so the game
+    /// sees the modifier down when the key goes down.
+    async fn chord(&self, modifier: &str, key: &str) -> Result<(), ErrorData> {
+        self.brp(
+            &self.method("keyboard"),
+            json!({"key": modifier, "pressed": true}),
+        )
+        .await?;
+        let since = self.frame().await?;
+        self.wait_frames(since, 1).await?;
+        let tapped = self
+            .brp(
+                &self.method("keyboard"),
+                json!({"key": key, "tap": true, "hold_frames": 1}),
+            )
+            .await;
+        self.after_tap(tapped.as_ref().unwrap_or(&Value::Null))
+            .await?;
+        self.brp(
+            &self.method("keyboard"),
+            json!({"key": modifier, "pressed": false}),
+        )
+        .await?;
+        let since = self.frame().await?;
+        self.wait_frames(since, 1).await?;
+        tapped.map(|_| ())
+    }
+
+    /// The focused UI row's `value` as text, if the UI dump has a focused row with one.
+    async fn focused_value(&self) -> Result<Option<String>, ErrorData> {
+        let dump = self.brp(&self.method("ui"), json!({"peek": true})).await?;
+        Ok(dump
+            .get("nodes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|row| row.get("focused") == Some(&json!(true)))
+            .and_then(|row| row.get("value"))
+            .and_then(Value::as_str)
+            .map(str::to_owned))
+    }
+
+    /// After a device call: a tap answers once its release has run, so the next read sees the
+    /// key or button up again.
+    async fn after_tap(&self, result: &Value) -> Result<(), ErrorData> {
+        let Some(frames) = result
+            .get("tap")
+            .and_then(|tap| tap.get("hold_frames"))
+            .and_then(Value::as_u64)
+        else {
+            return Ok(());
+        };
+        let since = self.frame().await?;
+        // The release is written `frames` frames after the press and applied the frame after.
+        self.wait_frames(since, frames + 2).await
+    }
+
+    /// A wait that ended unmet on a paused game says so: nothing that reads game time moves
+    /// while it is paused, and `step_frames` always leaves it paused (review_0004 D05).
+    async fn note_paused(&self, response: &mut Value) {
+        let paused = self
+            .brp(&self.method("time"), json!({"action": "status"}))
+            .await
+            .ok()
+            .and_then(|status| status.get("paused").and_then(Value::as_bool))
+            .unwrap_or(false);
+        if paused {
+            response["paused"] = json!(true);
+            response["note"] = json!(
+                "the game is paused, so nothing that reads game time moved: resume it with \
+                 time_control {\"action\":\"resume\"}, or step it (step_frames, or wait_until \
+                 source world with max_frames)"
+            );
+        }
     }
 
     fn text_result(result: serde_json::Value) -> Result<CallToolResult, ErrorData> {
@@ -1632,19 +2164,120 @@ impl GameTools {
         Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
     }
 
-    /// Pre-flight check for a sequence of intended BRP calls. Params: `calls` — a list of bare
-    /// method names or `{method, params}` objects. Reports per call whether it would pass, and
-    /// for unknown methods or methods with a declared, currently-unmet precondition, why.
-    /// Use this to plan a multi-step flow and catch state-machine mistakes cheaply.
+    /// Checks a plan of tool calls without running any (review_0004 D02/G04): per call, that
+    /// the tool exists (else the nearest names), that it is listed this session (else the
+    /// `enable_tools` group to list it), that its arguments fit its schema
+    /// ([`argument_problems`]), and that its declared precondition holds now (a screenshot
+    /// needs rendering; a host's own). Answers in tool names only.
     #[rmcp::tool(description = descriptions::PLAN_CHECK)]
     async fn plan_check(
         &self,
         Parameters(PlanCheckParams { calls }): Parameters<PlanCheckParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let result = self
-            .brp(&self.method("plan_check"), json!({ "calls": calls }))
-            .await?;
-        Self::text_result(result)
+        let listed = self
+            .listed
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let names: Vec<String> = self
+            .router
+            .list_all()
+            .into_iter()
+            .map(|tool| tool.name.to_string())
+            .collect();
+        let no_arguments = serde_json::Map::new();
+        let mut results = Vec::with_capacity(calls.len());
+        // Index into `results` → the precondition check sent for it.
+        let mut preconditions: Vec<(usize, Value)> = Vec::new();
+        for call in &calls {
+            let (name, arguments) = match call {
+                Value::String(name) => (name.clone(), None),
+                Value::Object(object) => match object.get("tool").and_then(Value::as_str) {
+                    Some(name) => (name.to_owned(), object.get("arguments")),
+                    None => {
+                        results.push(json!({
+                            "call": call, "ok": false,
+                            "problems": ["each call is a tool name or {tool, arguments}"],
+                        }));
+                        continue;
+                    }
+                },
+                _ => {
+                    results.push(json!({
+                        "call": call, "ok": false,
+                        "problems": ["each call is a tool name or {tool, arguments}"],
+                    }));
+                    continue;
+                }
+            };
+            let mut entry = json!({"tool": name});
+            let Some(tool) = self.router.get(&name) else {
+                let known: Vec<&str> = names.iter().map(String::as_str).collect();
+                entry["ok"] = json!(false);
+                entry["problems"] = json!([match nearest_name(&name, &known) {
+                    Some((_, known)) => format!("no tool {name:?} — did you mean `{known}`?"),
+                    None => format!("no tool {name:?}"),
+                }]);
+                results.push(entry);
+                continue;
+            };
+            let mut problems = Vec::new();
+            match arguments {
+                None => {}
+                Some(Value::Object(args)) => {
+                    problems.extend(argument_problems(&name, &tool.input_schema, args));
+                }
+                Some(other) => problems.push(format!("arguments must be an object, not {other}")),
+            }
+            if play::builtin_tools().any(|builtin| builtin == name)
+                && !listed.contains(&name)
+                && let Some((group, _, _)) = play::TOOL_GROUPS
+                    .iter()
+                    .find(|(_, _, tools)| tools.contains(&name.as_str()))
+            {
+                entry["listed"] = json!(false);
+                entry["note"] = json!(format!(
+                    "not listed yet: enable_tools {{\"groups\": [\"{group}\"]}} lists it (calls work either way)"
+                ));
+            }
+            entry["ok"] = json!(problems.is_empty());
+            if !problems.is_empty() {
+                entry["problems"] = json!(problems);
+            } else {
+                let args = match arguments {
+                    Some(Value::Object(args)) => Value::Object(args.clone()),
+                    _ => Value::Object(no_arguments.clone()),
+                };
+                preconditions.push((
+                    results.len(),
+                    json!({"method": self.method(&name), "params": args}),
+                ));
+            }
+            results.push(entry);
+        }
+        if !preconditions.is_empty() {
+            let checks: Vec<Value> = preconditions
+                .iter()
+                .map(|(_, check)| check.clone())
+                .collect();
+            let answer = self
+                .brp(&self.method("plan_check"), json!({"calls": checks}))
+                .await?;
+            let answered = answer["calls"].as_array().cloned().unwrap_or_default();
+            for ((index, _), check) in preconditions.iter().zip(answered) {
+                // A tool with no method of its own (click_node is several calls) or no declared
+                // precondition passes: there's nothing to check before it runs.
+                if check["ok"] == json!(false)
+                    && let Some(reason) = check["reason"].as_str()
+                    && !reason.starts_with("unknown method")
+                {
+                    results[*index]["ok"] = json!(false);
+                    results[*index]["problems"] = json!([format!("can't run now: {reason}")]);
+                }
+            }
+        }
+        let all_ok = results.iter().all(|entry| entry["ok"] == json!(true));
+        Self::text_result(json!({"all_ok": all_ok, "calls": results}))
     }
 
     /// Server-side polling with a timeout: one call instead of a sleep/re-poll loop, so
@@ -1689,33 +2322,15 @@ impl GameTools {
         }
         let (source_method, condition) =
             plan_wait(&source, path, equals, text_contains.as_deref())?;
-        let interval = std::time::Duration::from_millis(interval_ms.unwrap_or(200).clamp(50, 2000));
-        let deadline = std::time::Instant::now()
-            + std::time::Duration::from_millis(timeout_ms.unwrap_or(10_000).clamp(100, 60_000));
-
-        let mut attempts = 0u32;
-        let started = std::time::Instant::now();
-        loop {
-            attempts += 1;
-            let fetch_params = match &condition {
-                WaitCondition::UiText(needle) => {
-                    json!({"text_contains": needle, "peek": true})
-                }
-                _ => json!({}),
-            };
-            let payload = self.brp(&self.method(source_method), fetch_params).await?;
-            let met = wait_met(&condition, &payload);
-            if met || std::time::Instant::now() >= deadline {
-                let response = json!({
-                    "met": met,
-                    "attempts": attempts,
-                    "elapsed_ms": started.elapsed().as_millis() as u64,
-                    "last": payload,
-                });
-                return Self::text_result(response);
-            }
-            tokio::time::sleep(interval).await;
-        }
+        let response = self
+            .poll_until(
+                source_method,
+                &condition,
+                interval_ms.unwrap_or(200),
+                timeout_ms.unwrap_or(10_000),
+            )
+            .await?;
+        Self::text_result(response)
     }
 
     /// Compound UI click: dump → match a clickable node → move the mocked pointer to its
@@ -1728,21 +2343,47 @@ impl GameTools {
             text_contains,
             entity,
             rect,
+            at,
+            scroll_into_view,
+            drag_to,
+            wait_for,
             step_delay_ms,
         }): Parameters<ClickNodeParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let selector = ClickSelector::from_params(text_contains, entity, rect)?;
+        let fraction = click_fraction(at.as_deref())?;
+        let drag = drag_to
+            .as_deref()
+            .map(|to| click_fraction(Some(to)))
+            .transpose()
+            .map_err(|error| {
+                ErrorData::invalid_params(error.message.replacen("at:", "drag_to:", 1), None)
+            })?;
+        // Checked before anything is pressed: a bad wait must not leave a click done and the
+        // call failed.
+        let wait = wait_for.as_ref().map(plan_click_wait).transpose()?;
+        let scroll = scroll_into_view == Some(true);
         let step_delay =
             std::time::Duration::from_millis(step_delay_ms.unwrap_or(50).clamp(0, 1000));
 
         // 1. Fresh full dump. `peek`: the agent never sees this read, so it must not count as
-        // seen for the unchanged suppression (see `game/ui`'s doc).
-        let dump = self.brp(&self.method("ui"), json!({"peek": true})).await?;
-        let (node, [x, y]) = find_click_target(&dump, &selector)?;
-        let node = node.clone();
+        // seen for the unchanged suppression (see `ui_dump_method`'s doc).
+        let dump = self
+            .brp(
+                &self.method("ui"),
+                json!({"peek": true, "include_hidden": scroll}),
+            )
+            .await?;
+        let (node, rect) = find_click_node(&dump, &selector)?;
+        let (node, rect, turns) = if scroll {
+            self.scroll_into_view(node.clone()).await?
+        } else {
+            (node.clone(), rect, 0)
+        };
+        let [x, y] = point_in(rect, fraction);
 
-        // 2. Move to the node's center. The rect is already in pointer-pixel space (the
-        // visible part of the node — a scroll area's clip applied).
+        // 2. Move to the point. The rect is already in pointer-pixel space (the visible part
+        // of the node — a scroll area's clip applied).
         let center = json!({"input": "move_to", "x": x, "y": y});
         self.brp(&self.method("mouse"), center).await?;
         tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(50))).await;
@@ -1769,6 +2410,22 @@ impl GameTools {
         )
         .await?;
         tokio::time::sleep(step_delay).await;
+        // A drag moves the held pointer in six steps, a frame or more apart, so bevy_picking
+        // sees a drag start and the motion.
+        let dragged = match drag {
+            Some(to) => {
+                let [tx, ty] = point_in(rect, to);
+                for step in 1..=6 {
+                    let t = f64::from(step) / 6.0;
+                    let point =
+                        json!({"input": "move_to", "x": x + (tx - x) * t, "y": y + (ty - y) * t});
+                    self.brp(&self.method("mouse"), point).await?;
+                    tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(20))).await;
+                }
+                Some([tx, ty])
+            }
+            None => None,
+        };
         self.brp(
             &self.method("mouse"),
             json!({"input": "button", "button": "Left", "pressed": false}),
@@ -1778,18 +2435,39 @@ impl GameTools {
         // before reading, or the post-click dump can predate the click's effect.
         tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(50))).await;
 
-        // 4. The post-click UI dump is the effect read — no extra call needed.
+        // 4. The wait, when asked for, then the UI after it all — the effect read.
+        let waited = match wait {
+            Some((source_method, condition, timeout_ms)) => Some(
+                self.poll_until(source_method, &condition, 100, timeout_ms)
+                    .await?,
+            ),
+            None => None,
+        };
         let post = self
             .brp(
                 &self.method("ui"),
                 json!({"refresh": true, "client": self.session}),
             )
             .await?;
-        let response = json!({
+        let mut response = json!({
             "clicked": true,
             "node": node,
+            "at": [x, y],
             "post_ui": post,
         });
+        if turns > 0 {
+            response["scrolled"] = json!({"wheel_turns": turns});
+        }
+        if let Some(to) = dragged {
+            response["dragged_to"] = json!(to);
+        }
+        if let Some(mut waited) = waited {
+            // `last` is the polled payload; for ui_tree it repeats `post_ui`.
+            if source_is_ui(wait_for.as_ref()) {
+                waited.as_object_mut().map(|object| object.remove("last"));
+            }
+            response["waited"] = waited;
+        }
         Self::text_result(response)
     }
 
@@ -1851,18 +2529,12 @@ impl GameTools {
         let sources = assert_sources(&expectations)?;
         let mut payloads = serde_json::Map::new();
         for source in &sources {
-            let fetch_params = if *source == "game_ui" {
-                json!({"peek": true})
-            } else {
-                json!({})
-            };
+            let ui = matches!(*source, "game_ui" | "ui_tree");
+            let fetch_params = if ui { json!({"peek": true}) } else { json!({}) };
             payloads.insert(
                 (*source).to_owned(),
-                self.brp(
-                    &self.method(if *source == "game_ui" { "ui" } else { "state" }),
-                    fetch_params,
-                )
-                .await?,
+                self.brp(&self.method(if ui { "ui" } else { "state" }), fetch_params)
+                    .await?,
             );
         }
 
@@ -1887,6 +2559,7 @@ impl GameTools {
             clickable_only,
             text_contains,
             refresh,
+            include_hidden,
         }): Parameters<UiTreeParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let mut params = json!({});
@@ -1903,6 +2576,9 @@ impl GameTools {
         if refresh == Some(true) {
             params["refresh"] = json!(true);
         }
+        if include_hidden == Some(true) {
+            params["include_hidden"] = json!(true);
+        }
         params["client"] = json!(self.session);
         let result = self.brp(&self.method("ui"), params).await?;
         Self::text_result(result)
@@ -1917,6 +2593,8 @@ impl GameTools {
             input,
             button,
             pressed,
+            tap,
+            hold_frames,
             axis,
             value,
         }): Parameters<GamepadInputParams>,
@@ -1926,7 +2604,11 @@ impl GameTools {
                 let button = button.ok_or_else(|| {
                     ErrorData::invalid_params("missing button for input=\"button\"", None)
                 })?;
-                json!({"input": "button", "button": button, "pressed": pressed.unwrap_or(true)})
+                with_tap(
+                    json!({"input": "button", "button": button, "pressed": pressed}),
+                    tap,
+                    hold_frames,
+                )
             }
             "axis" => {
                 let axis = axis.ok_or_else(|| {
@@ -1946,6 +2628,7 @@ impl GameTools {
             }
         };
         let result = self.brp(&self.method("gamepad"), params).await?;
+        self.after_tap(&result).await?;
         Self::text_result(result)
     }
 
@@ -1958,6 +2641,8 @@ impl GameTools {
             reset,
             key,
             pressed,
+            tap,
+            hold_frames,
         }): Parameters<KeyboardInputParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = if reset == Some(true) {
@@ -1966,9 +2651,10 @@ impl GameTools {
             let key = key.ok_or_else(|| {
                 ErrorData::invalid_params("missing key (or pass reset: true)", None)
             })?;
-            json!({"key": key, "pressed": pressed.unwrap_or(true)})
+            with_tap(json!({"key": key, "pressed": pressed}), tap, hold_frames)
         };
         let result = self.brp(&self.method("keyboard"), params).await?;
+        self.after_tap(&result).await?;
         Self::text_result(result)
     }
 
@@ -1981,6 +2667,8 @@ impl GameTools {
             input,
             button,
             pressed,
+            tap,
+            hold_frames,
             x,
             y,
             dx,
@@ -1988,12 +2676,22 @@ impl GameTools {
             unit,
         }): Parameters<MouseInputParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        if input != "button" && (tap.is_some() || hold_frames.is_some()) {
+            return Err(ErrorData::invalid_params(
+                "tap and hold_frames apply to input \"button\"",
+                None,
+            ));
+        }
         let params = match input.as_str() {
             "button" => {
                 let button = button.ok_or_else(|| {
                     ErrorData::invalid_params("missing button for input=\"button\"", None)
                 })?;
-                json!({"input": "button", "button": button, "pressed": pressed.unwrap_or(true)})
+                with_tap(
+                    json!({"input": "button", "button": button, "pressed": pressed}),
+                    tap,
+                    hold_frames,
+                )
             }
             "motion" => {
                 json!({
@@ -2028,6 +2726,7 @@ impl GameTools {
             }
         };
         let result = self.brp(&self.method("mouse"), params).await?;
+        self.after_tap(&result).await?;
         Self::text_result(result)
     }
 
@@ -2035,11 +2734,22 @@ impl GameTools {
     #[rmcp::tool(description = descriptions::TYPE_TEXT)]
     async fn type_text(
         &self,
-        Parameters(TypeTextParams { text }): Parameters<TypeTextParams>,
+        Parameters(TypeTextParams { text, clear }): Parameters<TypeTextParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let result = self
-            .brp(&self.method("type"), json!({"text": text}))
-            .await?;
+        let cleared = if clear == Some(true) {
+            Some(self.clear_focused_field().await?)
+        } else {
+            None
+        };
+        let mut result = if text.is_empty() && cleared.is_some() {
+            json!({"typed": 0})
+        } else {
+            self.brp(&self.method("type"), json!({"text": text}))
+                .await?
+        };
+        if let Some(cleared) = cleared {
+            result["cleared"] = cleared;
+        }
         Self::text_result(result)
     }
 
@@ -2152,12 +2862,13 @@ impl GameTools {
 // through the full `self.router`, so an unlisted tool still answers when called by name.
 #[rmcp::tool_handler(router = self.listed_router())]
 impl rmcp::ServerHandler for GameTools {
-    /// Rejects arguments the tool doesn't declare ([`unknown_arguments`]) as `invalid params`.
-    /// Routes the call, then turns a tool's *execution* failure (`internal error`, -32603 —
-    /// the app answered with an error, a capture timed out, no node matched) into an
-    /// `isError: true` result carrying the message. As a JSON-RPC error, clients render it
-    /// opaquely and the agent never reads why its call failed. Caller mistakes (`invalid
-    /// params`, unknown tool) stay protocol errors.
+    /// Rejects arguments the tool doesn't declare ([`unknown_arguments`]). Routes the call,
+    /// then turns every failure of a tool that exists into an `isError: true` result carrying
+    /// the message: its execution failures (the app answered with an error, a capture timed
+    /// out, no node matched) and the caller's mistakes (an unknown or misspelt argument, a
+    /// wrong value). As a JSON-RPC error, some clients never show the model why its call
+    /// failed, so it can't correct itself (MCP: tool errors belong in the result; ADR 0024,
+    /// review_0004 D10). Only an unknown tool stays a protocol error.
     async fn call_tool(
         &self,
         request: rmcp::model::CallToolRequestParams,
@@ -2208,6 +2919,11 @@ impl rmcp::ServerHandler for GameTools {
             .enable_tool_list_changed()
             .build();
         info.instructions = Some(descriptions::INSTRUCTIONS.into());
+        // rmcp's default names rmcp itself (review_0004 D12); client_info names the game.
+        let mut server = rmcp::model::Implementation::from_build_env();
+        server.name = "bevy_mcp_harness".to_owned();
+        server.version = crate::HARNESS_VERSION.to_owned();
+        info.server_info = server;
         info
     }
 }
@@ -2254,20 +2970,28 @@ impl GameTools {
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         // Borrowed, not cloned: an annotate SVG can be most of a megabyte.
         let no_arguments = serde_json::Map::new();
-        if let Some(tool) = self.router.get(&request.name)
-            && let Some(message) = unknown_arguments(
-                &request.name,
-                &tool.input_schema,
-                request.arguments.as_ref().unwrap_or(&no_arguments),
-            )
-        {
-            return Err(ErrorData::invalid_params(message, None));
+        let Some(tool) = self.router.get(&request.name) else {
+            let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+            return self.router.call(call).await;
+        };
+        if let Some(message) = unknown_arguments(
+            &request.name,
+            &tool.input_schema,
+            request.arguments.as_ref().unwrap_or(&no_arguments),
+        ) {
+            return Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into());
         }
         let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
         match self.router.call(call).await {
-            Err(error) if error.code == rmcp::model::ErrorCode::INTERNAL_ERROR => Ok(
-                CallToolResult::error(vec![ContentBlock::text(error.message.to_string())]).into(),
-            ),
+            Err(error)
+                if error.code == rmcp::model::ErrorCode::INTERNAL_ERROR
+                    || error.code == rmcp::model::ErrorCode::INVALID_PARAMS =>
+            {
+                Ok(
+                    CallToolResult::error(vec![ContentBlock::text(error.message.to_string())])
+                        .into(),
+                )
+            }
             other => other,
         }
     }
@@ -2325,5 +3049,122 @@ mod tests {
             meta["note"].as_str().is_some_and(|n| n.contains("omitted")),
             "{meta}"
         );
+    }
+
+    #[test]
+    fn argument_problems_name_every_mismatch() {
+        let schema = compact_schema(
+            serde_json::to_value(schemars::schema_for!(ClickNodeParams))
+                .unwrap()
+                .as_object()
+                .unwrap(),
+        );
+        let args = |value: Value| value.as_object().unwrap().clone();
+        assert!(
+            argument_problems(
+                "click_node",
+                &schema,
+                &args(json!({"text_contains": "Play", "at": [0.2, 0.5]}))
+            )
+            .is_empty()
+        );
+        let problems = argument_problems(
+            "click_node",
+            &schema,
+            &args(json!({"text": "Play", "entity": "12", "at": [0.2, "x"], "scroll_into_view": 1})),
+        );
+        let all = problems.join(" | ");
+        for expected in [
+            "unknown argument `text`",
+            "did you mean `text_contains`",
+            "`entity` is string, expected integer",
+            "`at` [1] is string, expected number",
+            "`scroll_into_view` is integer, expected boolean",
+        ] {
+            assert!(all.contains(expected), "{expected}: {all}");
+        }
+        // A required argument.
+        let schema = compact_schema(
+            serde_json::to_value(schemars::schema_for!(TypeTextParams))
+                .unwrap()
+                .as_object()
+                .unwrap(),
+        );
+        assert_eq!(
+            argument_problems("type_text", &schema, &args(json!({"clear": true}))),
+            ["type_text: missing required argument `text`"]
+        );
+    }
+
+    #[test]
+    fn click_points_stay_inside_the_rect() {
+        assert_eq!(click_fraction(None).unwrap(), [0.5, 0.5]);
+        assert_eq!(click_fraction(Some(&[0.8, 0.5])).unwrap(), [0.8, 0.5]);
+        for bad in [&[1.2, 0.5][..], &[0.5], &[-0.1, 0.0], &[0.1, 0.2, 0.3]] {
+            assert!(click_fraction(Some(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            point_in([100.0, 50.0, 200.0, 20.0], [0.5, 0.5]),
+            [200.0, 60.0]
+        );
+        assert_eq!(
+            point_in([100.0, 50.0, 200.0, 20.0], [0.8, 0.5]),
+            [260.0, 60.0]
+        );
+        // The edges are kept half a pixel inside, so the click lands on the node.
+        assert_eq!(
+            point_in([100.0, 50.0, 200.0, 20.0], [0.0, 1.0]),
+            [100.5, 69.5]
+        );
+        assert_eq!(point_in([100.0, 50.0, 1.0, 1.0], [1.0, 0.0]), [100.5, 50.5]);
+    }
+
+    #[test]
+    fn drag_targets_are_fractions_too() {
+        // `drag_to` goes through `click_fraction`; its error names the argument.
+        let error = super::click_fraction(Some(&[1.5, 0.5]))
+            .map_err(|error| error.message.replacen("at:", "drag_to:", 1))
+            .unwrap_err();
+        assert!(error.starts_with("drag_to:"), "{error}");
+        let [x, y] = super::point_in([100.0, 50.0, 200.0, 20.0], [0.8, 0.5]);
+        assert_eq!([x, y], [260.0, 60.0]);
+    }
+
+    #[test]
+    fn click_waits_are_checked_before_the_click() {
+        let (method, _, timeout) =
+            plan_click_wait(&json!({"source": "game_state", "path": "screen", "equals": "Play"}))
+                .unwrap();
+        assert_eq!((method, timeout), ("state", 5000));
+        let (method, _, timeout) = plan_click_wait(
+            &json!({"source": "ui_tree", "text_contains": "Paused", "timeout_ms": 800}),
+        )
+        .unwrap();
+        assert_eq!((method, timeout), ("ui", 800));
+        for (bad, says) in [
+            (json!("InGame"), "object"),
+            (json!({"path": "screen", "equals": 1}), "missing source"),
+            (
+                json!({"source": "world", "path": "x", "equals": 1}),
+                "wait_for",
+            ),
+            (
+                json!({"source": "game_state", "text_contains": "x"}),
+                "ui_tree",
+            ),
+            (
+                json!({"source": "ui_tree", "text_contains": "x", "interval_ms": 5}),
+                "unknown field `interval_ms`",
+            ),
+            (
+                json!({"source": "ui_tree", "text_contains": "x", "timeout_ms": "1s"}),
+                "timeout_ms",
+            ),
+        ] {
+            let error = plan_click_wait(&bad)
+                .err()
+                .unwrap_or_else(|| panic!("{bad} passed"));
+            assert!(error.message.contains(says), "{bad}: {}", error.message);
+        }
     }
 }

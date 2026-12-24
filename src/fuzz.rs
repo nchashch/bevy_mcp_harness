@@ -401,6 +401,9 @@ impl BrpHarness {
         world.insert_resource(crate::brp::LastUiDump::default());
         world.insert_resource(crate::brp::LogCursors::default());
         world.remove_resource::<crate::brp::LastCaptureParams>();
+        // An exit the input asked for, and taps waiting for their release.
+        world.remove_resource::<crate::brp::PendingExit>();
+        world.insert_resource(crate::brp::PendingTaps::default());
         self.app.update();
         self.app.update();
     }
@@ -835,6 +838,9 @@ impl McpFuzz {
             .expect("a tool list")
             .iter()
             .filter_map(|tool| tool["name"].as_str().map(str::to_owned))
+            // `exit_game` would end the served app every later input needs; the network
+            // tests cover it on an app of its own.
+            .filter(|name| name != "exit_game")
             .collect();
         fuzz
     }
@@ -982,6 +988,30 @@ pub fn cap_waits(value: &mut Value) {
     }
 }
 
+/// [`cap_waits`], plus the waits a tool makes when the arguments don't mention them:
+/// `wait_for_human` waits 120 s for a note by default and `wait_until` 10 s, `click_node`'s
+/// `wait_for` 5 s. Under `record`, a `wait_for_human {}` outlasted the target's 20 s request
+/// limit (one in ten arbtest runs aborted on "the MCP answer broke off", as some nightly mcp
+/// crashes did).
+pub fn cap_tool_waits(tool: &str, arguments: &mut Value) {
+    cap_waits(arguments);
+    let waits_by_default = matches!(tool, "wait_until" | "wait_for_human");
+    if waits_by_default && arguments.is_null() {
+        *arguments = json!({});
+    }
+    let Some(object) = arguments.as_object_mut() else {
+        return;
+    };
+    if waits_by_default {
+        object.entry("timeout_ms").or_insert(json!(500));
+    }
+    if tool == "click_node"
+        && let Some(Value::Object(wait)) = object.get_mut("wait_for")
+    {
+        wait.entry("timeout_ms").or_insert(json!(500));
+    }
+}
+
 /// The MCP target: the served app (the real listener, over loopback HTTP), driven through
 /// one MCP session with every tool listed. The first byte picks the input's shape:
 ///
@@ -1019,7 +1049,7 @@ pub fn mcp_target(data: &[u8]) {
                     break;
                 };
                 let mut arguments = Value::Object(arguments);
-                cap_waits(&mut arguments);
+                cap_tool_waits(&name, &mut arguments);
                 fuzz.call_tool(&name, &arguments);
             }
         }
@@ -1030,8 +1060,8 @@ pub fn mcp_target(data: &[u8]) {
             let Ok(mut arguments) = serde_json::from_slice::<Value>(json_text) else {
                 return;
             };
-            cap_waits(&mut arguments);
             let name = &fuzz.tools[tool as usize % fuzz.tools.len()];
+            cap_tool_waits(name, &mut arguments);
             fuzz.call_tool(name, &arguments);
         }
         2 => {
@@ -1041,6 +1071,18 @@ pub fn mcp_target(data: &[u8]) {
             let mut body = rest.to_vec();
             if let Some(mut request) = request.clone() {
                 cap_waits(&mut request);
+                if request["method"] == json!("tools/call")
+                    && let Some(params) = request.get_mut("params").and_then(Value::as_object_mut)
+                    && let Some(tool) = params
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                {
+                    let waits = matches!(tool.as_str(), "wait_until" | "wait_for_human");
+                    if waits || params.contains_key("arguments") {
+                        cap_tool_waits(&tool, params.entry("arguments").or_insert(Value::Null));
+                    }
+                }
                 body = serde_json::to_vec(&request).unwrap();
             }
             let (_, headers, text) = fuzz.post_mcp(None, body);

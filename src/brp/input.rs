@@ -13,6 +13,119 @@ use bevy::input::gamepad::GamepadInput;
 #[derive(Component)]
 pub(crate) struct AgentVirtualGamepad;
 
+/// How many frames a tap holds its key or button when the call names none.
+pub(crate) const DEFAULT_TAP_FRAMES: u32 = 2;
+/// The longest a tap holds (10 s at 60 fps).
+pub(crate) const MAX_TAP_FRAMES: u32 = 600;
+
+/// The releases of taps still held (`tap: true` on a key, a mouse button or a gamepad
+/// button): each is the device call that lets go, run after its frames (review_0004 D04).
+/// A tap is a press now and its release later, through the same device methods as any other
+/// input, so it records and replays like one, and works the same from `keyboard_input`,
+/// `input_sequence` and `step_frames`' `inputs`.
+#[derive(Resource, Default)]
+pub(crate) struct PendingTaps(Vec<PendingTap>);
+
+impl PendingTaps {
+    /// No tap is waiting for its release.
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+struct PendingTap {
+    device: &'static str,
+    release: serde_json::Value,
+    frames: u32,
+    /// Set at the end of the frame the press was made: the countdown starts on the next one,
+    /// so the key is down for exactly `frames` frames.
+    armed: bool,
+}
+
+/// `tap` and `hold_frames`, checked: `Some(frames)` for a tap. A tap is a press, so
+/// `pressed: false` with it is the caller's mistake.
+fn tap_frames(
+    tap: Option<bool>,
+    hold_frames: Option<u32>,
+    pressed: Option<bool>,
+) -> Result<Option<u32>, MethodError> {
+    if tap != Some(true) {
+        return match hold_frames {
+            Some(_) => Err(invalid_params("hold_frames applies to tap: true")),
+            None => Ok(None),
+        };
+    }
+    if pressed == Some(false) {
+        return Err(invalid_params(
+            "tap: true presses and then releases; leave out pressed",
+        ));
+    }
+    let frames = hold_frames.unwrap_or(DEFAULT_TAP_FRAMES);
+    if !(1..=MAX_TAP_FRAMES).contains(&frames) {
+        return Err(invalid_params(format!(
+            "hold_frames: {frames} is not in 1..={MAX_TAP_FRAMES}"
+        )));
+    }
+    Ok(Some(frames))
+}
+
+/// `tap`/`hold_frames` on an input that isn't a button: the caller's mistake.
+fn no_tap(tap: Option<bool>, hold_frames: Option<u32>) -> Result<(), MethodError> {
+    if tap.is_some() || hold_frames.is_some() {
+        return Err(invalid_params(
+            "tap and hold_frames apply to a key or a button (input \"button\")",
+        ));
+    }
+    Ok(())
+}
+
+/// Queues the release of a tap just pressed.
+fn queue_release(world: &mut World, device: &'static str, release: serde_json::Value, frames: u32) {
+    world
+        .get_resource_or_insert_with(PendingTaps::default)
+        .0
+        .push(PendingTap {
+            device,
+            release,
+            frames,
+            armed: false,
+        });
+}
+
+/// `HarnessDispatch`, after the frame's requests (and `Last`'s scripted step inputs): counts
+/// the held taps down and lets go of those that are done.
+pub(crate) fn release_taps(world: &mut World) {
+    let Some(mut pending) = world.get_resource_mut::<PendingTaps>() else {
+        return;
+    };
+    if pending.0.is_empty() {
+        return;
+    }
+    let mut due = Vec::new();
+    pending.0.retain_mut(|tap| {
+        if !tap.armed {
+            tap.armed = true;
+            return true;
+        }
+        tap.frames -= 1;
+        if tap.frames == 0 {
+            due.push((tap.device, std::mem::take(&mut tap.release)));
+            false
+        } else {
+            true
+        }
+    });
+    for (device, release) in due {
+        if let Err(err) = run_device_call(world, device, release) {
+            warn!(
+                "bevy_mcp_harness: releasing a tap ({device}) failed: {}",
+                err.message
+            );
+        }
+    }
+}
+
 /// `game/gamepad` — mocks a real gamepad's button/axis state on a synthetic, agent-owned
 /// gamepad entity by injecting the `RawGamepadEvent`s a real controller backend (`bevy_gilrs`)
 /// sends. Bevy's own `gamepad_event_processing_system` (`PreUpdate`) applies them on the next
@@ -55,6 +168,9 @@ pub(crate) fn gamepad_method(
         RawGamepadAxisChangedEvent, RawGamepadButtonChangedEvent, RawGamepadEvent,
     };
     let params: GamepadParams = parse_params(params.0)?;
+    if !matches!(params.input, GamepadInputKind::Button) {
+        no_tap(params.tap, params.hold_frames)?;
+    }
     require_messages::<RawGamepadEvent>(world, "InputPlugin")?;
 
     // Lazily find-or-spawn the one virtual gamepad entity (`Gamepad` requires
@@ -85,10 +201,18 @@ pub(crate) fn gamepad_method(
                 .ok_or_else(|| invalid_params("missing button"))?;
             let button = parse_gamepad_button(&name)
                 .ok_or_else(|| invalid_params(format!("unknown button {name:?}")))?;
+            let tap = tap_frames(params.tap, params.hold_frames, params.pressed)?;
             let pressed = params.pressed.unwrap_or(true);
             // `1.0`/`0.0` is what a real digital button reports through this same path.
             world.write_message(button_event(button, if pressed { 1.0 } else { 0.0 }));
-            Ok(json!({"gamepad_entity": gamepad_entity, "button": name, "pressed": pressed}))
+            let mut answer =
+                json!({"gamepad_entity": gamepad_entity, "button": name, "pressed": pressed});
+            if let Some(frames) = tap {
+                let release = json!({"input": "button", "button": name, "pressed": false});
+                queue_release(world, "gamepad", release, frames);
+                answer["tap"] = json!({"hold_frames": frames});
+            }
+            Ok(answer)
         }
         GamepadInputKind::Axis => {
             let name = params.axis.ok_or_else(|| invalid_params("missing axis"))?;
@@ -130,6 +254,8 @@ struct GamepadParams {
     input: GamepadInputKind,
     button: Option<String>,
     pressed: Option<bool>,
+    tap: Option<bool>,
+    hold_frames: Option<u32>,
     axis: Option<String>,
     value: Option<f64>,
 }
@@ -459,12 +585,122 @@ pub(crate) fn keyboard_method(
     let name = params
         .key
         .ok_or_else(|| invalid_params("missing key (or reset: true)"))?;
-    let key: KeyCode = serde_json::from_value(json!(name))
-        .map_err(|err| invalid_params(format!("unknown key {name:?}: {err}")))?;
+    let key = parse_key(&name)?;
+    let tap = tap_frames(params.tap, params.hold_frames, params.pressed)?;
     let pressed = params.pressed.unwrap_or(true);
     let shift = shift_held(world);
     world.write_message(keyboard_message(key, &name, pressed, shift, window));
-    Ok(json!({"key": name, "pressed": pressed}))
+    let mut answer = json!({"key": name, "pressed": pressed});
+    if let Some(frames) = tap {
+        queue_release(
+            world,
+            "keyboard",
+            json!({"key": name, "pressed": false}),
+            frames,
+        );
+        answer["tap"] = json!({"hold_frames": frames});
+    }
+    Ok(answer)
+}
+
+/// The key names an agent reaches for that aren't `KeyCode` names, and the name meant.
+const KEY_ALIASES: &[(&str, &str)] = &[
+    ("esc", "Escape"),
+    ("return", "Enter"),
+    ("ctrl", "ControlLeft"),
+    ("control", "ControlLeft"),
+    ("shift", "ShiftLeft"),
+    ("alt", "AltLeft"),
+    ("option", "AltLeft"),
+    ("cmd", "SuperLeft"),
+    ("command", "SuperLeft"),
+    ("super", "SuperLeft"),
+    ("meta", "SuperLeft"),
+    ("win", "SuperLeft"),
+    ("up", "ArrowUp"),
+    ("down", "ArrowDown"),
+    ("left", "ArrowLeft"),
+    ("right", "ArrowRight"),
+    ("del", "Delete"),
+    ("ins", "Insert"),
+    ("pgup", "PageUp"),
+    ("pgdn", "PageDown"),
+    ("pagedn", "PageDown"),
+    ("spacebar", "Space"),
+    (" ", "Space"),
+    ("bksp", "Backspace"),
+    ("back", "Backspace"),
+    ("capslock", "CapsLock"),
+    ("-", "Minus"),
+    ("=", "Equal"),
+    (",", "Comma"),
+    (".", "Period"),
+    ("/", "Slash"),
+    (";", "Semicolon"),
+    ("'", "Quote"),
+    ("`", "Backquote"),
+    ("[", "BracketLeft"),
+    ("]", "BracketRight"),
+    ("\\", "Backslash"),
+];
+
+/// A `KeyCode` by its exact name. An unknown name answers with the name meant, when there is
+/// one (`Esc` → `Escape`, `w` → `KeyW`, `5` → `Digit5`, `escape` → `Escape`), and the naming
+/// pattern, instead of every variant serde knows (1.6 KB; review_0004 D11).
+pub(crate) fn parse_key(name: &str) -> Result<KeyCode, MethodError> {
+    if let Ok(key) = serde_json::from_value::<KeyCode>(json!(name)) {
+        return Ok(key);
+    }
+    let lower = name.trim().to_lowercase();
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some((_, meant)) = KEY_ALIASES.iter().find(|(alias, _)| *alias == lower) {
+        candidates.push((*meant).to_owned());
+    }
+    let mut chars = lower.chars();
+    if let (Some(single), None) = (chars.next(), chars.next()) {
+        if single.is_ascii_alphabetic() {
+            candidates.push(format!("Key{}", single.to_ascii_uppercase()));
+        } else if single.is_ascii_digit() {
+            candidates.push(format!("Digit{single}"));
+        }
+    }
+    for side in ["shift", "control", "alt", "super"] {
+        for (suffix, cap) in [("left", "Left"), ("right", "Right")] {
+            if lower == format!("{side}{suffix}") || lower == format!("{side}_{suffix}") {
+                let mut word = side.to_owned();
+                word[..1].make_ascii_uppercase();
+                candidates.push(format!("{word}{cap}"));
+            }
+        }
+    }
+    // The right name in the wrong case (`escape`, `keyw`, `arrowup`), read off serde's own
+    // list of variants: what `KeyCode` accepts is exactly what its error names.
+    let listed = serde_json::from_value::<KeyCode>(json!("\u{0}"))
+        .err()
+        .map(|err| err.to_string())
+        .unwrap_or_default();
+    let variants: Vec<&str> = listed.split('`').skip(3).step_by(2).collect();
+    if let Some(variant) = variants.iter().find(|v| v.to_lowercase() == lower) {
+        candidates.push((*variant).to_owned());
+    }
+    if candidates.is_empty()
+        && let Some((variant, distance)) = variants
+            .iter()
+            .map(|v| (*v, crate::mcp::edit_distance(&v.to_lowercase(), &lower)))
+            .min_by_key(|(_, distance)| *distance)
+        && distance <= 2
+    {
+        candidates.push(variant.to_owned());
+    }
+    let hint = match candidates.first() {
+        Some(meant) => format!(" — did you mean `{meant}`?"),
+        None => String::new(),
+    };
+    Err(invalid_params(format!(
+        "unknown key {name:?}{hint} Keys are KeyCode names: KeyA…KeyZ, Digit0…Digit9, Space, \
+         Enter, Escape, Tab, Backspace, ArrowUp/ArrowDown/ArrowLeft/ArrowRight, ShiftLeft, \
+         ControlLeft, AltLeft, F1…F12, Minus, Equal, Comma, Period, Slash."
+    )))
 }
 
 /// The most characters one `game/type` call types.
@@ -565,6 +801,8 @@ struct KeyboardParams {
     reset: Option<bool>,
     key: Option<String>,
     pressed: Option<bool>,
+    tap: Option<bool>,
+    hold_frames: Option<u32>,
 }
 
 /// The pointer this whole method drives. **Not a synthetic entity we spawn** — unlike
@@ -717,6 +955,9 @@ pub(crate) fn mouse_method(
     world: &mut World,
 ) -> MethodResult {
     let params: MouseParams = parse_params(params.0)?;
+    if !matches!(params.input, MouseInputKind::Button) {
+        no_tap(params.tap, params.hold_frames)?;
+    }
     let target = pointer_target(world);
     let xy = Vec2::new(params.x.unwrap_or(0.0), params.y.unwrap_or(0.0));
     match params.input {
@@ -724,7 +965,14 @@ pub(crate) fn mouse_method(
             let button = params
                 .button
                 .ok_or_else(|| invalid_params("missing button"))?;
-            mouse_button(world, target, &button, params.pressed.unwrap_or(true))
+            let tap = tap_frames(params.tap, params.hold_frames, params.pressed)?;
+            let mut answer = mouse_button(world, target, &button, params.pressed.unwrap_or(true))?;
+            if let Some(frames) = tap {
+                let release = json!({"input": "button", "button": button, "pressed": false});
+                queue_release(world, "mouse", release, frames);
+                answer["tap"] = json!({"hold_frames": frames});
+            }
+            Ok(answer)
         }
         MouseInputKind::Motion => {
             let delta = Vec2::new(params.dx.unwrap_or(0.0), params.dy.unwrap_or(0.0));
@@ -743,6 +991,8 @@ struct MouseParams {
     input: MouseInputKind,
     button: Option<String>,
     pressed: Option<bool>,
+    tap: Option<bool>,
+    hold_frames: Option<u32>,
     dx: Option<f32>,
     dy: Option<f32>,
     x: Option<f32>,
@@ -998,14 +1248,17 @@ pub(crate) fn validate_device_call(
             let name = params
                 .key
                 .ok_or_else(|| invalid_params("missing key (or reset: true)"))?;
-            serde_json::from_value::<KeyCode>(json!(name))
-                .map(|_| ())
-                .map_err(|_| invalid_params(format!("unknown key {name:?}")))
+            tap_frames(params.tap, params.hold_frames, params.pressed)?;
+            parse_key(&name).map(|_| ())
         }
         "mouse" => {
             let params: MouseParams = parse_params(params)?;
+            if !matches!(params.input, MouseInputKind::Button) {
+                no_tap(params.tap, params.hold_frames)?;
+            }
             match params.input {
                 MouseInputKind::Button => {
+                    tap_frames(params.tap, params.hold_frames, params.pressed)?;
                     let button = params
                         .button
                         .ok_or_else(|| invalid_params("missing button"))?;
@@ -1021,8 +1274,12 @@ pub(crate) fn validate_device_call(
         }
         "gamepad" => {
             let params: GamepadParams = parse_params(params)?;
+            if !matches!(params.input, GamepadInputKind::Button) {
+                no_tap(params.tap, params.hold_frames)?;
+            }
             match params.input {
                 GamepadInputKind::Button => {
+                    tap_frames(params.tap, params.hold_frames, params.pressed)?;
                     let button = params
                         .button
                         .ok_or_else(|| invalid_params("missing button"))?;

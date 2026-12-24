@@ -2748,3 +2748,403 @@ fn an_overlay_capture_restores_the_camera() {
     .unwrap();
     assert_eq!(sidecar["debug_view"], json!("depth"));
 }
+
+// ---------------------------------------------------------------------------
+// review_0004: taps, key names, hidden rows, reading order, short errors.
+// ---------------------------------------------------------------------------
+
+/// Calls a device method as the dispatch does: the method, then the same frame's
+/// `release_taps` (which arms a new tap), then frames.
+fn call_device(app: &mut App, method: &str, params: serde_json::Value) -> serde_json::Value {
+    let world = app.world_mut();
+    let answer = match method {
+        "keyboard" => super::keyboard_method(In(Some(params)), world),
+        "mouse" => super::mouse_method(In(Some(params)), world),
+        "gamepad" => super::gamepad_method(In(Some(params)), world),
+        other => panic!("{other}"),
+    }
+    .unwrap();
+    super::release_taps(world);
+    answer
+}
+
+#[test]
+fn a_tap_holds_its_key_for_exactly_hold_frames() {
+    for hold in [1u32, 3, 7] {
+        let mut app = booted_app();
+        let answer = call_device(
+            &mut app,
+            "keyboard",
+            json!({"key": "Space", "tap": true, "hold_frames": hold}),
+        );
+        assert_eq!(answer["tap"]["hold_frames"], json!(hold), "{answer}");
+        let (mut held, mut presses, mut releases) = (0, 0, 0);
+        for _ in 0..hold + 6 {
+            app.update();
+            let keys = app.world().resource::<ButtonInput<KeyCode>>();
+            held += u32::from(keys.pressed(KeyCode::Space));
+            presses += u32::from(keys.just_pressed(KeyCode::Space));
+            releases += u32::from(keys.just_released(KeyCode::Space));
+        }
+        assert_eq!(
+            (held, presses, releases),
+            (hold, 1, 1),
+            "hold_frames {hold}"
+        );
+        assert!(app.world().resource::<super::PendingTaps>().is_empty());
+    }
+    // The default is two frames, and a mouse button and a gamepad button tap the same way.
+    let mut app = booted_app();
+    call_device(
+        &mut app,
+        "mouse",
+        json!({"input": "button", "button": "Left", "tap": true}),
+    );
+    let mut held = 0;
+    for _ in 0..8 {
+        app.update();
+        held += u32::from(
+            app.world()
+                .resource::<ButtonInput<MouseButton>>()
+                .pressed(MouseButton::Left),
+        );
+    }
+    assert_eq!(held, 2);
+    call_device(
+        &mut app,
+        "gamepad",
+        json!({"input": "button", "button": "South", "tap": true, "hold_frames": 4}),
+    );
+    let mut held = 0;
+    for _ in 0..10 {
+        app.update();
+        let mut pads = app.world_mut().query::<&Gamepad>();
+        held += u32::from(
+            pads.iter(app.world())
+                .any(|pad| pad.pressed(GamepadButton::South)),
+        );
+    }
+    assert_eq!(held, 4);
+}
+
+#[test]
+fn tap_arguments_are_checked() {
+    let mut app = booted_app();
+    for (method, params, says) in [
+        ("keyboard", json!({"key": "Space", "hold_frames": 3}), "tap"),
+        (
+            "keyboard",
+            json!({"key": "Space", "tap": true, "pressed": false}),
+            "pressed",
+        ),
+        (
+            "keyboard",
+            json!({"key": "Space", "tap": true, "hold_frames": 0}),
+            "hold_frames",
+        ),
+        (
+            "keyboard",
+            json!({"key": "Space", "tap": true, "hold_frames": 601}),
+            "hold_frames",
+        ),
+        (
+            "mouse",
+            json!({"input": "motion", "x": 1.0, "tap": true}),
+            "tap",
+        ),
+        (
+            "gamepad",
+            json!({"input": "axis", "axis": "LeftStickX", "value": 1.0, "tap": true}),
+            "tap",
+        ),
+    ] {
+        let world = app.world_mut();
+        let error = match method {
+            "keyboard" => super::keyboard_method(In(Some(params.clone())), world),
+            "mouse" => super::mouse_method(In(Some(params.clone())), world),
+            _ => super::gamepad_method(In(Some(params.clone())), world),
+        }
+        .unwrap_err();
+        assert_eq!(error.code, crate::MethodError::INVALID_PARAMS, "{params}");
+        assert!(error.message.contains(says), "{params}: {}", error.message);
+        // A refused call presses nothing and queues nothing.
+        assert!(
+            world.resource::<super::PendingTaps>().is_empty(),
+            "{params}"
+        );
+    }
+    app.update();
+    assert!(
+        app.world()
+            .resource::<ButtonInput<KeyCode>>()
+            .get_pressed()
+            .next()
+            .is_none()
+    );
+}
+
+#[test]
+fn key_names_are_exact_and_near_misses_are_named() {
+    assert_eq!(super::parse_key("Escape").unwrap(), KeyCode::Escape);
+    assert_eq!(super::parse_key("KeyW").unwrap(), KeyCode::KeyW);
+    for (wrong, meant) in [
+        ("Esc", "Escape"),
+        ("esc", "Escape"),
+        ("Return", "Enter"),
+        ("a", "KeyA"),
+        ("W", "KeyW"),
+        ("7", "Digit7"),
+        ("Shift", "ShiftLeft"),
+        ("ctrl", "ControlLeft"),
+        ("shift_right", "ShiftRight"),
+        ("escape", "Escape"),
+        ("arrowup", "ArrowUp"),
+        ("up", "ArrowUp"),
+        ("KeyWW", "KeyW"),
+        ("Spcae", "Space"),
+    ] {
+        let error = super::parse_key(wrong).unwrap_err();
+        assert!(
+            error.message.contains(&format!("did you mean `{meant}`?")),
+            "{wrong}: {}",
+            error.message
+        );
+        // The message is short: the keys an agent needs, not serde's 160 variants.
+        assert!(error.message.len() < 400, "{}", error.message);
+    }
+    let none = super::parse_key("Xyzzy-plugh").unwrap_err();
+    assert!(!none.message.contains("did you mean"), "{}", none.message);
+}
+
+#[test]
+fn hidden_rows_are_listed_with_their_side_and_scroll_area() {
+    let mut app = no_render_app();
+    app.add_systems(Startup, |mut commands: Commands| {
+        let list = commands
+            .spawn((
+                Name::new("levels"),
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Px(100.0),
+                    top: Val::Px(100.0),
+                    width: Val::Px(200.0),
+                    height: Val::Px(100.0),
+                    flex_direction: FlexDirection::Column,
+                    overflow: Overflow::scroll_y(),
+                    ..default()
+                },
+            ))
+            .id();
+        for i in 0..6 {
+            commands.spawn((
+                ChildOf(list),
+                bevy::ui_widgets::Button,
+                Node {
+                    height: Val::Px(40.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                },
+                children![Text::new(format!("Row {i}"))],
+            ));
+        }
+    });
+    for _ in 0..4 {
+        app.update();
+    }
+    let list = {
+        let mut names = app.world_mut().query::<(Entity, &Name)>();
+        names
+            .iter(app.world())
+            .find(|(_, name)| name.as_str() == "levels")
+            .unwrap()
+            .0
+    };
+    let plain = dump_ui(app.world_mut(), json!({"refresh": true}));
+    assert!(rows(&plain).iter().all(|row| row["text"] != json!("Row 4")));
+    assert!(
+        rows(&plain)
+            .iter()
+            .all(|row| row.get("scroll_area").is_none()),
+        "without include_hidden rows carry no scroll_area"
+    );
+
+    let dump = dump_ui(
+        app.world_mut(),
+        json!({"refresh": true, "include_hidden": true}),
+    );
+    let hidden = row(&dump, "Row 4");
+    assert_eq!(hidden["scrolled_out"], json!("below"), "{hidden}");
+    assert_eq!(
+        hidden["rect"],
+        json!([100, 260, 200, 40]),
+        "its layout rect"
+    );
+    assert_eq!(hidden["clipped"], json!(null));
+    let area = json!({"entity": list, "rect": [100, 100, 200, 100]});
+    assert_eq!(hidden["scroll_area"], area);
+    let visible = row(&dump, "Row 0");
+    assert_eq!(
+        (
+            visible["scrolled_out"].clone(),
+            visible["scroll_area"].clone()
+        ),
+        (json!(null), area)
+    );
+    assert_eq!(row(&dump, "Row 2")["clipped"], json!(true));
+
+    // Scrolled to the bottom, the first rows are out above.
+    app.world_mut()
+        .entity_mut(list)
+        .insert(bevy::ui::ScrollPosition(Vec2::new(0.0, 140.0)));
+    for _ in 0..3 {
+        app.update();
+    }
+    let dump = dump_ui(
+        app.world_mut(),
+        json!({"refresh": true, "include_hidden": true}),
+    );
+    assert_eq!(row(&dump, "Row 0")["scrolled_out"], json!("above"));
+    assert_eq!(row(&dump, "Row 5")["scrolled_out"], json!(null));
+}
+
+#[test]
+fn rects_past_a_scroll_area_are_on_its_side() {
+    let area = Rect::new(100.0, 100.0, 300.0, 200.0);
+    let at = |x: f32, y: f32| Rect::from_corners(Vec2::new(x, y), Vec2::new(x + 50.0, y + 20.0));
+    assert_eq!(super::scrolled_side(at(120.0, 60.0), area), Some("above"));
+    assert_eq!(super::scrolled_side(at(120.0, 80.0), area), Some("above"));
+    assert_eq!(super::scrolled_side(at(120.0, 200.0), area), Some("below"));
+    assert_eq!(super::scrolled_side(at(40.0, 120.0), area), Some("left"));
+    assert_eq!(super::scrolled_side(at(300.0, 120.0), area), Some("right"));
+    assert_eq!(
+        super::scrolled_side(at(120.0, 90.0), area),
+        None,
+        "cut, not out"
+    );
+}
+
+#[test]
+fn marks_read_top_to_bottom_left_to_right() {
+    // A menu, given back to front: a row of two buttons a few pixels out of line, then two
+    // buttons below, then a title above.
+    let rows = vec![
+        ([300.0, 202.0, 80.0, 30.0], "right"),
+        ([100.0, 200.0, 80.0, 30.0], "left"),
+        ([100.0, 300.0, 280.0, 30.0], "bottom"),
+        ([100.0, 250.0, 280.0, 30.0], "middle"),
+        ([100.0, 100.0, 280.0, 60.0], "title"),
+    ];
+    let order: Vec<&str> = super::in_reading_order(rows)
+        .into_iter()
+        .map(|(_, name)| name)
+        .collect();
+    assert_eq!(order, ["title", "left", "right", "middle", "bottom"]);
+    // Any input order, no panic: the sort compares by one key at a time.
+    let many: Vec<([f32; 4], usize)> = (0..200)
+        .map(|i| {
+            let i = i as f32;
+            (
+                [
+                    (i * 37.0) % 500.0,
+                    (i * 53.0) % 400.0,
+                    10.0 + i % 30.0,
+                    5.0 + i % 40.0,
+                ],
+                0,
+            )
+        })
+        .collect();
+    assert_eq!(super::in_reading_order(many).len(), 200);
+}
+
+#[test]
+fn reflect_errors_keep_their_first_sentence() {
+    let long = "type `foo::Bar` did not register the `ReflectSerialize` or `ReflectSerializeWithRegistry` type data. For certain types, this may need to be registered manually using `register_type_data` (stack: `foo::Bar`)";
+    assert_eq!(
+        super::short_error(&long),
+        "type `foo::Bar` did not register the `ReflectSerialize` or `ReflectSerializeWithRegistry` type data."
+    );
+    let endless = "x".repeat(500);
+    assert_eq!(super::short_error(&endless).chars().count(), 160);
+}
+
+#[test]
+fn entity_errors_name_the_id_the_tools_use() {
+    let entity = Entity::from_raw_u32(7).unwrap();
+    let label = super::entity_label(entity);
+    assert!(
+        label.starts_with(&format!("{} (", entity.to_bits())),
+        "{label}"
+    );
+}
+
+#[test]
+fn exit_writes_app_exit_after_its_delay() {
+    let mut app = booted_app();
+    let answer = super::exit_method(In(Some(json!({"code": 3}))), app.world_mut()).unwrap();
+    assert_eq!(
+        (answer["exiting"].clone(), answer["code"].clone()),
+        (json!(true), json!(3))
+    );
+    app.update();
+    assert!(
+        app.should_exit().is_none(),
+        "not before the answer has had time to leave"
+    );
+    std::thread::sleep(super::EXIT_DELAY + std::time::Duration::from_millis(50));
+    app.update();
+    assert_eq!(
+        app.should_exit(),
+        Some(AppExit::Error(std::num::NonZero::new(3).unwrap()))
+    );
+}
+
+#[test]
+fn ui_rows_match_by_name_and_find_skips_resource_entities() {
+    let mut app = no_render_app();
+    app.add_systems(Startup, |mut commands: Commands| {
+        commands.spawn((
+            Name::new("volume_slider"),
+            bevy::ui_widgets::Button,
+            Node {
+                width: Val::Px(120.0),
+                height: Val::Px(20.0),
+                ..default()
+            },
+        ));
+    });
+    for _ in 0..4 {
+        app.update();
+    }
+    // A slider has no text and a number for a value: its name is what an agent knows.
+    let dump = dump_ui(
+        app.world_mut(),
+        json!({"refresh": true, "text_contains": "VOLUME"}),
+    );
+    assert_eq!(rows(&dump).len(), 1, "{dump}");
+    assert_eq!(rows(&dump)[0]["name"], json!("volume_slider"));
+
+    // Bevy 0.20 keeps each resource on an entity: none of them is the game's.
+    let world = app.world_mut();
+    let answer = super::find_method(In(Some(json!({"limit": 500}))), world).unwrap();
+    let resource_entities: Vec<u64> = {
+        let mut query = world.query_filtered::<Entity, With<bevy::ecs::resource::IsResource>>();
+        query.iter(world).map(|entity| entity.to_bits()).collect()
+    };
+    assert!(!resource_entities.is_empty());
+    let listed = answer["entities"].as_array().unwrap();
+    assert!(
+        listed
+            .iter()
+            .all(|row| !resource_entities.contains(&row["entity"].as_u64().unwrap())),
+        "{answer}"
+    );
+    assert!(
+        answer["common"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["component"] != json!("IsResource")),
+        "{answer}"
+    );
+}

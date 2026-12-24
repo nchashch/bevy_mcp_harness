@@ -64,8 +64,8 @@ pub(crate) fn resolve_camera(
     }
     default_scene_camera(world).ok_or_else(|| {
         MethodError::internal(
-            "no active scene camera renders to the capture target (use game/cameras to \
-             list cameras and pass `camera`)",
+            "no active scene camera renders to the capture target (pass `camera`; \
+             cameras lists them)",
         )
     })
 }

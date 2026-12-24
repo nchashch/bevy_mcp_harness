@@ -12,7 +12,7 @@ pub(super) const INSTRUCTIONS: &str = "\
     Then client_info and read_guide (no arguments: \
     the index; then guide \"playtest\"). Look with game_state, ui_tree, screenshot (marks:true \
     numbers what you can act on) and logs; act with click_node, keyboard_input, type_text, \
-    mouse_input; wait with wait_until. More tools come in groups — enable_tools lists them: \
+    mouse_input; wait with wait_until; end the game with exit_game. More tools come in groups — enable_tools lists them: \
     scene (cameras, entities_on_screen, click_entity, aim_at), world (find_entities, inspect), \
     time (time_control, step_frames: pause, step exact frames with scripted input), \
     input (gamepad_input, input_sequence), checks (game_assert, plan_check), report (annotate: \
@@ -65,17 +65,24 @@ pub(super) const READ_GUIDE: &str = "\
     `bugreport`, `agents` (harness internals), `readme`. No arguments: an index of guides and \
     sections; then a whole guide or one section by number or title prefix.";
 
+/// `exit_game`.
+pub(super) const EXIT_GAME: &str = "\
+    End the game, as closing its window does: the run's run.json gets its end, exit and \
+    summary (a killed process leaves them empty). Answers {exiting, code, run_dir}; the game \
+    exits ~300 ms later, and this session ends with it. code: the exit code (0).";
+
 /// `plan_check`.
 pub(super) const PLAN_CHECK: &str = "\
-    Pre-flight a sequence of intended calls: `calls` = BRP method names or {method, params}. \
-    Per call ok:true, or ok:false with why (unknown method, a declared precondition unmet — \
-    e.g. a screenshot needs rendering). ok:true with precondition:none means nothing was \
-    declared, not that it will succeed.";
+    Check a plan of tool calls without running them: calls = [{tool, arguments}] (or bare \
+    tool names). Per call ok:true, or ok:false with problems — no such tool (nearest name), \
+    unknown or missing arguments, wrong argument types, a precondition unmet now (a \
+    screenshot needs rendering). A tool not listed yet says which enable_tools group lists \
+    it. Checks are against each tool's schema: ok:true doesn't promise the call succeeds.";
 
 /// `wait_until`.
 pub(super) const WAIT_UNTIL: &str = "\
     Wait for a condition server-side — one call instead of a sleep/re-poll loop. source \
-    game_state or game_ui: path + equals (dot path into the payload), or text_contains (game_ui: \
+    game_state or ui_tree: path + equals (dot path into the payload), or text_contains (ui_tree: \
     any node's text). source world: one reflected value — entity + component or resource, a \
     reflect `path` (\".translation.y\"), `op` (eq|ne|gt|gte|lt|lte) and `equals`; with \
     `max_frames` it steps the game frame by frame instead (ends paused) and reports the exact \
@@ -84,9 +91,13 @@ pub(super) const WAIT_UNTIL: &str = "\
 /// `click_node`.
 pub(super) const CLICK_NODE: &str = "\
     Click a UI element: one selector — text_contains (its label, value or name, \
-    case-insensitive), entity, or rect from a dump. Moves the pointer to its center, checks \
-    nothing covers it (fails naming what does), presses and releases Left, and returns the \
-    UI after the click.";
+    case-insensitive), entity, or rect from a dump. Moves the pointer to its center (`at` \
+    [fx, fy]: a point as fractions of its rect), checks nothing covers it (fails naming what \
+    does), presses and releases Left, and returns the UI after the click. drag_to [fx, fy]: \
+    drag there instead (a slider to 80%: [0.8, 0.5] — a click alone doesn't move one). \
+    scroll_into_view: true wheels its scroll area first until it is in view; \
+    wait_for: a wait_until condition ({source, path, equals} | {source: ui_tree, \
+    text_contains}, timeout_ms 5000) checked after the click, its result in `waited`.";
 
 /// `click_entity`.
 pub(super) const CLICK_ENTITY: &str = "\
@@ -164,12 +175,13 @@ pub(super) const ENABLE_TOOLS: &str = "\
 pub(super) const INPUT_SEQUENCE: &str = "\
     Run device inputs with timing in one call: `steps`, each a call ({\"keyboard\": {…}}, \
     {\"gamepad\": {…}}, {\"mouse\": {…}} — that tool's arguments) or a wait ({\"ticks\": 60} ≈ \
-    1 s). Inputs stay held as the sequence leaves them — release explicitly. At most 3600 \
+    1 s). Inputs stay held as the sequence leaves them — release explicitly, or press with \
+    tap: true (released hold_frames, 2, frames later). At most 3600 \
     ticks. For frame-exact input on a paused game use step_frames inputs.";
 
 /// `game_assert`.
 pub(super) const GAME_ASSERT: &str = "\
-    Check expectations in one call: each {source: game_state|game_ui, path, op: \
+    Check expectations in one call: each {source: game_state|ui_tree, path, op: \
     eq|ne|gt|gte|lt|lte|exists|text_contains, value}. Returns {passed, failed_count, failures \
     with actual values, payloads}.";
 
@@ -180,32 +192,35 @@ pub(super) const UI_TREE: &str = "\
     value (a field's contents, a slider's number), checked, focused, disabled, interaction, \
     clickable. Find what to click here, not in the image. A re-read answers {unchanged: true} \
     or {diff: {added, removed, changed}} against what you were last shown; refresh:true for \
-    the full list. Filters: clickable_only, text_contains.";
+    the full list. Filters: clickable_only, text_contains (text, value or name). include_hidden: true also lists \
+    rows scrolled out of view (`scrolled_out`) with their `scroll_area`.";
 
 /// `gamepad_input`.
 pub(super) const GAMEPAD_INPUT: &str = "\
     A virtual gamepad, as the game's input code sees a real one: `button` (GamepadButton name, \
-    pressed true/false — held until released), `axis` (GamepadAxis name, value -1..1), or \
-    `reset`. Reaches UI navigation too.";
+    pressed true/false — held until released; tap: true presses and releases, hold_frames \
+    2), `axis` (GamepadAxis name, value -1..1), or `reset`. Reaches UI navigation too.";
 
 /// `keyboard_input`.
 pub(super) const KEYBOARD_INPUT: &str = "\
     Press (`pressed` true, default) or release a key by KeyCode name (KeyW, Digit1, Space, \
-    Enter, Escape, ArrowUp, ShiftLeft, …), held until released; `reset: true` releases all. \
-    For text use type_text.";
+    Enter, Escape, ArrowUp, ShiftLeft, …), held until released — or tap: true, pressed for \
+    hold_frames (2) frames and released before the answer; `reset: true` releases all. For \
+    text use type_text.";
 
 /// `mouse_input`.
 pub(super) const MOUSE_INPUT: &str = "\
     The mouse, as the game and bevy_picking see a real one: `button` (Left|Right|Middle|Back|\
-    Forward, pressed true/false — held until released), `move_to` (x, y in screenshot pixels), \
+    Forward, pressed true/false — held until released; tap: true clicks, hold_frames 2), \
+    `move_to` (x, y in screenshot pixels), \
     `motion` (dx, dy — mouse-look), `wheel` (x, y; unit Line|Pixel; negative y scrolls down), \
     `reset`.";
 
 /// `type_text`.
 pub(super) const TYPE_TEXT: &str = "\
     Type a string into whatever has focus (click the field first), as a person on a US \
-    layout would: Shift for capitals and symbols, \\n Enter, \\t Tab, \\b Backspace. Check \
-    the field's `value` in ui_tree.";
+    layout would: Shift for capitals and symbols, \\n Enter, \\t Tab, \\b Backspace. \
+    clear: true empties the field first. Check the field's `value` in ui_tree.";
 
 /// `find_entities`.
 pub(super) const FIND_ENTITIES: &str = "\
@@ -229,7 +244,8 @@ pub(super) const TIME_CONTROL: &str = "\
 pub(super) const STEP_FRAMES: &str = "\
     Advance exactly `frames` frames (1) of `frame_ms` (16.67) game time each, then stay \
     paused. `hold_keys` are held for exactly those frames; `inputs` applies tool calls at exact \
-    frames ([{frame, keyboard|mouse|gamepad: {…}}]); `record` returns values every frame \
+    frames ([{frame, keyboard|mouse|gamepad: {…}}]; tap: true releases hold_frames later, \
+    within the step or after it); `record` returns values every frame \
     ([{entity, component, path} | {resource}]); `until` stops at the first frame a value \
     meets a condition ({…, op, value}). Returns {stepped, stopped_by, recorded, time, state}; \
     `screenshot: true` adds the final frame.";

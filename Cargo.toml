@@ -203,6 +203,12 @@ arbitrary = { version = "1.4", optional = true }
 name = "physics_3d"
 required-features = ["physics_debug"]
 
+[target.'cfg(any(unix, windows))'.dependencies]
+# Bevy's own (through bevy_app), with `termination`: its Ctrl+C handler also hears SIGTERM
+# and SIGHUP, so `kill` ends a game through `AppExit` and its run records the end
+# (review_0004 D03).
+ctrlc = { version = "3.5", features = ["termination"] }
+
 [dev-dependencies]
 bevy = { version = "0.20" }
 proptest = "1"

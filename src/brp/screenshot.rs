@@ -324,7 +324,7 @@ fn capture_in_flight_error(world: &World) -> Option<MethodError> {
         return None;
     }
     Some(MethodError::internal(format!(
-        "{CAPTURE_IN_PROGRESS} ({}): poll it with game/screenshot/get, then ask again",
+        "{CAPTURE_IN_PROGRESS} ({}): ask again in a moment",
         in_flight.path.display()
     )))
 }
@@ -361,8 +361,8 @@ pub(crate) fn screenshot_precondition(
 ) -> Result<(), String> {
     if world.get_resource::<NoRenderMode>().is_some() {
         return Err(
-            "no rendering enabled (no_render): screenshots are unavailable; use game/ui for \
-             on-screen content and game/state for ground truth"
+            "no rendering enabled (no_render): screenshots are unavailable; use ui_tree for \
+             on-screen content and game_state for ground truth"
                 .to_owned(),
         );
     }
@@ -467,7 +467,7 @@ pub(crate) fn screenshot_start_method(
     if world.get_resource::<NoRenderMode>().is_some() {
         return Err(MethodError::internal(
             "no rendering enabled (McpHarnessConfig::no_render): screenshots are unavailable; use \
-             game/ui for on-screen content and game/state for ground truth",
+             ui_tree for on-screen content and game_state for ground truth",
         ));
     }
     // Everything is validated before the world is touched: a rejected request changes nothing.
@@ -730,14 +730,14 @@ impl DebugView {
 fn require_camera(world: &World, entity: Entity) -> Result<Entity, MethodError> {
     let Ok(found) = world.get_entity(entity) else {
         return Err(invalid_params(format!(
-            "camera entity {} does not exist (use game/cameras to list cameras)",
-            entity.to_bits()
+            "camera entity {} does not exist (cameras lists them)",
+            super::entity_label(entity)
         )));
     };
     if !found.contains::<Camera>() {
         return Err(invalid_params(format!(
-            "entity {} is not a camera (use game/cameras to list cameras)",
-            entity.to_bits()
+            "entity {} is not a camera (cameras lists them)",
+            super::entity_label(entity)
         )));
     }
     Ok(entity)
