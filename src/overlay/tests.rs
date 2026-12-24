@@ -917,7 +917,13 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         element_center(app, "run-1").is_some()
     });
     let context = app.world().resource::<RunsView>().context();
-    assert_eq!(context["count"], json!("2 runs"), "{context}");
+    // With what the folders hold on disk.
+    assert!(
+        context["count"]
+            .as_str()
+            .is_some_and(|count| count.starts_with("2 runs, ") && count.ends_with(" KB")),
+        "{context}"
+    );
     assert_eq!(context["runs"][0]["end"], json!("running (this run)"));
     assert_eq!(context["runs"][1]["end"], json!("ended"));
     assert_eq!(context["runs"][1]["duration"], json!("1 min 00 s"));
@@ -993,7 +999,8 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
             modal["bar"]["position"].clone(),
             modal["bar"]["count"].clone()
         ),
-        (json!(1), json!(2))
+        (json!(1), json!(1)),
+        "one Capture, of two views: {modal}"
     );
     let (image, area) = image_rect(&mut app).unwrap();
     let (width, height) = (image.width(), image.height());
@@ -1232,8 +1239,9 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         "the rest of the sidecar is kept"
     );
 
-    click(&mut app, "capture-next");
-    until(&mut app, "the next capture", |app| {
+    // Its other view, by its tab.
+    click(&mut app, "view-depth");
+    until(&mut app, "the depth view", |app| {
         super::runs::modal_state(app.world_mut())
             .is_some_and(|state| plain(&state["bar"]["label"]) == "1501-human-depth")
     });
@@ -1245,7 +1253,7 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         app.world().resource::<Overlay>().open,
         "only the modal closed"
     );
-    click(&mut app, "thumb-1");
+    click(&mut app, "thumb-0");
     until(&mut app, "the modal again", |app| {
         element_center(app, "capture-close").is_some()
     });
@@ -1624,9 +1632,14 @@ fn an_ids_view_makes_picking_pixel_exact() {
         element_center(app, "run-1").is_some()
     });
     click(&mut app, "run-1");
-    until(&mut app, "the thumbnails", |app| {
-        element_center(app, "thumb-1").is_some()
+    // One thumbnail for the Capture's two views (review_0003 U1).
+    until(&mut app, "the thumbnail", |app| {
+        element_center(app, "thumb-0").is_some()
     });
+    assert!(
+        element_center(&mut app, "thumb-1").is_none(),
+        "the ids view has no thumbnail"
+    );
     click(&mut app, "thumb-0");
     let image_rect = |app: &mut App| -> Option<Rect> {
         let world = app.world_mut();
@@ -1750,6 +1763,51 @@ fn an_ids_view_makes_picking_pixel_exact() {
                 .ends_with("1501-human-ids.png"),
         "{notes}"
     );
+    // The views are tabs (review_0003 F02): the ids view keeps the pick, and back. (The note
+    // dropped the picks it was about; elsewhere on the barrel, not to cycle behind it.)
+    let barrel_again = on_capture(120.0, 150.0);
+    press_at(&mut app, barrel_again.x, barrel_again.y);
+    assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
+    assert!(element_center(&mut app, "view-plain").is_some());
+    click(&mut app, "view-ids");
+    until(&mut app, "the ids view in the modal", |app| {
+        image_rect(app).is_some()
+            && state(app)["bar"]["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("ids"))
+    });
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!(["barrel"]),
+        "the pick stays"
+    );
+    assert_eq!(
+        state(&mut app)["bar"]["position"],
+        json!(1),
+        "{}",
+        state(&mut app)
+    );
+    assert_eq!(state(&mut app)["bar"]["count"], json!(1));
+    click(&mut app, "view-plain");
+    until(&mut app, "the plain view again", |app| {
+        image_rect(app).is_some()
+            && state(app)["bar"]["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("plain"))
+    });
+    frames(&mut app, 3);
+    // The zoom buttons step about the middle; Fit goes back.
+    let before = image_rect(&mut app).unwrap();
+    click(&mut app, "zoom-in");
+    frames(&mut app, 2);
+    let stepped = image_rect(&mut app).unwrap();
+    assert!(
+        (stepped.width() / before.width() - 1.25).abs() < 0.01,
+        "{before:?} → {stepped:?}"
+    );
+    click(&mut app, "zoom-fit");
+    frames(&mut app, 2);
+    assert!((image_rect(&mut app).unwrap().width() - before.width()).abs() < 0.5);
     // Inside the wall's box, where nothing is drawn: nothing, where the boxes picked the wall.
     let empty = on_capture(300.0, 230.0);
     press_at(&mut app, empty.x, empty.y);

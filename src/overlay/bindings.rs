@@ -539,6 +539,7 @@ impl BindState {
         bindings: &Bindings,
         button: MouseButton,
         state: ButtonState,
+        over_open: bool,
     ) -> (bool, Option<Hit>) {
         let input = Input::Mouse(button);
         let (taken, hit) = match state {
@@ -553,6 +554,9 @@ impl BindState {
                 };
                 (true, Some(Hit::Captured(binding)))
             }
+            // Over the open overlay its own gestures win (the capture modal's right-drag pans,
+            // its wheel zooms): a binding acts only off it (review_0003 C08).
+            ButtonState::Pressed if over_open => (false, None),
             ButtonState::Pressed => match bindings.lookup(self.held, input) {
                 Some(bound) => {
                     self.consumed.insert(input);
@@ -896,11 +900,21 @@ mod tests {
         assert_eq!(s.pad(&b, pad, GamepadButton::Select, 0.0), (true, None));
         assert_eq!(s.pad(&b, pad, GamepadButton::South, 1.0), (false, None));
         assert_eq!(
-            s.button(&b, MouseButton::Back, press),
+            s.button(&b, MouseButton::Back, press, false),
             (true, Some(Hit::Action(Bound::QuickCapture)))
         );
-        assert_eq!(s.button(&b, MouseButton::Back, release), (true, None));
-        assert_eq!(s.button(&b, MouseButton::Left, press), (false, None));
+        assert_eq!(
+            s.button(&b, MouseButton::Back, release, false),
+            (true, None)
+        );
+        assert_eq!(s.button(&b, MouseButton::Left, press, false), (false, None));
+        // Over the open overlay a bound button is the overlay's gesture (review_0003 C08); its
+        // release is not taken either, since its press wasn't.
+        assert_eq!(s.button(&b, MouseButton::Back, press, true), (false, None));
+        assert_eq!(
+            s.button(&b, MouseButton::Back, release, true),
+            (false, None)
+        );
     }
 
     #[test]
@@ -932,7 +946,7 @@ mod tests {
         s.capturing = Some((Bound::QuickCapture, 0));
         // The left button is for clicking the overlay's own buttons.
         assert_eq!(
-            s.button(&b, MouseButton::Left, ButtonState::Pressed),
+            s.button(&b, MouseButton::Left, ButtonState::Pressed, true),
             (false, None)
         );
         // F4 is the toggle's: setting it here moves it, and the toggle keeps its gamepad key.

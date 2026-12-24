@@ -905,8 +905,15 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the button is gone without an error.
 - **The Runs view** (`src/overlay/runs.rs`, the overlay's Runs button; `src/run/list.rs`,
   `src/run/pack.rs`): the run folders beside this one, newest first, read from their
-  `run.json` whenever the view opens or refreshes (no index: the folders are the record);
-  a run without a `summary` (this one, a crash) is summarized from its files. The selected
+  `run.json` whenever the view opens or refreshes (no index: the folders are the record),
+  on `AsyncComputeTaskPool` with each folder's size (`list::with_sizes`, `folder_bytes`
+  ≤ 100 000 entries; shown per run, in the detail and in the header's total: nothing prunes
+  run folders, so a person sees what they take — review_0003 C07), `finish_listing`
+  reselecting the run that was selected; a run without a `summary` (this one, a crash) is
+  summarized from its files. Why Replay can't run (`replay_blocker`, which reads the
+  recording's `session.json`) is worked out when a run is selected and when the build hash
+  arrives, into `RunsView::replay` — it was read every frame (C06); Replay and Pack carry
+  `.off` when they can't act. The running run's frame count is this frame. The selected
   run's notes (≤ 200) and captures (≤ 60) are read then; each capture is decoded and scaled
   on `AsyncComputeTaskPool` at the drawn width × `overlay_scale` and written into the
   embedded source **beside the template** (`bevy_mcp_harness/overlay/runs/<gen>/<n>.png`,
@@ -961,9 +968,16 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   views; a clicked entity link in a note picks its entity (Clear picks drops it). The panel's
   "n of m things here" line is always there: when it appeared after the first pick, the
   image shrank and the second click missed. Write a note… opens the editor on the picks;
-  its Add is `game/note` with `capture`, `picked` and `at`. Previous/Next go through the
-  run's captures; a click beside the image, Close or Esc closes it. A capture's name (from
-  its sidecar) is its label, on the thumbnail and in the bar. The detail is headed by the
+  its Add is `game/note` with `capture`, `picked` and `at`. **A Capture's views are one**
+  (`capture_groups`: a `<ms>-human-<view>` file joins the one before it unless it is a
+  `plain` view; anything else is its own; `leads`): one thumbnail ("n views"), the bar's
+  "1 of n" counts Captures, Previous/Next (and ← →) go by Capture, and the views are tabs
+  (`view-<name>`, `RunsAction::View`, `switch_view`: the same frame, so picks, link mode,
+  zoom and pan stay — review_0003 U1, F02). A click beside the image, Close or Esc closes
+  it. A capture's name (from its sidecar) is its label, on the thumbnail and in the bar;
+  without one it is its time of day and what it is (`18:13:20 · ids`), not its stem's Unix
+  milliseconds. A sidecar's `debug_view` is read by the thumbnail task (`SidecarMeta`), not
+  again per modal open (sidecars are up to 16 MiB). The hint is one short line of gestures. The detail is headed by the
   run's name, then sections under rules: the summary, the notes **on the run** (rendered,
   with time, frame and author — a capture's notes are in its modal, and the thumbnail
   carries their count), the captures. Rename… opens the rename box (an empty Save is
@@ -974,7 +988,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   **Zoom**: Ctrl+wheel over the capture zooms at the pointer (`zoom_at`, ×1.25 a notch, up to
   8×; the capture's point under the pointer stays as far as the image can move — it never
   shows past its edges, `clamp_pan`); zoomed, the wheel pans (Shift+wheel across) and so does
-  a right/middle drag; Ctrl+0 fits. The image is absolutely positioned in `CaptureArea`
+  a right/middle drag; Ctrl+0 fits. The bar has − Fit + (`RunsAction::Zoom`, `zoom_step`:
+  about the middle). A bound mouse button pressed over the open overlay is the overlay's,
+  never a binding (`BindState::button`'s `over_open`; the wheel already was), so a binding
+  on Right or Middle can't take the modal's drag (C08). The image is absolutely positioned in `CaptureArea`
   (`size_image`: centered + pan): a flex item larger than its container isn't centered on the
   cross axis in taffy, which put a zoomed capture's top at the room's top. Ctrl is read from
   `OverlayKeys` (see "Input isolation" below).

@@ -407,6 +407,16 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
                 .before(bevy::input::gamepad::gamepad_event_processing_system)
                 .run_if(resource_exists::<Messages<bevy::input::gamepad::RawGamepadEvent>>),
         );
+    app.add_observer(
+        |built: On<bevy_markup::prelude::HtmlUiBuilt>,
+         ui: Query<(), With<HarnessUi>>,
+         before: Option<ResMut<RemBefore>>| game_ui_built(built.entity, ui, before),
+    )
+    .add_observer(
+        |built: On<bevy_markup::prelude::HtmlUiRestyled>,
+         ui: Query<(), With<HarnessUi>>,
+         before: Option<ResMut<RemBefore>>| game_ui_built(built.entity, ui, before),
+    );
     app.init_resource::<Overlay>()
         .init_resource::<OverlayKeys>()
         .init_resource::<AgentPanel>()
@@ -519,7 +529,7 @@ fn intercept(
         }
     }
     for button in buttons.read() {
-        let (taken, hit) = keys.button(&bindings, button.button, button.state);
+        let (taken, hit) = keys.button(&bindings, button.button, button.state, open && over);
         hits.extend(hit);
         if taken || (open && !over) {
             button.button = NEUTRAL_BUTTON;
@@ -1169,32 +1179,46 @@ fn hide_for_capture(
 /// `html` rule).
 const ROOT_FONT_PX: f32 = 14.0;
 
-/// `RemSize` as it was before bevy_markup's build ran this frame.
+/// `RemSize` as it was before bevy_markup's build ran this frame, and whether one of the game's
+/// own UIs was built or restyled this frame (each build sets `RemSize`).
 #[derive(Resource, Default)]
-struct RemBefore(Option<f32>);
+struct RemBefore(Option<f32>, bool);
 
 fn remember_rem_size(rem: Option<Res<bevy::text::RemSize>>, mut before: ResMut<RemBefore>) {
-    before.0 = rem.map(|rem| rem.0);
+    *before = RemBefore(rem.map(|rem| rem.0), false);
+}
+
+/// A UI that isn't the overlay's was built or restyled: its `RemSize` stands.
+fn game_ui_built(
+    entity: Entity,
+    ui: Query<(), With<HarnessUi>>,
+    before: Option<ResMut<RemBefore>>,
+) {
+    if !ui.contains(entity)
+        && let Some(mut before) = before
+    {
+        before.1 = true;
+    }
 }
 
 /// bevy_markup sets Bevy's global `RemSize` to each UI's root `font-size` when it builds it,
 /// and so to the overlay's: every `Val::Rem` in the game's own UI changed size while the
-/// overlay was open, and stayed so (review_0003 C01). A change this frame to exactly the
-/// overlay's root size is the overlay's build: undone. The game's own bevy_markup UIs keep
-/// syncing it as before.
+/// overlay was open, and stayed so (review_0003 C01). A change this frame when only the
+/// overlay's UIs were built is undone, and so is one to exactly the overlay's root size (a game
+/// UI built the same frame, before it). The game's own bevy_markup UIs keep syncing it.
 fn restore_rem_size(
     rem: Option<ResMut<bevy::text::RemSize>>,
     before: Res<RemBefore>,
     scale: Res<OverlayScale>,
     text: Res<display::OverlayTextScale>,
 ) {
-    let (Some(mut rem), Some(before)) = (rem, before.0) else {
+    let Some(mut rem) = rem else {
         return;
     };
     // As `scale_css` writes it: two decimals.
     let overlay = (ROOT_FONT_PX * scale.0 * text.0 * 100.0).round() / 100.0;
-    if rem.0 != before && (rem.0 - overlay).abs() < 0.01 {
-        rem.0 = before;
+    if rem.0 != before.0.unwrap_or(rem.0) && (!before.1 || (rem.0 - overlay).abs() < 0.01) {
+        rem.0 = before.0.unwrap_or(rem.0);
     }
 }
 

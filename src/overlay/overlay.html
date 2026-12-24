@@ -22,7 +22,7 @@
   <p class="key-name">{{ row.name }}</p>
   <div class="row">
     {% for slot in row.slots %}
-    <button id="key-{{ row.id }}-{{ slot.slot }}" class="key{% if slot.capturing %} on{% endif %}" data-on-click="harness:keys-set" data-with='{"action": "{{ row.id }}", "slot": {{ slot.slot }}}'>{{ slot.label }}</button>
+    <button id="key-{{ row.id }}-{{ slot.slot }}" class="key{% if slot.capturing %} on{% endif %}" data-on-click="harness:keys-set" data-with="{{ json(action=row.id, slot=slot.slot) }}">{{ slot.label }}</button>
     {% endfor %}
   </div>
   {% endfor %}
@@ -45,15 +45,15 @@
 <div class="display">
   <p class="key-name">UI size</p>
   <div class="row">
-    <button id="display-ui-less" class="step{% if not display.ui_less %} off{% endif %}" data-on-click="harness:display-ui" data-with='{"step": -1}'>−</button>
+    <button id="display-ui-less" class="step{% if not display.ui_less %} off{% endif %}" data-on-click="harness:display-ui" data-with="{{ json(step=-1) }}">−</button>
     <p class="amount">{{ display.ui }} %</p>
-    <button id="display-ui-more" class="step{% if not display.ui_more %} off{% endif %}" data-on-click="harness:display-ui" data-with='{"step": 1}'>+</button>
+    <button id="display-ui-more" class="step{% if not display.ui_more %} off{% endif %}" data-on-click="harness:display-ui" data-with="{{ json(step=1) }}">+</button>
   </div>
   <p class="key-name">Text size</p>
   <div class="row">
-    <button id="display-text-less" class="step{% if not display.text_less %} off{% endif %}" data-on-click="harness:display-text" data-with='{"step": -1}'>−</button>
+    <button id="display-text-less" class="step{% if not display.text_less %} off{% endif %}" data-on-click="harness:display-text" data-with="{{ json(step=-1) }}">−</button>
     <p class="amount">{{ display.text }} %</p>
-    <button id="display-text-more" class="step{% if not display.text_more %} off{% endif %}" data-on-click="harness:display-text" data-with='{"step": 1}'>+</button>
+    <button id="display-text-more" class="step{% if not display.text_more %} off{% endif %}" data-on-click="harness:display-text" data-with="{{ json(step=1) }}">+</button>
   </div>
   <div class="row">
     <button id="display-reset" data-on-click="harness:display-reset">Reset</button>

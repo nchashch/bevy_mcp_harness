@@ -127,6 +127,14 @@ The design history behind these changes lives in
   `game/capture_name`: `name` in its sidecar, the file name unchanged), shown on its
   thumbnail and in its modal beside the time it was taken. A note on a capture lists every
   view of its Capture (`views`).
+- The Runs view reads the run folders off the main thread and shows what each takes on
+  disk, and the total. Replay and Pack look disabled when they can't act, and the running
+  run shows its frame count. The views of one Capture are one thumbnail; in the capture
+  modal they are tabs that keep the picks, zoom and pan, "1 of n" counts Captures, and ← →
+  step through them. Captures without a name are labelled by time of day and view, not by
+  their file name. The modal has zoom buttons (− Fit +), a shorter hint, and a backdrop the
+  Runs view doesn't show through. Links in notes are blue and underlined, apart from code.
+  A mouse button bound to an overlay action no longer takes the modal's drag.
 - The Runs view's run detail has a typographic hierarchy: the run's name as a heading,
   sections (Summary, Notes on the run, Captures) under rules. It lists only the notes on
   the run; a capture's notes are in its modal, beside the capture (under it in a narrow or

@@ -1,9 +1,15 @@
 <div class="modal-bar">
   <p class="modal-title">{{ label }}{% if named %} ({{ stem }}){% endif %}{% if captured %} · {{ captured }}{% endif %} · {{ position }} of {{ count }}{% if loading %} · loading…{% endif %}</p>
+  {% for tab in tabs %}<button id="view-{{ tab.view }}" class="tab{% if tab.on %} on{% endif %}" data-on-click="harness:runs-view" data-with="{{ json(index=tab.index) }}">{{ tab.view }}</button>{% endfor %}
   <button id="capture-rename" data-on-click="harness:runs-rename-capture">{% if named %}Edit caption…{% else %}Caption…{% endif %}</button>
   {% if more %}
   <button id="capture-previous" data-on-click="harness:runs-previous">&lt; Previous</button>
   <button id="capture-next" data-on-click="harness:runs-next">Next &gt;</button>
   {% endif %}
-  <button id="capture-close" data-on-click="harness:runs-shut">Close</button>
+  <div class="row zoom">
+    <button id="zoom-out" class="step" data-on-click="harness:runs-zoom" data-with="{{ json(step=-1) }}">−</button>
+    <button id="zoom-fit" data-on-click="harness:runs-zoom" data-with="{{ json(step=0) }}">Fit</button>
+    <button id="zoom-in" class="step" data-on-click="harness:runs-zoom" data-with="{{ json(step=1) }}">+</button>
+    <button id="capture-close" data-on-click="harness:runs-shut">Close</button>
+  </div>
 </div>

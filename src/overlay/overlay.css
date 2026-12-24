@@ -328,8 +328,10 @@ textarea:focus-visible {
   color: #9aa6b2;
 }
 
+/* Links blue and underlined, apart from code's amber (review_0003 U5). */
 .md a {
-  color: #ff8c3a;
+  color: #7fb8ff;
+  text-decoration: underline;
 }
 
 /* What a capture kept for a pick (`runs/modal.rs`, `value_groups`). */
@@ -472,6 +474,12 @@ input {
   align-items: center;
   gap: 8px;
   padding: 0px 0px 8px 0px;
+}
+
+/* The zoom buttons and Close stay together when the bar wraps (review_0003 U7). */
+.modal-bar .zoom {
+  flex-wrap: nowrap;
+  gap: 4px;
 }
 
 .modal-title {

@@ -421,6 +421,35 @@ fn picks_at(loaded: &Loaded, at: Vec2) -> Vec<Pick> {
 }
 
 /// Opens capture `index` of the selected run in the modal (spawning it if it isn't open).
+/// Another view of the same Capture, from the modal's tabs: the same frame, so the picks, the
+/// zoom and the pan stay. Another Capture is opened afresh.
+pub(super) fn switch_view(world: &mut World, index: usize) {
+    let kept = {
+        let view = world.resource::<RunsView>();
+        view.enlarged.as_ref().and_then(|enlarged| {
+            (view.groups.get(enlarged.index) == view.groups.get(index)).then(|| {
+                (
+                    enlarged.picked.clone(),
+                    enlarged.linking,
+                    enlarged.links.clone(),
+                    enlarged.zoom,
+                    enlarged.pan,
+                )
+            })
+        })
+    };
+    enlarge(world, index);
+    if let Some((picked, linking, links, zoom, pan)) = kept
+        && let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut()
+    {
+        enlarged.picked = picked;
+        enlarged.linking = linking;
+        enlarged.links = links;
+        enlarged.zoom = zoom;
+        enlarged.pan = pan;
+    }
+}
+
 pub(super) fn enlarge(world: &mut World, index: usize) {
     let width = world
         .query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
@@ -506,7 +535,8 @@ fn spawn_modal(world: &mut World) {
             CaptureModal,
             HarnessUi,
             GlobalZIndex(i32::MAX - 6),
-            BackgroundColor(Color::srgba(0.0, 0.0, 0.0, 0.88)),
+            // Opaque enough that the Runs view's text doesn't read through (review_0003 U4).
+            BackgroundColor(Color::srgba(0.02, 0.03, 0.04, 0.97)),
             Node {
                 position_type: PositionType::Absolute,
                 top: Val::Px(0.0),
@@ -591,12 +621,18 @@ fn escape_closes_the_modal(
     dialogs: Res<crate::overlay::dialogs::Dialogs>,
     mut overlay: ResMut<crate::overlay::Overlay>,
 ) {
-    let (mut escape, mut fit_key) = (false, false);
+    let (mut escape, mut fit_key, mut step) = (false, false, 0);
     for key in keys.read() {
         if key.state != bevy::input::ButtonState::Pressed {
             continue;
         }
         escape |= key.key_code == KeyCode::Escape;
+        // ← → step through the run's Captures (review_0003 U6).
+        match key.key_code {
+            KeyCode::ArrowLeft => step = -1,
+            KeyCode::ArrowRight => step = 1,
+            _ => {}
+        }
         fit_key |= held.0.pressed(Key::Control)
             && (key.key_code == KeyCode::Digit0 || key.key_code == KeyCode::Numpad0);
     }
@@ -606,6 +642,15 @@ fn escape_closes_the_modal(
         && let Some(enlarged) = view.enlarged.as_mut()
     {
         (enlarged.zoom, enlarged.pan) = (1.0, Vec2::ZERO);
+    }
+    if step != 0 && view.enlarged.is_some() && !dialogs.any_open() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(if step < 0 {
+                RunsAction::Previous
+            } else {
+                RunsAction::Next
+            }));
     }
     if escape && view.enlarged.is_some() && !dialogs.any_open() {
         overlay
@@ -763,6 +808,26 @@ pub(super) fn zoom_at(
     let next_size = fitted * next;
     let next_center = at - on_image * next_size;
     (next, clamp_pan(next_center - center, next_size, room))
+}
+
+/// The zoom buttons: [`zoom_step`] on the capture in the modal.
+pub(super) fn zoom_by(world: &mut World, step: i32) {
+    if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
+        (enlarged.zoom, enlarged.pan) = zoom_step((enlarged.zoom, enlarged.pan), step);
+    }
+}
+
+/// A zoom button: a step about the middle of what is shown (the pan scales with it; drawing
+/// clamps it), or back to fitted.
+pub(super) fn zoom_step((zoom, pan): (f32, Vec2), step: i32) -> (f32, Vec2) {
+    let next = match step {
+        0 => 1.0,
+        _ => (zoom * ZOOM_STEP.powi(step)).clamp(1.0, MAX_ZOOM),
+    };
+    if next == 1.0 {
+        return (1.0, Vec2::ZERO);
+    }
+    (next, pan * (next / zoom))
 }
 
 /// Ctrl+wheel over the capture zooms at the pointer; zoomed, the wheel moves it (Shift: across).
@@ -983,16 +1048,38 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
     let label = view
         .captures
         .get(enlarged.index)
-        .map(|capture| breakable(capture.label()));
+        .map(|capture| breakable(&capture.label()));
     let capture = view.captures.get(enlarged.index);
+    // Position by Capture; the views of this one as tabs (review_0003 U1, F02).
+    let leads = super::leads(&view.groups);
+    let group = view
+        .groups
+        .get(enlarged.index)
+        .copied()
+        .unwrap_or(enlarged.index);
+    let position = leads.iter().position(|&lead| lead == group).unwrap_or(0);
+    let tabs: Vec<Value> = view
+        .captures
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| view.groups.get(*i) == Some(&group))
+        .map(|(i, member)| {
+            json!({
+                "index": i,
+                "view": member.capture_view().unwrap_or("plain"),
+                "on": i == enlarged.index,
+            })
+        })
+        .collect();
     let bar = json!({
         "label": label,
         "stem": capture.map(|c| breakable(&c.stem)),
         "named": capture.is_some_and(|c| c.name.is_some()),
         "captured": capture.and_then(|c| c.captured_ms).map(super::captured_text),
-        "position": enlarged.index + 1,
-        "count": view.captures.len(),
-        "more": view.captures.len() > 1,
+        "position": position + 1,
+        "count": leads.len(),
+        "more": leads.len() > 1,
+        "tabs": if tabs.len() > 1 { tabs } else { Vec::new() },
         "picked": !enlarged.picked.is_empty(),
         "loading": enlarged.loaded.is_none(),
     });
@@ -1024,22 +1111,22 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
             enlarged.here
         )
     });
+    // Short (review_0003 U8): what each gesture does, one line.
     let hint = match (sidecar, ids.is_some()) {
-        (Some(false), _) => "This capture has no sidecar: notes are on the whole capture.",
+        (Some(false), _) => "No sidecar: notes are on the whole capture ·",
         (_, true) => {
-            "Click something to pick exactly what is drawn there (again: what is behind it), \
-             Shift+click for more."
+            "Click picks exactly what is drawn (again: what is behind) · Shift+click adds ·"
         }
-        _ => "Click something to pick it (again: the one behind), Shift+click for more.",
+        _ => "Click picks (again: the one behind) · Shift+click adds ·",
     };
     let zoom = enlarged.zoom;
     let hint = if zoom > 1.0 {
         format!(
-            "{hint} Zoom {:.0} %: the wheel or a right-drag moves it, Ctrl+0 fits.",
+            "{hint} Zoom {:.0} %: wheel or right-drag moves, Ctrl+0 fits · ← → Captures ·",
             zoom * 100.0
         )
     } else {
-        format!("{hint} Ctrl+wheel zooms.")
+        format!("{hint} Ctrl+wheel zooms · ← → Captures ·")
     };
     let values = enlarged
         .loaded
@@ -1283,8 +1370,13 @@ const MAX_VIEWS: usize = 12;
 /// …), so it is the nearest plain one at or before it and those after it up to the next
 /// plain one. The views are read from the sidecars.
 fn views_of(view: &RunsView, index: usize) -> serde_json::Map<String, Value> {
+    // From the thumbnail task's read of each sidecar; a sidecar it hasn't read yet is read
+    // here (they are up to 16 MiB with components: review_0003 C07).
     let debug_view = |i: usize| -> Option<String> {
         let capture = view.captures.get(i)?;
+        if capture.task.is_none() {
+            return capture.debug_view.clone();
+        }
         read_sidecar(&capture.path)?["debug_view"]
             .as_str()
             .map(str::to_owned)
@@ -1409,6 +1501,18 @@ mod tests {
     /// by the height for a wide room, by the width for a tall one, and scaled up when small.
     /// Zooming keeps the capture's point under the pointer where the image can move there,
     /// stays between fitted and `MAX_ZOOM`, and the pan never shows past the image's edges.
+    /// The zoom buttons: a step in or out about the middle (the pan scales with the image),
+    /// clamped to fitted and `MAX_ZOOM`; Fit (0) goes back.
+    #[test]
+    fn zoom_buttons_step_about_the_middle() {
+        let pan = Vec2::new(40.0, -20.0);
+        let (zoom, moved) = zoom_step((2.0, pan), 1);
+        assert!((zoom - 2.5).abs() < 1e-5 && (moved - pan * 1.25).length() < 1e-3);
+        assert_eq!(zoom_step((1.0, Vec2::ZERO), -1), (1.0, Vec2::ZERO));
+        assert_eq!(zoom_step((MAX_ZOOM, pan), 1).0, MAX_ZOOM);
+        assert_eq!(zoom_step((3.0, pan), 0), (1.0, Vec2::ZERO));
+    }
+
     #[test]
     fn zoom_keeps_the_point_under_the_pointer() {
         let (room, center, fitted) = (

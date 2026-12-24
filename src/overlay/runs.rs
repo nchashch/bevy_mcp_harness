@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use super::{OverlayRoot, OverlayScale, STYLESHEET};
 use crate::brp::HarnessUi;
 use crate::run::RunPaths;
-use crate::run::list::{RunEntry, duration_text, list_runs, read_run, started_text};
+use crate::run::list::{RunEntry, bytes_text, duration_text, read_run, started_text};
 use crate::run::pack::PackJob;
 
 mod modal;
@@ -51,6 +51,10 @@ pub(super) enum RunsAction {
     Pack,
     Replay,
     Open(usize),
+    /// Another view of the Capture in the modal (its tabs): picks, zoom and pan kept.
+    View(usize),
+    /// The modal's zoom buttons: a step in (1), out (-1), or back to fitted (0).
+    Zoom(i32),
     Shut,
     Previous,
     Next,
@@ -89,6 +93,14 @@ impl RunsAction {
             "harness:runs-pack" => Self::Pack,
             "harness:runs-replay" => Self::Replay,
             "harness:runs-open" => Self::Open(index()?),
+            "harness:runs-view" => Self::View(index()?),
+            "harness:runs-zoom" => Self::Zoom(
+                payload
+                    .get("step")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .clamp(-1, 1) as i32,
+            ),
             "harness:runs-shut" => Self::Shut,
             "harness:runs-previous" => Self::Previous,
             "harness:runs-next" => Self::Next,
@@ -116,14 +128,34 @@ struct CaptureView {
     name: Option<String>,
     /// When it was taken (Unix ms): its sidecar's `utc_ms`, else the file name's prefix.
     captured_ms: Option<u64>,
+    /// The view it shows, once its sidecar is read (`None` before, or without one).
+    debug_view: Option<String>,
     thumb: Option<String>,
     task: Option<ImageTask>,
 }
 
 impl CaptureView {
-    /// Its name, else its stem.
-    fn label(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.stem)
+    /// Its name, else when it was taken and what it is: `23:48:24 · plain` for a view of the
+    /// overlay's Capture, `23:48:24 · <label>` for another capture, its stem without a time
+    /// (review_0003 U1: the stems' Unix milliseconds read as noise).
+    pub(super) fn label(&self) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
+        let what = self
+            .stem
+            .split_once('-')
+            .map_or(self.stem.as_str(), |(_, rest)| rest);
+        let what = what.strip_prefix("human-").unwrap_or(what);
+        match self.captured_ms {
+            Some(ms) => format!("{} · {what}", clock_text(ms)),
+            None => self.stem.clone(),
+        }
+    }
+
+    /// The view of an overlay Capture this file is (`<ms>-human-<view>`), from its name.
+    pub(super) fn capture_view(&self) -> Option<&str> {
+        self.stem.split_once('-')?.1.strip_prefix("human-")
     }
 
     fn file(&self) -> String {
@@ -145,6 +177,8 @@ pub(super) struct RunsView {
     notes: Vec<Value>,
     notes_count: usize,
     captures: Vec<CaptureView>,
+    /// [`capture_groups`] of `captures`.
+    groups: Vec<usize>,
     captures_count: usize,
     enlarged: Option<modal::Enlarged>,
     generation: u64,
@@ -157,6 +191,16 @@ pub(super) struct RunsView {
     /// thread: Replay needs the build that recorded the run.
     build: Option<String>,
     build_task: Option<Task<Option<String>>>,
+    /// Why the selected run can't be replayed now ([`replay_blocker`]): worked out when a run
+    /// is selected and when the build hash arrives, not per frame — it reads the recording's
+    /// `session.json` (review_0003 C06).
+    replay: Option<String>,
+    /// The run folders being read (with their sizes) off the main thread, and the folder to
+    /// select when they are.
+    list_task: Option<Task<Vec<RunEntry>>>,
+    reselect: Option<PathBuf>,
+    /// This frame (`FrameCount`): the running run's frame count.
+    frame: u64,
 }
 
 impl RunsView {
@@ -169,7 +213,7 @@ impl RunsView {
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<RunsView>()
-        .add_systems(Update, poll_runs)
+        .add_systems(Update, (poll_runs, finish_listing))
         .add_systems(
             PostUpdate,
             // After the scrollbars are measured: in either order the template was a frame
@@ -191,6 +235,8 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::Pack => pack(world),
         RunsAction::Replay => replay(world),
         RunsAction::Open(index) => modal::enlarge(world, index),
+        RunsAction::View(index) => modal::switch_view(world, index),
+        RunsAction::Zoom(step) => modal::zoom_by(world, step),
         RunsAction::Shut => modal::shut_modal(world),
         RunsAction::Unpick => {
             if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
@@ -246,18 +292,38 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         }
         RunsAction::ShowEntity(entity) => modal::show_entity(world, entity),
         RunsAction::Previous | RunsAction::Next => {
+            // By Capture: its first file (the plain view); the tabs switch views.
             let view = world.resource::<RunsView>();
-            let (Some(enlarged), count) = (&view.enlarged, view.captures.len()) else {
+            let Some(enlarged) = &view.enlarged else {
                 return;
             };
-            let index = if matches!(action, RunsAction::Next) {
-                (enlarged.index + 1) % count
-            } else {
-                (enlarged.index + count - 1) % count
+            let leads: Vec<usize> = leads(&view.groups);
+            let Some(at) = leads
+                .iter()
+                .position(|&lead| Some(&lead) == view.groups.get(enlarged.index))
+            else {
+                return;
             };
+            let count = leads.len();
+            let next = if matches!(action, RunsAction::Next) {
+                (at + 1) % count
+            } else {
+                (at + count - 1) % count
+            };
+            let index = leads[next];
             modal::enlarge(world, index);
         }
     }
+}
+
+/// The first file of every Capture, in order.
+pub(super) fn leads(groups: &[usize]) -> Vec<usize> {
+    groups
+        .iter()
+        .enumerate()
+        .filter(|(index, group)| index == *group)
+        .map(|(index, _)| index)
+        .collect()
 }
 
 /// A method call for the view, as the person: an error is its message.
@@ -362,21 +428,52 @@ fn open_view(world: &mut World) {
         return;
     };
     let runs_dir = paths.dir.parent().map(Path::to_owned).unwrap_or_default();
-    let entries = list_runs(&runs_dir, &paths.dir);
     let needs_build = world.resource::<RunsView>().build.is_none();
     {
         let mut view = world.resource_mut::<RunsView>();
         view.open = true;
-        view.runs_dir = runs_dir;
-        view.entries = entries;
+        view.runs_dir = runs_dir.clone();
         view.message = None;
+        view.reselect = None;
+        view.list_task = Some(list_task(runs_dir, paths.dir.clone()));
         if needs_build && view.build_task.is_none() {
             view.build_task =
                 Some(AsyncComputeTaskPool::get().spawn(async { crate::record::build_id().ok() }));
         }
     }
     spawn_view(world);
-    select(world, 0);
+}
+
+/// The run folders, with their sizes, read on the async pool (a person's runs folder grows with
+/// every game start: review_0003 C07).
+fn list_task(runs: PathBuf, current: PathBuf) -> Task<Vec<RunEntry>> {
+    AsyncComputeTaskPool::get().spawn(async move { crate::run::list::with_sizes(&runs, &current) })
+}
+
+/// The listing is in: shown, and the run that was selected selected again (else the newest).
+fn finish_listing(world: &mut World) {
+    let entries = {
+        let mut view = world.resource_mut::<RunsView>();
+        let Some(task) = view.list_task.as_mut() else {
+            return;
+        };
+        let Some(entries) = block_on(future::poll_once(task)) else {
+            return;
+        };
+        view.list_task = None;
+        entries
+    };
+    let mut view = world.resource_mut::<RunsView>();
+    if !view.open {
+        return;
+    }
+    let index = view
+        .reselect
+        .take()
+        .and_then(|dir| entries.iter().position(|entry| entry.dir == dir))
+        .unwrap_or(0);
+    view.entries = entries;
+    select(world, index);
 }
 
 /// Takes the view down (the overlay closing does too: [`on_overlay_closed`]).
@@ -400,6 +497,7 @@ pub(super) fn on_overlay_closed(world: &mut World) {
         view.open = false;
         view.selected = None;
         view.captures.clear();
+        view.groups.clear();
         view.notes.clear();
         view.enlarged = None;
         std::mem::take(&mut view.assets)
@@ -464,12 +562,10 @@ fn refresh(world: &mut World) {
             .and_then(|i| view.entries.get(i))
             .map(|entry| entry.dir.clone())
     };
-    let entries = list_runs(&world.resource::<RunsView>().runs_dir, &paths.dir);
-    let index = selected_dir
-        .and_then(|dir| entries.iter().position(|entry| entry.dir == dir))
-        .unwrap_or(0);
-    world.resource_mut::<RunsView>().entries = entries;
-    select(world, index);
+    let mut view = world.resource_mut::<RunsView>();
+    view.reselect = selected_dir;
+    let runs = view.runs_dir.clone();
+    view.list_task = Some(list_task(runs, paths.dir));
 }
 
 /// Shows run `index`: its notes in full, and its captures as thumbnails being made.
@@ -484,6 +580,7 @@ fn select(world: &mut World, index: usize) {
         };
         view.selected = Some(index);
         view.enlarged = None;
+        view.replay = replay_blocker(&view, &entry);
         view.generation += 1;
         let (notes, notes_count) = read_notes(&entry.dir);
         view.notes = notes;
@@ -506,12 +603,14 @@ fn select(world: &mut World, index: usize) {
                     })),
                     path,
                     captured_ms: stem_ms(&stem),
+                    debug_view: None,
                     stem,
                     name: None,
                     thumb: None,
                 }
             })
             .collect();
+        view.groups = capture_groups(&view.captures);
         std::mem::take(&mut view.assets)
     };
     remove_assets(world, &old_assets);
@@ -674,6 +773,8 @@ pub(super) fn breakable(text: &str) -> String {
 struct SidecarMeta {
     name: Option<String>,
     utc_ms: Option<u64>,
+    /// The view it shows (`plain`, `ids`, `depth`, …).
+    debug_view: Option<String>,
 }
 
 fn sidecar_meta(capture: &Path) -> SidecarMeta {
@@ -690,6 +791,7 @@ fn sidecar_meta(capture: &Path) -> SidecarMeta {
     SidecarMeta {
         name: value["name"].as_str().map(str::to_owned),
         utc_ms: value["utc_ms"].as_u64(),
+        debug_view: value["debug_view"].as_str().map(str::to_owned),
     }
 }
 
@@ -700,6 +802,27 @@ fn stem_ms(stem: &str) -> Option<u64> {
     (digits.len() >= 12 && digits.bytes().all(|b| b.is_ascii_digit()))
         .then(|| digits.parse().ok())
         .flatten()
+}
+
+/// `20:45:03`: a capture's time of day (UTC).
+fn clock_text(ms: u64) -> String {
+    let [_, _, _, hour, minute, second] = crate::annotate::utc_parts(ms / 1000);
+    format!("{hour:02}:{minute:02}:{second:02}")
+}
+
+/// Which Capture each file belongs to, as the index of its first file: the overlay's Capture
+/// writes its views one after another, `human-plain` first (`capture_views`), and every view
+/// shows the same paused frame, so they are one thumbnail with view tabs in the modal
+/// (review_0003 U1, F02). Any other capture is a Capture of its own.
+fn capture_groups(captures: &[CaptureView]) -> Vec<usize> {
+    let mut groups: Vec<usize> = Vec::with_capacity(captures.len());
+    for (index, capture) in captures.iter().enumerate() {
+        let joins = index > 0
+            && matches!(capture.capture_view(), Some(view) if view != "plain")
+            && captures[groups[index - 1]].capture_view().is_some();
+        groups.push(if joins { groups[index - 1] } else { index });
+    }
+    groups
 }
 
 /// `2026-12-19 20:45:03 UTC`: when a capture was taken.
@@ -830,12 +953,24 @@ pub(super) fn relaunch_args(
 }
 
 /// Finished thumbnails, the enlarged capture, the build hash and a pack.
-fn poll_runs(mut view: ResMut<RunsView>, registry: Option<Res<EmbeddedAssetRegistry>>) {
+fn poll_runs(
+    mut view: ResMut<RunsView>,
+    registry: Option<Res<EmbeddedAssetRegistry>>,
+    frame: Option<Res<bevy::diagnostic::FrameCount>>,
+) {
+    let frame = frame.map_or(0, |frame| u64::from(frame.0));
+    if view.frame != frame {
+        view.frame = frame;
+    }
     if let Some(task) = view.build_task.as_mut()
         && let Some(build) = block_on(future::poll_once(task))
     {
         view.build = build;
         view.build_task = None;
+        // Replay waited on the hash ("Checking this build…").
+        if let Some(entry) = view.selected.and_then(|i| view.entries.get(i)).cloned() {
+            view.replay = replay_blocker(&view, &entry);
+        }
     }
     if let Some(job) = &view.pack
         && let Some(result) = job.result()
@@ -874,6 +1009,7 @@ fn poll_runs(mut view: ResMut<RunsView>, registry: Option<Res<EmbeddedAssetRegis
             capture.task = None;
             capture.name = meta.name;
             capture.captured_ms = meta.utc_ms.or(capture.captured_ms);
+            capture.debug_view = meta.debug_view;
             if let Some(png) = png {
                 let name = format!("runs/{generation}/{index}.png");
                 let path = format!("bevy_mcp_harness/overlay/{name}");
@@ -936,6 +1072,9 @@ fn context_value(view: &RunsView) -> Value {
                 counts.push("packed (out of date)".to_owned());
             } else if entry.packed {
                 counts.push("packed".to_owned());
+            }
+            if let Some(bytes) = entry.bytes {
+                counts.push(bytes_text(bytes));
             }
             json!({
                 "index": index,
@@ -1001,27 +1140,42 @@ fn context_value(view: &RunsView) -> Value {
                 "app": breakable(entry.record["app_name"].as_str().unwrap_or("?")),
                 "started": started_text(entry.started_ms()),
                 "duration": duration_of(entry),
-                "frames": entry.record["frames"].as_u64().map_or("?".to_owned(), |f| f.to_string()),
+                // The running run has no count in its `run.json` yet: this frame is it.
+                "frames": entry.record["frames"].as_u64()
+                    .or(entry.current.then_some(view.frame))
+                    .map_or("?".to_owned(), |f| f.to_string()),
                 "end": end,
                 "end_class": end_class,
                 "calls": calls,
                 "log": log,
                 "pack_label": pack_label,
                 "pack_hint": pack_hint,
-                "replay_hint": replay_blocker(view, entry).map(|hint| breakable(&hint)),
+                "replay_hint": view.replay.as_deref().map(breakable),
+                "can_pack": !entry.current && view.pack.is_none(),
+                "size": entry.bytes.map(bytes_text),
                 "notes_count": run_notes.len(),
                 "notes": run_notes,
                 "capture_notes": view.notes.len() - run_notes.len(),
-                "captures_count": view.captures_count,
+                // Captures, not files (the views of one are one), plus files not listed.
+                "captures_count": leads(&view.groups).len()
+                    + view.captures_count.saturating_sub(view.captures.len()),
                 "captures_more": view.captures_count.saturating_sub(view.captures.len()),
-                "captures": view.captures.iter().enumerate().map(|(index, capture)| {
-                    let file = capture.file();
+                // One thumbnail per Capture: its first view, with how many it has.
+                "captures": view.captures.iter().enumerate()
+                    .filter(|(index, _)| view.groups.get(*index) == Some(index))
+                    .map(|(index, capture)| {
+                    let members: Vec<String> = view.captures.iter().enumerate()
+                        .filter(|(i, _)| view.groups.get(*i) == Some(&index))
+                        .map(|(_, member)| member.file())
+                        .collect();
                     let notes = view.notes.iter()
-                        .filter(|note| note["capture"].as_str() == Some(&file))
+                        .filter(|note| note["capture"].as_str()
+                            .is_some_and(|file| members.iter().any(|member| member == file)))
                         .count();
                     json!({
                         "index": index,
-                        "label": breakable(capture.label()),
+                        "views": (members.len() > 1).then_some(members.len()),
+                        "label": breakable(&if members.len() > 1 { capture.label().trim_end_matches(" · plain").to_owned() } else { capture.label() }),
                         "named": capture.name.is_some(),
                         // A named capture's label no longer carries its time: say it.
                         "time": capture.name.as_ref().and(capture.captured_ms).map(|ms| {
@@ -1037,14 +1191,28 @@ fn context_value(view: &RunsView) -> Value {
         });
     json!({
         "dir": breakable(&view.runs_dir.display().to_string()),
-        "count": match view.entries.len() {
-            1 => "1 run".to_owned(),
-            n => format!("{n} runs"),
-        },
+        "count": runs_count(view),
         "runs": runs,
         "detail": detail,
         "message": view.message.as_deref().map(breakable),
     })
+}
+
+/// `3 runs, 41.2 MB` (what the folders hold), or that they are being read.
+fn runs_count(view: &RunsView) -> String {
+    if view.list_task.is_some() && view.entries.is_empty() {
+        return "reading the runs…".to_owned();
+    }
+    let count = match view.entries.len() {
+        1 => "1 run".to_owned(),
+        n => format!("{n} runs"),
+    };
+    let total: u64 = view.entries.iter().filter_map(|entry| entry.bytes).sum();
+    if total > 0 {
+        format!("{count}, {}", bytes_text(total))
+    } else {
+        count
+    }
 }
 
 fn duration_of(entry: &RunEntry) -> String {
@@ -1062,6 +1230,50 @@ mod tests {
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|arg| (*arg).to_owned()).collect()
+    }
+
+    fn capture(stem: &str) -> CaptureView {
+        CaptureView {
+            path: PathBuf::from(format!("{stem}.png")),
+            stem: stem.to_owned(),
+            name: None,
+            captured_ms: stem_ms(stem),
+            debug_view: None,
+            thumb: None,
+            task: None,
+        }
+    }
+
+    /// The overlay's Capture writes its views one after another, the plain one first: one
+    /// group, its first file the thumbnail. An agent's capture, or a plain view after another
+    /// Capture's views, starts a new one.
+    #[test]
+    fn a_captures_views_are_one_group() {
+        let captures: Vec<CaptureView> = [
+            "1766600000000-human-plain",
+            "1766600000100-human-ids",
+            "1766600000200-human-depth",
+            "1766600005000-gate",
+            "1766600009000-human-plain",
+            "1766600009100-human-normals",
+            "1766600020000-human-ids",
+        ]
+        .into_iter()
+        .map(capture)
+        .collect();
+        let groups = capture_groups(&captures);
+        assert_eq!(groups, [0, 0, 0, 3, 4, 4, 4]);
+        assert_eq!(leads(&groups), [0, 3, 4]);
+        // Labels: the time of day and what it is, not the stem's milliseconds.
+        assert_eq!(captures[1].label(), "18:13:20 · ids");
+        assert_eq!(captures[3].label(), "18:13:25 · gate");
+        assert_eq!(capture("gate").label(), "gate", "no time, the stem");
+        // A lone ids view (an earlier harness, or a Capture whose plain view failed) joins the
+        // Capture before it only after one of its views.
+        assert_eq!(
+            capture_groups(&[capture("1-gate"), capture("2-human-ids")]),
+            [0, 1]
+        );
     }
 
     /// The same flags, without recording or an earlier replay, then the run's recording.

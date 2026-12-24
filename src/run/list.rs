@@ -1,7 +1,8 @@
 //! Every run folder beside this one, as the overlay's Runs view lists them: read from each
 //! folder's `run.json`, the only record of a run (there is no index to go stale — a folder
 //! deleted, moved in or unpacked is simply there or not). Measured: reading 1 000 `run.json`
-//! files takes milliseconds, so the list is read whenever the view opens or refreshes.
+//! files takes milliseconds, so the list is read whenever the view opens or refreshes — on a
+//! task, with each folder's size ([`with_sizes`]).
 
 use std::path::{Path, PathBuf};
 
@@ -24,6 +25,8 @@ pub(crate) struct RunEntry {
     /// The archive is older than the folder's `run.json` or notes: a name or a note was
     /// added after it was packed.
     pub(crate) pack_stale: bool,
+    /// What the folder holds on disk, in bytes, when it was measured ([`with_sizes`]).
+    pub(crate) bytes: Option<u64>,
 }
 
 impl RunEntry {
@@ -115,7 +118,55 @@ pub(crate) fn read_run(dir: &Path, current: &Path) -> Option<RunEntry> {
         record,
         summary,
         current,
+        bytes: None,
     })
+}
+
+/// [`list_runs`], each with what its folder holds on disk ([`folder_bytes`]): for the Runs
+/// view, which lists on a task — every game start adds a folder and nothing removes them,
+/// so a person sees what they take (review_0003 C07).
+pub(crate) fn with_sizes(runs: &Path, current: &Path) -> Vec<RunEntry> {
+    let mut entries = list_runs(runs, current);
+    for entry in &mut entries {
+        entry.bytes = Some(folder_bytes(&entry.dir));
+    }
+    entries
+}
+
+/// The bytes of the files under `dir` (links not followed, at most [`MAX_WALKED`] entries).
+pub(crate) fn folder_bytes(dir: &Path) -> u64 {
+    let mut total = 0;
+    let mut walked = 0;
+    let mut stack = vec![dir.to_owned()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            walked += 1;
+            if walked > MAX_WALKED {
+                return total;
+            }
+            match entry.metadata() {
+                Ok(meta) if meta.is_dir() => stack.push(entry.path()),
+                Ok(meta) if meta.is_file() => total += meta.len(),
+                _ => {}
+            }
+        }
+    }
+    total
+}
+
+/// The most directory entries [`folder_bytes`] reads in one run folder.
+const MAX_WALKED: usize = 100_000;
+
+/// `812 KB`, `3.1 MB`, `2.4 GB`.
+pub(crate) fn bytes_text(bytes: u64) -> String {
+    let b = bytes as f64;
+    if b < 1e6 {
+        format!("{:.0} KB", (b / 1e3).max(if bytes > 0 { 1.0 } else { 0.0 }))
+    } else if b < 1e9 {
+        format!("{:.1} MB", b / 1e6)
+    } else {
+        format!("{:.1} GB", b / 1e9)
+    }
 }
 
 /// `1 h 02 min`, `4 min 10 s`, `12 s`.
@@ -132,6 +183,26 @@ pub(crate) fn duration_text(ms: u64) -> String {
 pub(crate) fn started_text(ms: u64) -> String {
     let [year, month, day, hour, minute, _] = crate::annotate::utc_parts(ms / 1000);
     format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    #[test]
+    fn sizes_are_written_for_people_and_summed_from_the_files() {
+        assert_eq!(bytes_text(0), "0 KB");
+        assert_eq!(bytes_text(10), "1 KB");
+        assert_eq!(bytes_text(812_000), "812 KB");
+        assert_eq!(bytes_text(3_140_000), "3.1 MB");
+        assert_eq!(bytes_text(2_400_000_000), "2.4 GB");
+        let dir = std::env::temp_dir().join(format!("bmh-size-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("captures")).unwrap();
+        std::fs::write(dir.join("run.json"), [0u8; 100]).unwrap();
+        std::fs::write(dir.join("captures/a.png"), [0u8; 1000]).unwrap();
+        assert_eq!(folder_bytes(&dir), 1100);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@
   <div class="scroll-pane runs-list-pane{% if narrow %} narrow{% endif %}">
   <div id="runs-list" class="runs-list" is="harness-scroll">
     {% for run in runs %}
-    <div id="run-{{ run.index }}" class="run{% if run.selected %} on{% endif %}" data-on-click="harness:runs-select" data-with='{"index": {{ run.index }}}'>
+    <div id="run-{{ run.index }}" class="run{% if run.selected %} on{% endif %}" data-on-click="harness:runs-select" data-with="{{ json(index=run.index) }}">
       {% if run.title %}<p class="run-title">{{ run.title }}</p>{% endif %}
       <p class="run-when">{{ run.started }}</p>
       <p class="{{ run.end_class }}">{{ run.end }} · {{ run.duration }}</p>
@@ -30,15 +30,15 @@
     <p class="{{ detail.end_class }}">{{ detail.end }}</p>
     <div class="row">
       <button id="run-rename" data-on-click="harness:runs-rename-run">{% if detail.title %}Rename…{% else %}Name…{% endif %}</button>
-      <button id="run-pack" data-on-click="harness:runs-pack">{{ detail.pack_label }}</button>
-      <button id="run-replay" data-on-click="harness:runs-replay">Replay</button>
+      <button id="run-pack" class="{% if not detail.can_pack %}off{% endif %}" data-on-click="harness:runs-pack">{{ detail.pack_label }}</button>
+      <button id="run-replay" class="{% if detail.replay_hint %}off{% endif %}" data-on-click="harness:runs-replay">Replay</button>
     </div>
     {% if detail.pack_hint %}<p class="hint">{{ detail.pack_hint }}</p>{% endif %}
     {% if detail.replay_hint %}<p class="hint">{{ detail.replay_hint }}</p>{% endif %}
 
     <p class="section">Summary</p>
     <p class="state">{{ detail.app }} · started {{ detail.started }}</p>
-    <p class="state">{{ detail.duration }} · {{ detail.frames }} frames</p>
+    <p class="state">{{ detail.duration }} · {{ detail.frames }} frames{% if detail.size %} · {{ detail.size }} on disk{% endif %}</p>
     {% if detail.calls %}<p class="state">{{ detail.calls }}</p>{% endif %}
     {% if detail.log %}<p class="state">{{ detail.log }}</p>{% endif %}
 
@@ -58,10 +58,11 @@
     <p class="section">Captures ({{ detail.captures_count }})</p>
     <div class="thumbs">
       {% for capture in detail.captures %}
-      <div id="thumb-{{ capture.index }}" class="thumb" data-on-click="harness:runs-open" data-with='{"index": {{ capture.index }}}'>
+      <div id="thumb-{{ capture.index }}" class="thumb" data-on-click="harness:runs-open" data-with="{{ json(index=capture.index) }}">
         {% if capture.thumb %}<img src="{{ capture.thumb }}">{% else %}<p class="hint">…</p>{% endif %}
         <p class="{% if capture.named %}thumb-name{% else %}state{% endif %}">{{ capture.label }}</p>
         {% if capture.time %}<p class="state">{{ capture.time }}</p>{% endif %}
+        {% if capture.views %}<p class="state">{{ capture.views }} views</p>{% endif %}
         {% if capture.notes %}<p class="badge">{{ capture.notes }} {% if capture.notes == 1 %}note{% else %}notes{% endif %}</p>{% endif %}
       </div>
       {% endfor %}
