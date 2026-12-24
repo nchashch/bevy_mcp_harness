@@ -807,3 +807,17 @@ button.off {
 .hint-text {
   color: #c9d1d9;
 }
+
+/* The Tools menu (overlay/tools.rs): descriptions, schemas and answers wrap. */
+.tool-text {
+  white-space: pre-wrap;
+  padding: 0px;
+}
+
+.tool-param {
+  color: #7fdbff;
+}
+
+.tool-args {
+  min-width: 0;
+}

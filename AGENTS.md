@@ -120,9 +120,18 @@ Two layers, in one process, and no BRP (ADR 0020):
    name): serde drops unknown fields, so `screenshot {"debug_view": …}` once took a plain
    capture without a word. Schemas with combinators or open `additionalProperties` are not
    checked.
-   **A session lists the core tools first** (`mcp/play.rs` `CORE_TOOLS`: `client_info`,
-   `game_state`, `ui_tree`, `screenshot`, `click_node`, `keyboard_input`, `type_text`,
-   `mouse_input`, `wait_until`, `logs`, `read_guide`, `enable_tools` — 12) plus the host's
+   **A session identifies itself first** (ADR 0023): `identify {model, harness, label?}`
+   (`mcp/play.rs`, kept per session in `GameTools::identity`); any other call before it is
+   an `isError` result (`descriptions::IDENTIFY_FIRST`), unless
+   `McpHarnessConfig::require_identity` is off. Every `tools/call` is logged
+   (`GameTools::call_tool` → `dispatch::McpCallLog` → `McpCallMade` messages in `First`):
+   session, the client's `initialize` name/version, the identity, tool, arguments (≤ 16 KiB),
+   outcome, duration; the recorder writes each as `Entry::Call`, and the session's
+   `HarnessClient` names it (`mcp-<n>`) on every method request (`Request::origin` →
+   `DispatchedRequest::by`).
+   **A session lists the core tools first** (`mcp/play.rs` `CORE_TOOLS`: `identify`,
+   `client_info`, `game_state`, `ui_tree`, `screenshot`, `click_node`, `keyboard_input`,
+   `type_text`, `mouse_input`, `wait_until`, `logs`, `read_guide`, `enable_tools` — 13) plus the host's
    `extra_tools`; `enable_tools` adds `TOOL_GROUPS` to that session's list (`scene`:
    `cameras`, `entities_on_screen`, `click_entity`, `aim_at`; `world`: `find_entities`,
    `inspect`; `time`: `time_control`, `step_frames`; `input`: `gamepad_input`,
@@ -281,7 +290,7 @@ PNG + crop + `unchanged:true` suppression when rendered — and a crop of an unc
 still serves an image), `game/entities_on_screen` (the example's five meshes, `red_cube` left of
 center and `metal_sphere` right — render-less too), `debug_view` `depth` then `normals` with
 `--features render_debug -- --render` (both show the scene, neither is black). MCP:
-`tools/list` shows 13 tools (12 core + the example's `demo_button`; 31 after `enable_tools
+`tools/list` shows 14 tools (13 core + the example's `demo_button`; 31 after `enable_tools
 {"groups":["all"]}`), `tools/call
 demo_button` round-trips, `tools/call read_guide {"guide":"playtest","section":"6"}` returns
 the Screenshots section, `tools/call annotate` with an anchored `<rect>` on a capture
@@ -316,7 +325,12 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   the game to its exit). `None` = a new `<cwd>/mcp_harness/runs/<unix ms>-<port>/` (no
   `-<port>` without the listener; `-2`, `-3`… if it exists — `create_dir` fails on an
   existing folder, so two games never share one), and `runs/latest` is re-pointed at it
-  (Unix: a symlink made beside it and renamed over it). In it: `run.json` (app, harness
+  (Unix: a symlink made beside it and renamed over it). In it: `run.json` (`display` — windowed, offscreen, headless — and at the end
+  `participants` and `kind`, `run/kind.rs`, ADR 0023: an agent is an MCP session other than
+  the overlay's Tools menu (`mcp::OVERLAY_CLIENT`); a person is window input (`WindowEvent`
+  keys, buttons, wheel, touch, IME commits, dropped files — the agent's mocks never write
+  them; not the cursor passing over), a real pad's (not `AgentVirtualGamepad`), the
+  overlay's controls (`human` calls) or the Tools menu; a replay is `replay`; app, harness
   version, `build` — which build this run is, `build_info.rs`: the game's `crate`,
   `version`, `commit` (+ `dirty`, `commit_from`: `build` when `McpHarnessConfig::game_build`
   / `game_build!()` carries one from `GIT_COMMIT`/`VERGEN_GIT_SHA`, else `checkout`: `git
@@ -1236,7 +1250,18 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   own bindings, e.g. a gamepad's, which the overlay doesn't empty) on a focused panel element
   can be read before the rename. By default it takes F4 (bevy_dev_tools has F1–F3) and F5 (many games'
   quicksave), which a game that binds them no longer sees — rebind them (`overlay_bindings`,
-  the Keys… menu) when a game needs them. In a window the overlay vanishes for the frames a capture takes.
+  the Keys… menu) when a game needs them.
+- **The Tools menu** (`overlay/tools.rs`, `tools.html`) is an MCP client of the game's own
+  listener (rmcp's streamable-HTTP client on reqwest, no TLS: loopback; a thread
+  `overlay-tools` with a current-thread runtime, `Request`/`Answer` channels, one call at a
+  time), given its port and token by `ToolsEndpoint` (inserted when the listener starts;
+  without one the menu says the listener is off). It identifies as model `person`, harness
+  `bevy_mcp_harness overlay`, and lists what the server serves: `tools/list` first (listed
+  at the start), the groups `enable_tools {}` describes, `tools/list` after `enable_tools
+  all`, the host's `extra_tools` as the game's own, `disabled_tools` named as hidden, and
+  the server's instructions. The arguments field's id carries a selection counter, so each
+  selection spawns a fresh field with that tool's skeleton (its required arguments). While
+  the overlay is open it empties the game's input state, a tool's mocks included. In a window the overlay vanishes for the frames a capture takes.
   A window the compositor hides (another desktop, minimized, covered) is throttled to about
   one frame a second (seen under XWayland), so an agent driving a hidden window waits. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.

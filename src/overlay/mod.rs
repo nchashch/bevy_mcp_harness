@@ -48,6 +48,7 @@ mod runs;
 mod scroll;
 mod settings;
 mod text_clicks;
+pub(crate) mod tools;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -129,6 +130,7 @@ enum Action {
     Dialog(dialogs::DialogAction),
     Keys(bindings::KeysAction),
     Display(display::DisplayAction),
+    Tools(tools::ToolsAction),
 }
 
 #[derive(Resource, Default)]
@@ -463,6 +465,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     dialogs::install(app);
     hints::install(app);
     text_clicks::install(app);
+    tools::install(app);
     app.add_systems(Update, bindings::escape_closes_the_menu)
         .add_systems(
             PostUpdate,
@@ -800,7 +803,10 @@ fn read_signals(
                         Some(action) => Action::Keys(action),
                         None => match display::DisplayAction::from_signal(name, &signal.payload) {
                             Some(action) => Action::Display(action),
-                            None => continue,
+                            None => match tools::ToolsAction::from_signal(name, &signal.payload) {
+                                Some(action) => Action::Tools(action),
+                                None => continue,
+                            },
                         },
                     },
                 },
@@ -838,6 +844,7 @@ fn run_actions(world: &mut World) {
             Action::Runs(action) => runs::act(world, action),
             Action::Keys(action) => bindings::run(world, action),
             Action::Display(action) => display::run(world, action),
+            Action::Tools(action) => tools::act(world, action),
             Action::Pause => {
                 call(world, "game/time", json!({"action": "pause"}));
                 // The person paused it: closing leaves it paused.
@@ -1117,6 +1124,7 @@ fn update_controls(
         Res<display::OverlayTextScale>,
     ),
     mut controls: Query<&mut TemplateContext, With<Controls>>,
+    tools: Res<tools::ToolsMenu>,
 ) {
     let Ok(mut context) = controls.single_mut() else {
         return;
@@ -1144,6 +1152,7 @@ fn update_controls(
     let resources_changed = overlay.is_changed()
         || keys.is_changed()
         || key_state.is_changed()
+        || tools.is_changed()
         || sizes.0.is_changed()
         || sizes.1.is_changed()
         || sizes.2.is_changed();
@@ -1186,6 +1195,7 @@ fn update_controls(
         "windowed": windowed,
         "blackout": blackout,
         "keys": bindings::context(&keys, &key_state),
+        "tools_open": tools.open,
         "key": keys.labels(),
         "display": display::context(&sizes.0, *sizes.1, *sizes.2),
     }));

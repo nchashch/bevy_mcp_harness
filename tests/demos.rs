@@ -593,6 +593,15 @@ impl Mcp {
         };
         mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .await;
+        // Every call after it is recorded with who made it; the others refuse until then.
+        let _ = mcp
+            .post(
+                json!({"jsonrpc": "2.0", "id": 900_000, "method": "tools/call", "params": {
+            "name": "identify", "arguments": {"model": "none", "harness": "tests/demos.rs"}}}),
+            )
+            .await
+            .text()
+            .await;
         mcp
     }
 

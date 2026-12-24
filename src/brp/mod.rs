@@ -41,7 +41,7 @@ pub(crate) mod curtain;
 #[cfg(feature = "render_debug")]
 pub(crate) mod ids_view;
 mod info;
-mod input;
+pub(crate) mod input;
 mod logs;
 mod marks;
 #[cfg(physics_view)]

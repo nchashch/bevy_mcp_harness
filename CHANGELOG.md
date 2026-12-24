@@ -13,6 +13,11 @@ The design history behind these changes lives in
 
 ### Breaking
 
+- **An MCP session must call `identify` first** ([ADR 0023](docs/agents/adr/0023-who-made-each-call.md)):
+  `identify {"model": "claude-opus-5-5", "harness": "Claude Code"}` (and a `label` to tell
+  several agents apart); every other tool refuses until then. Every call in a run's record
+  names the session, the client and this identity. `McpHarnessConfig::require_identity =
+  false` turns the requirement off.
 - **Removed `set_value` (`game/set`)** ([ADR 0022](docs/agents/adr/0022-one-input-path-recordings-as-the-agents-input.md)):
   no tool writes the world any more. An agent plays the game through input as a person does,
   so its runs are about the game, not the engine, and replay from their input. A game offers
@@ -49,6 +54,17 @@ The design history behind these changes lives in
   takes `dir: Option<PathBuf>` (`None`: the run's `recording/`).
 
 ### Added
+
+- **The overlay's Tools menu** (F4 → Tools…): every MCP tool the game serves, grouped as an
+  agent finds them, with its description, arguments and schema and the server's
+  instructions; call any tool with JSON arguments and read its answer. It is an MCP client of
+  the game's own listener, so a person can do what an agent does, and see exactly what an
+  agent is given.
+- **Every MCP call is recorded** with who made it: session, client name and version, the
+  identity it gave, the tool, its arguments, the outcome and its duration (`Entry::Call`).
+- **`run.json` says what kind of run it was**: `display` (windowed, offscreen, headless),
+  `participants` (each agent session; the person's input and overlay calls) and `kind`
+  (`agent, headless`, `person, windowed`, `agent + person, windowed`, `replay`, …).
 
 - **Enter picks in the capture's hierarchy**: ↑ ↓ walk a cursor over the rows (outlined in
   the capture, picking nothing yet), Enter picks that row alone and Shift+Enter adds or

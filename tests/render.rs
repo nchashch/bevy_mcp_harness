@@ -131,6 +131,14 @@ fn launch(name: &str, mode: &str) -> Game {
     let _ = response.text();
     game.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         .unwrap();
+    // Every call after it is recorded with who made it; the others refuse until then.
+    let _ = game
+        .post(
+            json!({"jsonrpc": "2.0", "id": 900_000, "method": "tools/call", "params": {
+            "name": "identify", "arguments": {"model": "none", "harness": "tests/render.rs"}}}),
+        )
+        .unwrap()
+        .text();
     game
 }
 

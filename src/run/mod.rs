@@ -36,6 +36,7 @@ use serde_json::{Value, json};
 use crate::McpHarnessConfig;
 use crate::logs::LogBuffer;
 
+pub(crate) mod kind;
 #[cfg(feature = "overlay")]
 pub(crate) mod list;
 #[cfg(feature = "overlay")]
@@ -159,6 +160,9 @@ pub(crate) struct RunRecord {
     paths: RunPaths,
     /// Tool calls by caller (feature `record`, which announces them).
     tool_calls: Option<std::collections::BTreeMap<String, u64>>,
+    /// Who drove the run (`kind.rs`), for `participants` and `kind`.
+    participation: kind::Participation,
+    display: &'static str,
 }
 
 impl RunRecord {
@@ -183,6 +187,14 @@ impl Drop for RunRecord {
         self.record["frames"] = json!(self.frames);
         self.record["updates"] = json!(self.updates);
         self.record["exit"] = json!(exit);
+        let overlay_calls = self
+            .tool_calls
+            .as_ref()
+            .and_then(|calls| calls.get("human").copied())
+            .unwrap_or(0);
+        let (participants, kind) = self.participation.describe(self.display, overlay_calls);
+        self.record["participants"] = participants;
+        self.record["kind"] = json!(kind);
         let mut summary = summary::summarize(&self.paths.dir, &self.paths.captures);
         summary.tool_calls = self.tool_calls.take();
         summary.log = self.log.as_ref().map(|log| {
@@ -228,6 +240,11 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
         "cwd": std::env::current_dir().ok().map(|cwd| cwd.display().to_string()),
         "pid": std::process::id(),
         "mcp_port": config.mcp_listener.then_some(config.mcp_port),
+        // How the game was shown; with who drove it, `kind` at the end: `agent, headless`,
+        // `agent, windowed`, `person, windowed`, `agent + person, windowed`, `replay`, …
+        "display": kind::display(config),
+        "kind": null,
+        "participants": null,
         "started_unix_ms": started,
         "started_utc": iso_utc(started),
         "ended_unix_ms": null,
@@ -252,13 +269,16 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
             log: None,
             paths: paths.clone(),
             tool_calls: cfg!(feature = "record").then(Default::default),
+            participation: Default::default(),
+            display: kind::display(config),
         })
         // PreStartup, not here: the host may add `LogPlugin` (and so the log buffer) after
         // this plugin. What was logged before is held and written first.
         .add_systems(PreStartup, open_log_file)
         .add_systems(
             crate::dispatch::HarnessDispatch,
-            track_run.after(crate::dispatch::DispatchRun),
+            (track_run, kind::count_mcp_calls, kind::notice_person)
+                .after(crate::dispatch::DispatchRun),
         );
     crate::dispatch::register(app, "game/run_name", run_name_method);
     crate::dispatch::register(app, "game/capture_name", capture_name_method);
@@ -403,7 +423,7 @@ fn count_tool_calls(
         return;
     };
     for request in requests.read() {
-        if let Some(by) = request.by
+        if let Some(by) = &request.by
             && !crate::record::recorder::is_read_only(&request.method)
         {
             *counts.entry(by.to_owned()).or_default() += 1;

@@ -3780,3 +3780,123 @@ fn opening_lets_go_of_pads_and_fingers_in_the_recording() {
     assert!(ended.digests_matched >= 2, "{ended:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The Tools menu is an MCP client of the game's own listener: it lists what the server
+/// serves (grouped as an agent finds them, `set_value` long gone), calls a tool the way an
+/// agent does, and the run records the call as a person's, by the menu's client name.
+#[test]
+fn the_tools_menu_calls_what_an_agent_calls_and_the_run_says_a_person_did() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let run_dir = crate::brp::tests::test_run_dir();
+    let recording = run_dir.join("recording");
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.mcp_listener = true;
+        config.mcp_port = port;
+        config.auth = crate::McpAuth::Fixed("tools-menu-test".into());
+        config.run_dir = Some(run_dir.clone());
+        config.record = crate::RecordMode::Record {
+            dir: Some(recording.clone()),
+        };
+    });
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the overlay opens", |app| {
+        app.world().resource::<Overlay>().open
+    });
+    frames(&mut app, 3);
+    click(&mut app, "tools");
+    until(&mut app, "the tools are listed", |app| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        element_center(app, "tool-identify").is_some()
+    });
+    let listed = |app: &mut App, name: &str| {
+        let world = app.world_mut();
+        let mut elements = world.query::<&HtmlElement>();
+        elements
+            .iter(world)
+            .any(|element| element.id.as_deref() == Some(&format!("tool-{name}")))
+    };
+    for tool in [
+        "identify",
+        "client_info",
+        "find_entities",
+        "time_control",
+        "annotate",
+    ] {
+        assert!(listed(&mut app, tool), "{tool} is listed");
+    }
+    assert!(!listed(&mut app, "set_value"), "no tool writes the world");
+
+    super::tools::act(
+        app.world_mut(),
+        super::tools::ToolsAction::Pick("time_control".into()),
+    );
+    frames(&mut app, 3);
+    let field = {
+        let world = app.world_mut();
+        let mut fields = world.query::<(Entity, &HtmlElement)>();
+        fields
+            .iter(world)
+            .find(|(_, element)| {
+                element
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("tools-args-"))
+            })
+            .map(|(entity, _)| entity)
+            .expect("the arguments field")
+    };
+    {
+        let mut text = app
+            .world_mut()
+            .get_mut::<bevy::text::EditableText>(field)
+            .expect("an editable field");
+        for _ in 0..64 {
+            text.queue_edit(bevy::text::TextEdit::Backspace);
+        }
+        text.queue_edit(bevy::text::TextEdit::Insert(
+            r#"{"action": "speed", "speed": 0.25}"#.into(),
+        ));
+    }
+    frames(&mut app, 3);
+    click(&mut app, "tools-call");
+    until(&mut app, "the call slowed the game", |app| {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        app.world().resource::<Time<Virtual>>().relative_speed() == 0.25
+    });
+    frames(&mut app, 3);
+    drop(app);
+
+    let record: Value =
+        serde_json::from_slice(&std::fs::read(run_dir.join("run.json")).unwrap()).unwrap();
+    assert_eq!(record["kind"], json!("person, headless"), "{record}");
+    assert_eq!(record["participants"]["agents"], json!([]), "{record}");
+    assert!(
+        record["participants"]["person"]["tools_menu_calls"]
+            .as_u64()
+            .is_some_and(|calls| calls >= 4),
+        "identify, enable_tools ×2, time_control: {record}"
+    );
+    let (_, frames) = crate::record::format::read_session(&recording).unwrap();
+    let calls: Vec<&crate::dispatch::McpCallMade> = frames
+        .iter()
+        .flat_map(|frame| &frame.entries)
+        .filter_map(|entry| match entry {
+            crate::record::format::Entry::Call(call) => Some(call),
+            _ => None,
+        })
+        .collect();
+    let slowed = calls
+        .iter()
+        .find(|call| call.tool == "time_control")
+        .expect("the call is recorded");
+    assert_eq!(slowed.client, crate::mcp::OVERLAY_CLIENT);
+    assert_eq!(slowed.model.as_deref(), Some("person"));
+    assert_eq!(slowed.arguments["speed"], json!(0.25));
+    assert!(slowed.ok);
+    let _ = std::fs::remove_dir_all(&run_dir);
+}

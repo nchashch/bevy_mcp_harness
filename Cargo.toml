@@ -76,6 +76,10 @@ record = ["serde_json/float_roundtrip", "dep:pulldown-cmark"]
 # `tar` + `zstd`: the Runs view packs a finished run folder into one `<run>.tar.zst`.
 overlay = [
     "record",
+    # The Tools menu is an MCP client of the game's own listener (`overlay/tools.rs`): plain
+    # HTTP to 127.0.0.1, so rmcp's reqwest client without TLS.
+    "rmcp/transport-streamable-http-client-reqwest",
+    "tokio/sync",
     "dep:bevy_markup",
     "bevy_markup/text-input",
     "dep:tar",

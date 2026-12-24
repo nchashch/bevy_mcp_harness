@@ -16,8 +16,8 @@ use bevy_mcp_harness::fuzz;
 use serde_json::{Value, json};
 
 /// Built-in tools a session lists at first (`ToolProfile::Core`), and in all.
-const CORE_TOOLS: usize = 12;
-const BUILTIN_TOOLS: usize = 29;
+const CORE_TOOLS: usize = 13;
+const BUILTIN_TOOLS: usize = 30;
 
 struct Server {
     mcp: String,
@@ -179,6 +179,24 @@ impl Mcp {
     }
 
     async fn connect_to(url: &str) -> Self {
+        let mcp = Self::connect_unidentified_to(url).await;
+        // Every call after it is recorded with who made it; the others refuse until then.
+        let _ = mcp
+            .post(
+                json!({"jsonrpc": "2.0", "id": 900_000, "method": "tools/call", "params": {
+            "name": "identify", "arguments": {"model": "none", "harness": "tests/network.rs"}}}),
+            )
+            .await
+            .text()
+            .await;
+        mcp
+    }
+
+    async fn connect_unidentified() -> Self {
+        Self::connect_unidentified_to(&server().mcp).await
+    }
+
+    async fn connect_unidentified_to(url: &str) -> Self {
         let client = client();
         let url = url.to_owned();
         let response = client
@@ -771,5 +789,50 @@ fn mcp_tools_do_what_they_say() {
         assert!(pass["payloads"]["game_ui"]["nodes"].is_array() && pass["payloads"]["game_state"].is_object());
         let fail = tool(&mut mcp, "game_assert", assert_ui("quit")).await;
         assert_eq!((fail["passed"].clone(), fail["failed_count"].clone()), (json!(false), json!(1)));
+    });
+}
+
+/// A session that hasn't said who it is gets nothing but `identify`: every call in a run's
+/// record names the model and the agent harness that made it.
+#[test]
+fn a_session_identifies_itself_before_any_other_call() {
+    let _server = server();
+    runtime().block_on(async {
+        let mut mcp = Mcp::connect_unidentified().await;
+        let refused = mcp
+            .request(
+                "tools/call",
+                json!({"name": "client_info", "arguments": {}}),
+            )
+            .await;
+        assert_eq!(refused["result"]["isError"], json!(true), "{refused}");
+        assert!(refused.to_string().contains("identify"), "{refused}");
+        let bad = mcp
+            .request(
+                "tools/call",
+                json!({"name": "identify", "arguments": {"model": "", "harness": "x"}}),
+            )
+            .await;
+        assert!(bad["error"].is_object(), "an empty model is refused: {bad}");
+        let identified = mcp
+            .request(
+                "tools/call",
+                json!({"name": "identify", "arguments": {
+                    "model": "claude-opus-5-5", "harness": "Claude Code", "label": "tester-a",
+                }}),
+            )
+            .await;
+        assert_eq!(
+            identified["result"]["isError"],
+            json!(false),
+            "{identified}"
+        );
+        let info = mcp
+            .request(
+                "tools/call",
+                json!({"name": "client_info", "arguments": {}}),
+            )
+            .await;
+        assert_eq!(info["result"]["isError"], json!(false), "{info}");
     });
 }

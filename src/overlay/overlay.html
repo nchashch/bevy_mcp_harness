@@ -11,6 +11,7 @@
   <button id="step" data-hint="Run the paused game one frame{% if key.step %} ({{ key.step }}; hold to keep stepping){% endif %}." data-on-click="harness:step">Step</button>
   <button id="capture" data-hint="Capture this frame in every view (plain, ids, depth, …) to note on later.{% if keys.quick %} {{ keys.quick }} does it while you play, without this panel.{% endif %}" data-on-click="harness:capture">Capture</button>
   <button id="runs" data-hint="Every run, with its notes and captures: note on them, pack or replay one." data-on-click="harness:runs">Runs</button>
+  <button id="tools" data-hint="Every tool an agent is given, to read and to call yourself." class="{% if tools_open %}on{% endif %}" data-on-click="harness:tools">Tools…</button>
   <button id="keys" data-hint="Rebind every key of the overlay, to taste: what opens it, quick capture, and the keys in it." class="{% if keys.open %}on{% endif %}" data-on-click="harness:keys">Keys…</button>
   <button id="display" data-hint="The overlay's UI size and text size, kept for the next start." class="{% if display.open %}on{% endif %}" data-on-click="harness:display">Display</button>
   <button id="close" data-hint="Close the overlay{% if keys.toggle %} ({{ keys.toggle }}){% endif %}; the game resumes if the overlay paused it." data-on-click="harness:close">Close</button>

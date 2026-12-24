@@ -199,12 +199,13 @@ impl RecordedInput {
 pub(crate) enum Entry {
     /// A game message registered with `record_message`.
     Message { name: String, value: Value },
-    /// A tool call that ran this frame (after `Last`): the method, its params (with the
-    /// caller's `client` key: `human` for the overlay, `mcp-<n>` for an MCP session) and
-    /// whether it succeeded. Replay doesn't run them again: their input and time effects are
-    /// in the recorded inputs and frame times.
+    /// A method call that ran this frame (after `Last`): the method, its params and whether
+    /// it succeeded. Replay doesn't run the harness's again (their input and time effects are
+    /// in the recorded inputs and frame times); it runs the game's own. Polls are left out
+    /// (`is_read_only`); the MCP call they serve is a [`Entry::Call`].
     Tool {
-        /// `mcp` or `human` (the overlay).
+        /// Who called: the MCP session (`mcp-<n>`, as its [`Entry::Call`]s name it), `human`
+        /// (the overlay's own controls) or `replay`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
         method: String,
@@ -212,6 +213,11 @@ pub(crate) enum Entry {
         params: Option<Value>,
         ok: bool,
     },
+    /// An MCP tool call that ended this frame, every one, reads included: which session and
+    /// client made it (the name and version the client gave when it connected — the
+    /// overlay's Tools menu is `bevy_mcp_harness overlay`, a person), the tool, its
+    /// arguments, whether it succeeded and how long it took.
+    Call(crate::dispatch::McpCallMade),
     /// A note (`game/note`), or a press on a button in the agent's panel.
     /// Boxed: with what it is about, a note is many times the other entries' size.
     Note(Box<super::Note>),

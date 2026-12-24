@@ -410,6 +410,7 @@ fn flush_frame(
     time: Res<Time<Real>>,
     writer: Res<LineWriter>,
     mut requests: MessageReader<DispatchedRequest>,
+    mut calls: MessageReader<crate::dispatch::McpCallMade>,
     mut log: ResMut<FrameLog>,
 ) {
     let tools: Vec<Entry> = requests
@@ -418,7 +419,7 @@ fn flush_frame(
         // bury what happened.
         .filter(|request| !is_read_only(&request.method))
         .map(|request| Entry::Tool {
-            by: request.by.map(str::to_owned),
+            by: request.by.clone(),
             method: request.method.clone(),
             params: request.params.clone(),
             ok: request.ok,
@@ -427,6 +428,7 @@ fn flush_frame(
     let index = log.index;
     let mut frame = std::mem::take(&mut log.current);
     frame.entries.extend(tools);
+    frame.entries.extend(calls.read().cloned().map(Entry::Call));
     frame.frame = index;
     frame.dt_ns = time.delta().as_nanos() as u64;
     if index.is_multiple_of(60) {

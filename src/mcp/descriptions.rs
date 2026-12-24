@@ -7,7 +7,9 @@
 
 /// The `initialize` instructions.
 pub(super) const INSTRUCTIONS: &str = "\
-    Tool API for a Bevy app (dev/QA only). Start with client_info and read_guide (no arguments: \
+    Tool API for a Bevy app (dev/QA only). First call identify (the model you are, the agent \
+    harness running you): every call is recorded with it, and the others refuse until then. \
+    Then client_info and read_guide (no arguments: \
     the index; then guide \"playtest\"). Look with game_state, ui_tree, screenshot (marks:true \
     numbers what you can act on) and logs; act with click_node, keyboard_input, type_text, \
     mouse_input; wait with wait_until. More tools come in groups — enable_tools lists them: \
@@ -137,6 +139,20 @@ pub(super) const UTC_NOW: &str = "\
     The current date and time in UTC, from the game's clock: {utc: \"2026-12-16 14:05:09 UTC\", \
     iso8601, unix_secs}. Use it to timestamp reports and the stamp on annotated images (in an \
     annotate overlay, {{utc}} writes the time directly); never write a time by hand.";
+
+/// `identify`.
+pub(super) const IDENTIFY: &str = "\
+    Say who you are, before any other tool: `model` (the model you are, e.g. claude-opus-5-5, \
+    gpt-5.2-codex) and `harness` (the agent harness running you: Claude Code, Codex, \
+    Antigravity, OpenCode, OMP, …, with its version if known); `label` to tell several agents \
+    apart. The run's record names you on every call you make, so a person reviewing it knows \
+    which agent did what. Answers {session, identity}.";
+
+/// The refusal of a call before `identify`.
+pub(super) const IDENTIFY_FIRST: &str = "\
+    This session hasn't identified itself. Call identify {\"model\": \"<the model you are>\", \
+    \"harness\": \"<the agent harness running you: Claude Code, Codex, OpenCode, …>\"} first: \
+    every call is recorded with who made it.";
 
 /// `enable_tools`.
 pub(super) const ENABLE_TOOLS: &str = "\

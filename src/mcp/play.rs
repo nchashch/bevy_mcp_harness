@@ -9,6 +9,7 @@ use crate::compare::compare_op;
 /// what a session needs to look at a game and drive it. Every other built-in belongs to a
 /// [`TOOL_GROUPS`] entry, listed once a session calls `enable_tools` (or by profile).
 pub(crate) const CORE_TOOLS: &[&str] = &[
+    "identify",
     "client_info",
     "game_state",
     "ui_tree",
@@ -86,6 +87,45 @@ pub(crate) fn builtin_tools() -> impl Iterator<Item = &'static str> {
             .iter()
             .flat_map(|(_, _, tools)| tools.iter().copied()),
     )
+}
+
+/// What an MCP session says it is (`identify`).
+#[derive(Clone, Debug, serde::Serialize)]
+pub(crate) struct Identity {
+    pub model: String,
+    pub harness: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// The `identify` tool's parameters.
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct IdentifyParams {
+    /// The model you are, as its maker names it: `claude-opus-5-5`, `gpt-5.2-codex`,
+    /// `gemini-3-pro`, … — `person` for a human.
+    pub model: String,
+    /// The agent harness running you: `Claude Code`, `Codex`, `Antigravity`, `OpenCode`,
+    /// `OMP`, … with its version if you know it.
+    pub harness: String,
+    /// Optional: your own name for this agent, when several play at once (`tester-a`).
+    pub label: Option<String>,
+}
+
+/// The longest `identify` value kept.
+const IDENTITY_CHARS: usize = 120;
+
+fn identity_value(field: &str, value: &str) -> Result<String, ErrorData> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.chars().count() > IDENTITY_CHARS
+        || value.chars().any(char::is_control)
+    {
+        return Err(ErrorData::invalid_params(
+            format!("{field}: 1 to {IDENTITY_CHARS} characters, no control characters"),
+            None,
+        ));
+    }
+    Ok(value.to_owned())
 }
 
 /// The `enable_tools` tool's parameters.
@@ -338,6 +378,31 @@ pub(crate) fn secant_gain(counts: f64, before: f64, after: f64) -> Option<f64> {
 
 #[rmcp::tool_router(router = play_router, vis = "pub(super)")]
 impl GameTools {
+    /// Says who this session is: every call it makes is recorded with it.
+    #[rmcp::tool(description = descriptions::IDENTIFY)]
+    async fn identify(
+        &self,
+        Parameters(IdentifyParams {
+            model,
+            harness,
+            label,
+        }): Parameters<IdentifyParams>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let identity = Identity {
+            model: identity_value("model", &model)?,
+            harness: identity_value("harness", &harness)?,
+            label: label
+                .filter(|label| !label.trim().is_empty())
+                .map(|label| identity_value("label", &label))
+                .transpose()?,
+        };
+        *self
+            .identity
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(identity.clone());
+        Self::text_result(json!({"session": self.session, "identity": identity}))
+    }
+
     /// Lists more tool groups for this session (and says which exist).
     #[rmcp::tool(description = descriptions::ENABLE_TOOLS)]
     async fn enable_tools(

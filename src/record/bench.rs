@@ -829,6 +829,8 @@ mod binary {
 
     #[derive(Serialize, Deserialize)]
     pub enum BEntry {
+        /// The kinds the generated playtest doesn't produce (MCP calls), as the recorder's JSON.
+        Other(String),
         Message {
             name: String,
             value: String,
@@ -952,6 +954,7 @@ mod binary {
                             data: note.data.as_ref().map(text),
                         }),
                         Entry::Overlay { open } => BEntry::Overlay { open: *open },
+                        other => BEntry::Other(serde_json::to_string(other).unwrap()),
                     })
                     .collect(),
                 digest: frame.digest.as_ref().map(text),
@@ -999,6 +1002,7 @@ mod binary {
                     .entries
                     .into_iter()
                     .map(|entry| match entry {
+                        BEntry::Other(json) => serde_json::from_str(&json).unwrap(),
                         BEntry::Message { name, value: v } => Entry::Message {
                             name,
                             value: value(&v),

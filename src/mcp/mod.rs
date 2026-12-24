@@ -762,14 +762,29 @@ fn node_texts(payload: &serde_json::Value) -> impl Iterator<Item = &str> {
 #[derive(Clone)]
 pub struct HarnessClient {
     sender: crate::dispatch::RequestSender,
+    /// The MCP session it calls for (`mcp-<n>`), named on every request for the record.
+    origin: Option<Arc<str>>,
 }
+
+/// The name the overlay's Tools menu gives as an MCP client: a person's calls, in the record
+/// and `run.json`, apart from any agent's.
+pub(crate) const OVERLAY_CLIENT: &str = "bevy_mcp_harness overlay";
 
 /// How long one method call may take before [`HarnessClient::call`] gives up.
 pub const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 impl HarnessClient {
     pub(crate) fn new(sender: crate::dispatch::RequestSender) -> Self {
-        Self { sender }
+        Self {
+            sender,
+            origin: None,
+        }
+    }
+
+    /// This client, calling for the session `origin`.
+    fn for_session(mut self, origin: &str) -> Self {
+        self.origin = Some(Arc::from(origin));
+        self
     }
 
     /// One method call: its result, or the error as text naming the method, the JSON-RPC
@@ -779,7 +794,9 @@ impl HarnessClient {
         method: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
-        let answer = self.sender.send(method, Some(params));
+        let answer = self
+            .sender
+            .send_as(method, Some(params), self.origin.clone());
         match tokio::time::timeout(CALL_TIMEOUT, answer.recv()).await {
             Err(_) => Err(format!(
                 "the app did not answer {method} within {} s (frozen, paused in a debugger, \
@@ -937,6 +954,12 @@ pub struct HarnessTool {
 }
 
 impl HarnessTool {
+    /// The tool's name, as `tools/list` shows it.
+    #[cfg_attr(not(feature = "overlay"), allow(dead_code))]
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Defines a tool whose arguments deserialize into `P` (its JSON schema is generated
     /// automatically). `call` runs on the MCP server thread — never touch the Bevy `World`
     /// from it; drive the app through the [`HarnessClient`] instead.
@@ -1001,14 +1024,20 @@ impl HarnessTool {
 /// which is `bevy_remote`'s render-subapp BRP port (`DEFAULT_RENDER_PORT`, active whenever
 /// `bevy_render` runs): binding our MCP listener there made the render app's BRP bind fail and
 /// the main BRP pipeline hang in release builds.
-pub fn start_mcp_server(
-    sender: crate::dispatch::RequestSender,
-    mcp_port: u16,
-    token: Option<String>,
-    disabled_tools: Vec<String>,
-    extra_tools: Vec<HarnessTool>,
-    profile: crate::ToolProfile,
-) {
+/// What the MCP server serves, and to whom.
+pub(crate) struct McpServer {
+    pub sender: crate::dispatch::RequestSender,
+    /// Where every tool call is logged for the record.
+    pub calls: crate::dispatch::McpCallLog,
+    pub port: u16,
+    pub token: Option<String>,
+    pub disabled_tools: Vec<String>,
+    pub extra_tools: Vec<HarnessTool>,
+    pub profile: crate::ToolProfile,
+    pub require_identity: bool,
+}
+
+pub(crate) fn start_mcp_server(server: McpServer) {
     std::thread::Builder::new()
         .name("mcp-server".into())
         .spawn(move || {
@@ -1017,39 +1046,37 @@ pub fn start_mcp_server(
                 .enable_all()
                 .build()
                 .expect("mcp server: tokio runtime should build");
-            if let Err(err) = runtime.block_on(serve_mcp(
-                sender,
-                token,
-                disabled_tools,
-                extra_tools,
-                profile,
-                mcp_port,
-            )) {
+            if let Err(err) = runtime.block_on(serve_mcp(server)) {
                 error!("mcp server stopped: {err:?}");
             }
         })
         .expect("mcp server: thread should spawn");
 }
 
-async fn serve_mcp(
-    sender: crate::dispatch::RequestSender,
-    token: Option<String>,
-    disabled_tools: Vec<String>,
-    extra_tools: Vec<HarnessTool>,
-    profile: crate::ToolProfile,
-    mcp_port: u16,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+async fn serve_mcp(server: McpServer) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use rmcp::transport::streamable_http_server::StreamableHttpService;
     use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 
+    let McpServer {
+        sender,
+        calls,
+        port: mcp_port,
+        token,
+        disabled_tools,
+        extra_tools,
+        profile,
+        require_identity,
+    } = server;
     let session_manager: std::sync::Arc<LocalSessionManager> = Default::default();
     let service = StreamableHttpService::new(
         move || {
             Ok(GameTools::new(
                 sender.clone(),
+                calls.clone(),
                 disabled_tools.clone(),
                 extra_tools.clone(),
                 &profile,
+                require_identity,
             ))
         },
         session_manager,
@@ -1169,21 +1196,29 @@ struct GameTools {
     /// The built-in tools `tools/list` shows this session (see `play::CORE_TOOLS`); grows
     /// with `enable_tools`.
     listed: Arc<std::sync::RwLock<std::collections::HashSet<String>>>,
+    /// Every call this session makes, for the record (`McpCallMade`).
+    calls: crate::dispatch::McpCallLog,
+    /// Who this session said it is (`identify`); every call is recorded with it.
+    identity: Arc<std::sync::RwLock<Option<play::Identity>>>,
+    /// Calls before `identify` are refused (`McpHarnessConfig::require_identity`).
+    require_identity: bool,
 }
 
 impl GameTools {
     fn new(
         sender: crate::dispatch::RequestSender,
+        calls: crate::dispatch::McpCallLog,
         disabled_tools: Vec<String>,
         extra_tools: Vec<HarnessTool>,
         profile: &crate::ToolProfile,
+        require_identity: bool,
     ) -> Self {
         static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let session = format!(
             "mcp-{}",
             SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
-        let client = HarnessClient::new(sender);
+        let client = HarnessClient::new(sender).for_session(&session);
         let mut router = ToolRouter::new();
         let all = (Self::tool_router() + Self::play_router())
             .into_iter()
@@ -1206,6 +1241,9 @@ impl GameTools {
             router,
             session,
             listed: Arc::new(std::sync::RwLock::new(play::profile_tools(profile))),
+            calls,
+            identity: Default::default(),
+            require_identity,
         }
     }
 
@@ -2125,6 +2163,95 @@ impl rmcp::ServerHandler for GameTools {
         request: rmcp::model::CallToolRequestParams,
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
+        let started = std::time::Instant::now();
+        let (client, version) = context
+            .peer
+            .peer_info()
+            .map(|info| {
+                (
+                    info.client_info.name.clone(),
+                    info.client_info.version.clone(),
+                )
+            })
+            .unwrap_or_default();
+        let tool = request.name.to_string();
+        let arguments = recorded_arguments(request.arguments.as_ref());
+        let answer = if self.require_identity && tool != "identify" && self.identity().is_none() {
+            Ok(
+                CallToolResult::error(vec![ContentBlock::text(descriptions::IDENTIFY_FIRST)])
+                    .into(),
+            )
+        } else {
+            self.answer_call(request, context).await
+        };
+        let ok = matches!(&answer, Ok(response) if !response_is_error(response));
+        let identity = self.identity();
+        self.calls.push(crate::dispatch::McpCallMade {
+            session: self.session.clone(),
+            client,
+            version,
+            model: identity.as_ref().map(|identity| identity.model.clone()),
+            harness: identity.as_ref().map(|identity| identity.harness.clone()),
+            label: identity.and_then(|identity| identity.label),
+            tool,
+            arguments,
+            ok,
+            ms: started.elapsed().as_millis() as u64,
+        });
+        answer
+    }
+
+    fn get_info(&self) -> ServerConfig {
+        let mut info = ServerConfig::default();
+        info.capabilities = rmcp::model::ServerCapabilities::builder()
+            .enable_tools()
+            .enable_tool_list_changed()
+            .build();
+        info.instructions = Some(descriptions::INSTRUCTIONS.into());
+        info
+    }
+}
+
+/// The longest arguments a call's record keeps whole: an annotate SVG can be most of a
+/// megabyte. Longer ones are recorded by their size.
+const RECORDED_ARGUMENTS: usize = 16 * 1024;
+
+fn recorded_arguments(arguments: Option<&serde_json::Map<String, Value>>) -> Value {
+    let Some(arguments) = arguments else {
+        return json!({});
+    };
+    let value = Value::Object(arguments.clone());
+    let bytes = serde_json::to_string(&value).map_or(0, |text| text.len());
+    if bytes > RECORDED_ARGUMENTS {
+        json!({"not_kept": format!("{bytes} bytes of arguments")})
+    } else {
+        value
+    }
+}
+
+/// A tool's answer that is an `isError` result.
+fn response_is_error(response: &rmcp::model::CallToolResponse) -> bool {
+    matches!(
+        response,
+        rmcp::model::CallToolResponse::Complete(result) if result.is_error == Some(true)
+    )
+}
+
+impl GameTools {
+    /// Who this session said it is, once it did.
+    pub(super) fn identity(&self) -> Option<play::Identity> {
+        self.identity
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// `call_tool` past its record keeping: see there.
+    async fn answer_call(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, ErrorData> {
         // Borrowed, not cloned: an annotate SVG can be most of a megabyte.
         let no_arguments = serde_json::Map::new();
         if let Some(tool) = self.router.get(&request.name)
@@ -2143,16 +2270,6 @@ impl rmcp::ServerHandler for GameTools {
             ),
             other => other,
         }
-    }
-
-    fn get_info(&self) -> ServerConfig {
-        let mut info = ServerConfig::default();
-        info.capabilities = rmcp::model::ServerCapabilities::builder()
-            .enable_tools()
-            .enable_tool_list_changed()
-            .build();
-        info.instructions = Some(descriptions::INSTRUCTIONS.into());
-        info
     }
 }
 

@@ -131,7 +131,12 @@ Hard rules learned the hard way:
 
 ## 3. The tool API surface
 
-**MCP sessions start with 12 core tools** (`client_info`, `game_state`, `ui_tree`,
+**Identify first**: `identify {"model": "<the model you are, e.g. claude-opus-5-5>",
+"harness": "<the agent harness running you: Claude Code, Codex, Antigravity, OpenCode, OMP, …>"}`
+(and `"label"` when several agents play at once). Every other tool refuses until you have,
+and the run's record names you on every call you make.
+
+**MCP sessions start with 13 core tools** (`identify`, `client_info`, `game_state`, `ui_tree`,
 `screenshot`, `click_node`, `keyboard_input`, `type_text`, `mouse_input`, `wait_until`,
 `logs`, `read_guide`, `enable_tools`) plus the host's own. The rest come in groups:
 `enable_tools {"groups":["scene"]}` lists them (the server notifies the client that the
@@ -915,11 +920,14 @@ your captures are the same either way. `enable_tools {"groups":["human"]}`:
   person gave it, or for a note on the run without a capture `entity` and `name`.
   Read `links` rather than parsing the text: it says which thing the link meant in that
   frame. `utc_ms` is when the note was written (older notes have only `frame`).
-- While the overlay is open your input tools still run, but the game sees none of the
-  person's input; it resumes when they close it (F4 or Close).
+- While the overlay is open the game's input state (keys, buttons, touches, pads) is
+  emptied every frame, the person's and your input tools' alike; it resumes when they close
+  it (F4 or Close). The person can call your tools too, from its Tools… menu: those calls are
+  recorded as theirs (client `bevy_mcp_harness overlay`).
 - Everything a run produced is in its folder, `run_dir` in `client_info`
-  (`mcp_harness/runs/<ms>-<port>/`, `runs/latest` is the newest): `run.json` (what ran and
-  how it ended), `log.txt` (the whole log, uncut — `logs` serves only the last 2000 lines
+  (`mcp_harness/runs/<ms>-<port>/`, `runs/latest` is the newest): `run.json` (what ran,
+  how it ended, and what kind of run it was: `kind` `agent, headless`, `agent + person,
+  windowed`, …, with each agent session under `participants`), `log.txt` (the whole log, uncut — `logs` serves only the last 2000 lines
   and skips the harness's network lines), `captures/`, `notes.jsonl`. Unless the game ran with `--no-record`, the
   whole session — their input, yours, every tool call and note — is in its `recording/`;
   `--replay <dir>` plays it back in the same build. Cite the run folder and frame in a

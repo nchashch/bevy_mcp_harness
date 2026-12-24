@@ -271,6 +271,10 @@ pub struct McpHarnessConfig {
     /// [`ToolProfile::Core`]). Unlisted tools still answer calls; an agent lists more with the
     /// `enable_tools` tool.
     pub tool_profile: ToolProfile,
+    /// An MCP session must call `identify` (the model it is, the agent harness running it)
+    /// before any other tool, so every call in a run's record says which agent made it
+    /// (default `true`). Off: calls are recorded with the client's `initialize` name only.
+    pub require_identity: bool,
     /// The app's name, as the provenance stamp of every annotated image writes it:
     /// `<app_name> at <commit>` (and `game/client_info` reports it). `None` = the executable's
     /// file name without extension — a cargo example's binary is the example's name. At most
@@ -371,6 +375,7 @@ impl Default for McpHarnessConfig {
             extra_tools: Vec::new(),
             disabled_tools: Vec::new(),
             tool_profile: ToolProfile::Core,
+            require_identity: true,
             app_name: None,
             game_build: None,
             capture_components: CaptureComponents::default(),
@@ -544,15 +549,30 @@ impl Plugin for BevyMcpHarnessPlugin {
 
         if config.mcp_listener {
             let token = mcp::resolve_token(&config.auth, config.mcp_port);
+            // The overlay's Tools menu is a client of this listener, as an agent is.
+            #[cfg(feature = "overlay")]
+            app.insert_resource(overlay::tools::ToolsEndpoint {
+                port: config.mcp_port,
+                token: token.clone(),
+                game_tools: config
+                    .extra_tools
+                    .iter()
+                    .map(|tool| tool.name().to_owned())
+                    .collect(),
+                hidden: config.disabled_tools.clone(),
+            });
             let sender = app.world().resource::<dispatch::RequestSender>().clone();
-            mcp::start_mcp_server(
+            let calls = app.world().resource::<dispatch::McpCallLog>().clone();
+            mcp::start_mcp_server(mcp::McpServer {
                 sender,
-                config.mcp_port,
+                calls,
+                port: config.mcp_port,
                 token,
-                config.disabled_tools.clone(),
-                config.extra_tools.clone(),
-                config.tool_profile.clone(),
-            );
+                disabled_tools: config.disabled_tools.clone(),
+                extra_tools: config.extra_tools.clone(),
+                profile: config.tool_profile.clone(),
+                require_identity: config.require_identity,
+            });
         } else {
             info!("mcp listener off (--no-listener): the tools run in-process only");
         }

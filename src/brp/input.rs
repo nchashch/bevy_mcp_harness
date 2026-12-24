@@ -11,7 +11,7 @@ use bevy::input::gamepad::GamepadInput;
 /// (`world.query`-able) as agent-injected rather than a real, `bevy_gilrs`-detected controller —
 /// nothing reads this marker at runtime.
 #[derive(Component)]
-struct AgentVirtualGamepad;
+pub(crate) struct AgentVirtualGamepad;
 
 /// `game/gamepad` — mocks a real gamepad's button/axis state on a synthetic, agent-owned
 /// gamepad entity by injecting the `RawGamepadEvent`s a real controller backend (`bevy_gilrs`)

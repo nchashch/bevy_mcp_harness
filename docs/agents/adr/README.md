@@ -46,5 +46,6 @@ everything learned from the first real host adoption (prototype_19 itself).
 | [0020](./0020-mcp-only-own-dispatch-no-brp.md) | MCP only, on the harness's own dispatch; no harness methods on BRP | Accepted |
 | [0021](./0021-persistent-layered-entity-ids.md) | Persistent, layered ids for the things in a game | Proposed |
 | [0022](./0022-one-input-path-recordings-as-the-agents-input.md) | One input path; the recording is what an agent plays | Accepted |
+| [0023](./0023-who-made-each-call.md) | Who made each call: identified sessions, every call recorded, a run's kind | Accepted |
 
 New records should be added to this index in the same commit that adds the file.

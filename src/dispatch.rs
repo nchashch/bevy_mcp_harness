@@ -14,6 +14,7 @@
 //! - step scripts, which inject from `Last`, run before the frame's requests.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use bevy::app::MainScheduleOrder;
 use bevy::ecs::schedule::ScheduleLabel;
@@ -111,6 +112,8 @@ pub(crate) struct Request {
     pub method: String,
     pub params: Option<Value>,
     pub reply: async_channel::Sender<MethodResult>,
+    /// Who sent it, for the record: an MCP session's key (`mcp-<n>`), or `None` (`mcp`).
+    pub origin: Option<Arc<str>>,
 }
 
 /// The sending end, cloned to every caller (the MCP server, the overlay, tests).
@@ -120,10 +123,21 @@ pub(crate) struct RequestSender(pub async_channel::Sender<Request>);
 impl RequestSender {
     /// Sends a request and returns where its answer will arrive. A closed channel (the app
     /// is gone) answers at once with an internal error.
+    #[cfg_attr(not(feature = "fuzzing"), allow(dead_code))]
     pub(crate) fn send(
         &self,
         method: impl Into<String>,
         params: Option<Value>,
+    ) -> async_channel::Receiver<MethodResult> {
+        self.send_as(method, params, None)
+    }
+
+    /// [`Self::send`], naming who sends it (an MCP session's key) for the record.
+    pub(crate) fn send_as(
+        &self,
+        method: impl Into<String>,
+        params: Option<Value>,
+        origin: Option<Arc<str>>,
     ) -> async_channel::Receiver<MethodResult> {
         let (reply, answer) = async_channel::bounded(1);
         let method = method.into();
@@ -131,6 +145,7 @@ impl RequestSender {
             method: method.clone(),
             params,
             reply,
+            origin,
         }) {
             let (reply, answer) = async_channel::bounded(1);
             let _ = reply.try_send(Err(MethodError::internal(format!(
@@ -165,9 +180,10 @@ pub(crate) struct GameMethods(pub std::collections::HashSet<String>);
 #[cfg(feature = "record")]
 #[derive(Message, Clone, Debug)]
 pub(crate) struct DispatchedRequest {
-    /// Who asked: `mcp` (a tool call over the channel), `human` (the overlay), or `None` (an
-    /// in-process caller: tests, the fuzz glue).
-    pub by: Option<&'static str>,
+    /// Who asked: an MCP session's key (`mcp-<n>`; `mcp` for a request that names none),
+    /// `human` (the overlay's own controls), `replay`, or `None` (an in-process caller:
+    /// tests, the fuzz glue).
+    pub by: Option<String>,
     pub method: String,
     pub params: Option<Value>,
     pub ok: bool,
@@ -186,6 +202,9 @@ pub(crate) fn install(app: &mut App) {
         .init_schedule(HarnessDispatch);
     #[cfg(feature = "record")]
     app.add_message::<DispatchedRequest>();
+    app.init_resource::<McpCallLog>()
+        .add_message::<McpCallMade>()
+        .add_systems(First, announce_mcp_calls);
     app.world_mut()
         .resource_mut::<MainScheduleOrder>()
         .insert_after(Last, HarnessDispatch);
@@ -219,7 +238,7 @@ pub(crate) fn run_as(
     world: &mut World,
     method: &str,
     params: Option<Value>,
-    by: Option<&'static str>,
+    by: Option<&str>,
 ) -> MethodResult {
     let Some(id) = world
         .get_resource::<HarnessMethods>()
@@ -239,7 +258,7 @@ pub(crate) fn run_as(
         .and_then(|result| result);
     #[cfg(feature = "record")]
     world.write_message(DispatchedRequest {
-        by,
+        by: by.map(str::to_owned),
         method: method.to_owned(),
         params: logged,
         ok: result.is_ok(),
@@ -253,7 +272,50 @@ pub(crate) fn run_as(
 fn process_requests(world: &mut World) {
     let receiver = world.resource::<RequestReceiver>().0.clone();
     while let Ok(request) = receiver.try_recv() {
-        let result = run_as(world, &request.method, request.params, Some("mcp"));
+        let by = request.origin.as_deref().unwrap_or("mcp");
+        let result = run_as(world, &request.method, request.params, Some(by));
         let _ = request.reply.try_send(result);
     }
+}
+
+/// One MCP tool call, as the server saw it: who made it (the session, and the client's name
+/// and version from its `initialize`), the tool, its arguments, and how it ended. Every call
+/// is one, reads included; the recorder writes them into the frame they ended in, and
+/// `run.json` counts them per session.
+#[derive(Message, Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct McpCallMade {
+    pub session: String,
+    pub client: String,
+    pub version: String,
+    /// What the session said it is (`identify`): the model, the agent harness running it
+    /// (Claude Code, Codex, …) and a label of its own, if it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    pub tool: String,
+    pub arguments: Value,
+    pub ok: bool,
+    pub ms: u64,
+}
+
+/// Where the MCP server's threads leave [`McpCallMade`]s for the app to announce.
+#[derive(Resource, Clone, Default)]
+pub(crate) struct McpCallLog(pub Arc<std::sync::Mutex<Vec<McpCallMade>>>);
+
+impl McpCallLog {
+    pub(crate) fn push(&self, call: McpCallMade) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(call);
+    }
+}
+
+/// `First`: the calls that ended since the last frame, as messages.
+fn announce_mcp_calls(log: Res<McpCallLog>, mut calls: MessageWriter<McpCallMade>) {
+    let ended = std::mem::take(&mut *log.0.lock().unwrap_or_else(|p| p.into_inner()));
+    calls.write_batch(ended);
 }

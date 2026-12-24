@@ -821,6 +821,12 @@ impl McpFuzz {
             serde_json::to_vec(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
                 .unwrap(),
         );
+        let identified = fuzz.call_tool("identify", &json!({"model": "none", "harness": "fuzz"}));
+        assert_eq!(
+            identified["result"]["isError"],
+            json!(false),
+            "{identified}"
+        );
         let enabled = fuzz.call_tool("enable_tools", &json!({"groups": ["all"]}));
         assert_eq!(enabled["result"]["isError"], json!(false), "{enabled}");
         let listed = fuzz.request("tools/list", json!({}));

@@ -1,0 +1,65 @@
+{% from "scrollbar.html" import scrollbar %}
+<div class="bar">
+  <p class="title">Tools</p>
+  <p class="state">{% if loading %}loading…{% else %}{{ served }} served{% endif %} · what an agent is given, called as it calls them</p>
+</div>
+<div class="row">
+  <button id="tools-reload" data-hint="Ask the server for its tools again." data-on-click="harness:tools-reload">Reload</button>
+  <button id="tools-instructions" data-hint="The instructions the server gives every agent when it connects." class="{% if show_instructions %}on{% endif %}" data-on-click="harness:tools-instructions">Instructions</button>
+  <button id="tools-close" data-hint="Back to the panel (Esc)." data-on-click="harness:tools">Close</button>
+</div>
+<p class="hint">A call runs as an agent's does, on a session of its own, and is recorded. While the overlay is open it keeps input from the game, a tool's as well as yours.</p>
+{% if error %}<p class="error">{{ error }}</p>{% endif %}
+<div class="runs-body">
+  <div class="scroll-pane runs-list-pane">
+  <div id="tools-list" class="runs-list" is="harness-scroll">
+    {% for section in sections %}
+    <p class="key-group">{{ section.title }}</p>
+    <p class="state">{{ section.about }}</p>
+    {% for tool in section.tools %}
+    <div id="tool-{{ tool.name }}" class="run{% if tool.on %} on{% endif %}" data-hint="Show {{ tool.name }}: what it does, its arguments, a call." data-on-click="harness:tools-pick" data-with="{{ json(name=tool.name) }}"><p class="run-when">{{ tool.name }}</p></div>
+    {% endfor %}
+    {% endfor %}
+  </div>
+  {{ scrollbar("tools-list", scroll["tools-list"]) }}
+  </div>
+  <div class="scroll-pane runs-detail-pane">
+  <div id="tools-detail" class="runs-detail" is="harness-scroll">
+    {% if show_instructions %}
+    <p class="run-heading">Instructions</p>
+    <pre class="tool-text">{{ instructions }}</pre>
+    {% endif %}
+    {% if selected %}
+    <p class="run-heading">{{ selected.name }}</p>
+    <p class="state">{{ selected.section }}</p>
+    <pre class="tool-text">{{ selected.description }}</pre>
+    {% if selected.params %}
+    <p class="key-group">Arguments</p>
+    {% for param in selected.params %}
+    <p class="tool-param">{{ param.name }}{% if param.required %} (required){% endif %} · {{ param.type }}</p>
+    {% if param.about %}<p class="state">{{ param.about }}</p>{% endif %}
+    {% endfor %}
+    {% else %}
+    <p class="state">No arguments.</p>
+    {% endif %}
+    <div class="row">
+      <button id="tools-schema" data-hint="The input schema as the server serves it." class="{% if show_schema %}on{% endif %}" data-on-click="harness:tools-schema">Schema</button>
+    </div>
+    {% if show_schema %}<pre class="tool-text">{{ selected.schema }}</pre>{% endif %}
+    <p class="key-group">Call</p>
+    <textarea id="{{ selected.field }}" class="tool-args" name="arguments" rows="6">{{ selected.skeleton }}</textarea>
+    <div class="row">
+      <button id="tools-call" data-hint="Call {{ selected.name }} with these arguments (a JSON object)." class="{% if running %}off{% endif %}" data-on-click="harness:tools-call">{% if running %}Running {{ running }}…{% else %}Call {{ selected.name }}{% endif %}</button>
+    </div>
+    {% if message %}<p class="error">{{ message }}</p>{% endif %}
+    {% endif %}
+    {% if shown %}
+    <p class="key-group">{{ shown.tool }} {{ shown.arguments }}</p>
+    {% if shown.waiting %}<p class="state">waiting for the answer…</p>{% else %}
+    <pre id="tools-result" class="tool-text{% if shown.error %} error{% endif %}">{{ shown.text }}</pre>
+    {% endif %}
+    {% endif %}
+  </div>
+  {{ scrollbar("tools-detail", scroll["tools-detail"]) }}
+  </div>
+</div>
