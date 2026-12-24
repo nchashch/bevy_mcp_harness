@@ -790,8 +790,12 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   game exited; a note snapshots its entities (reflected components, the game's
   `describe_entity`). The overlay's are author `human`, presses on the agent's panel
   `kind: press` with the button's `data-with` — clicks and submits only; the panel's
-  other signals (enter, leave, press, release) are renamed and dropped. A note's `frame` is the `FrameCount` (captures
-  use it too); the session's line index is one less for a note sent from the overlay.
+  other signals (enter, leave, press, release) are renamed and dropped. A note's `frame` is the game's
+  (`GameFrame`, `game_frame.rs`: updates with `Time<Virtual>` unpaused, counted in `First`
+  after the time update; a step's frames count, the overlay's paused ones don't), as are a
+  capture's, the log's, `run.json`'s `frames` (`updates` counts every update) and
+  `game/time`'s `frame` (`updates` too). App updates stay for the recording's timeline
+  (replay), a capture's in-flight age and frame-counted waits.
   **Every note is attached to something** (`about`, `record::About`, resolved by
   `resolve_about`): no `capture` is the run (`run`: this one, or a run folder beside it by
   name); a `capture` is that capture, in the run whose `captures/` holds it
@@ -1025,8 +1029,14 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   click is `RunsAction::OutlinePick` (`pick_entity`: rows without a box pick too —
   `record::sidecar_row` falls back to the `hierarchy` table, `table: "hierarchy"`, so notes
   can be about a model's root; what shows open is added to `open` first, so moving the pick
-  never folds the rows under the pointer), ↑ ↓ walk the rows (`RunsAction::OutlineStep`,
-  `step_outliner`; nothing picked: the first or last row); a right click on the capture or beside it clears the picks (or links)
+  never folds the rows under the pointer), ↑ ↓ walk a cursor over the rows (`Enlarged::cursor`,
+  `RunsAction::OutlineStep`, `step_outliner`: from the cursor, else the last pick, else the
+  first or last row; it picks nothing, its row is `cursor` and outlined in the hover colour),
+  Enter picks it alone and Shift+Enter adds or removes it (`Bound::Select`/`ToggleSelect`,
+  `RunsAction::OutlineSelect`, `select_cursor`; searching, a cursor off the matches gives
+  way to the best match; the search field lets go; never while another text field — the
+  note editor — has the focus); a pick from the outliner moves the cursor there, one in the
+  capture, Clear picks and a right click clear it; a right click on the capture or beside it clears the picks (or links)
   unless the pointer moved over `CLICK_SLOP` 4 px since the press (`Enlarged::moved`, summed by
   `drag_capture`: that was a pan; `right_click_capture`); the outliner is its own
   `harness-scroll` pane (`#capture-outline`, `max-height: 30%` of the side panel) above the
@@ -1046,7 +1056,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `goblin.speed=1.2`; the order does). `note_filter_focus` records at the frame's end
   whether the field had the focus, for the next frame's keys (Bevy may already have
   dropped it on Esc): then ← → and the letters (A / D, C, R) are the field's, ↑ ↓ walk the matches only, Enter picks the
-  best (`OutlineBest`), Esc leaves the field (`OutlineBlur`), and so does a press on the
+  cursor or the best match (`OutlineSelect`) and leaves the field, Esc leaves the field (`OutlineBlur`), and so does a press on the
   capture. `fold_entity` reads whether a row shows open from the rows themselves.
   `data-on-enter`/`leave` set
   `Enlarged::hovered`, outlined cyan
@@ -1079,7 +1089,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   previous / next Capture (were ← →), C the caption box, R depth raw, `/` the search field
   (`OutlineFocus`, `focus_filter`; matched by the logical key, so any layout). Every pick is
   marked in the outliner (`Tree::rows`'s `picked`, each opened the way to; `selected` is the
-  active one ↑ ↓ walk from), and Shift+click on a row adds or removes one (`pick_entity`'s
+  active one, or the cursor, which ↑ ↓ walk from), and Shift+click on a row adds or removes one (`pick_entity`'s
   `add`, read from `OverlayKeys`). N, in every mode (`note_key`, `RunsAction::WriteNote`): a
   note on the capture in the modal, else on the run selected in the Runs view, else on the
   run being played (`Subject::Live`, `game/note` without `run`); not while a text field has

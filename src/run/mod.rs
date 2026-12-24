@@ -150,7 +150,9 @@ pub(crate) struct RunRecord {
     record: Value,
     /// How the app said it ends (`AppExit`), once it did.
     exit: Option<String>,
+    /// The game's frames ([`crate::GameFrame`]: with its clock running) and every update.
     frames: u32,
+    updates: u32,
     /// The log, once its file is open: closed after the final `run.json`, so the log's last
     /// line is written before the process exits.
     log: Option<LogBuffer>,
@@ -179,6 +181,7 @@ impl Drop for RunRecord {
         self.record["ended_unix_ms"] = json!(ended);
         self.record["ended_utc"] = json!(iso_utc(ended));
         self.record["frames"] = json!(self.frames);
+        self.record["updates"] = json!(self.updates);
         self.record["exit"] = json!(exit);
         let mut summary = summary::summarize(&self.paths.dir, &self.paths.captures);
         summary.tool_calls = self.tool_calls.take();
@@ -230,6 +233,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
         "ended_unix_ms": null,
         "ended_utc": null,
         "frames": null,
+        "updates": null,
         "exit": null,
         "summary": null,
     });
@@ -244,6 +248,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
             record,
             exit: None,
             frames: 0,
+            updates: 0,
             log: None,
             paths: paths.clone(),
             tool_calls: cfg!(feature = "record").then(Default::default),
@@ -427,12 +432,15 @@ fn open_log_file(
 /// `App` checks for `AppExit` after every schedule of the frame has run.
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn track_run(
-    frame: Option<Res<FrameCount>>,
+    (frame, updates): (Option<Res<crate::GameFrame>>, Option<Res<FrameCount>>),
     mut exits: MessageReader<AppExit>,
     mut record: ResMut<RunRecord>,
 ) {
     if let Some(frame) = frame {
         record.frames = frame.0;
+    }
+    if let Some(updates) = updates {
+        record.updates = updates.0;
     }
     if let Some(exit) = exits.read().last() {
         record.exit = Some(match exit {

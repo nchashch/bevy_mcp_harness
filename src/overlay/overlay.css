@@ -399,6 +399,20 @@ textarea:focus-visible {
   color: #ffd91a;
 }
 
+/* The keyboard cursor (↑ ↓; Enter picks it): the hover colours, as its outline in the capture,
+   a pick's label staying yellow. */
+.outline-row.cursor {
+  background-color: #12333d;
+}
+
+.outline-row.cursor .outline-label {
+  color: #40e8ff;
+}
+
+.outline-row.cursor.selected .outline-label {
+  color: #ffd91a;
+}
+
 .outline-row.path .outline-label {
   color: #c4b680;
 }

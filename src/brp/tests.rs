@@ -2331,7 +2331,8 @@ struct Hp(u32);
 #[test]
 fn a_capture_serves_the_tables_of_its_own_frame() {
     let (mut world, _dir) = capture_world("own-frame");
-    world.insert_resource(bevy::diagnostic::FrameCount(7));
+    // The game's frame (`GameFrame`), which captures, notes and logs carry.
+    world.insert_resource(crate::GameFrame(7));
     projection_camera(&mut world);
     let mover = aabb_entity(
         &mut world,
@@ -2355,7 +2356,7 @@ fn a_capture_serves_the_tables_of_its_own_frame() {
         recorded,
         "the live table moved"
     );
-    world.insert_resource(bevy::diagnostic::FrameCount(19));
+    world.insert_resource(crate::GameFrame(19));
     std::fs::write(&path, tiny_png(16, 16)).unwrap();
     let served = poll(&mut world, json!({"path": path}));
     assert_eq!(served["frame"], json!(7), "{served}");

@@ -13,6 +13,10 @@ The design history behind these changes lives in
 
 ### Breaking
 
+- **Frame numbers are the game's**: a note's, a capture's and a log line's `frame`,
+  `run.json`'s `frames` and `game/time`'s `frame` count the updates in which the game's clock
+  ran (see Game frames under Added), not every app update; `updates` has the old count.
+- **↑ ↓ in the capture's hierarchy no longer pick**: they walk a cursor, and Enter picks.
 - **No BRP** ([ADR 0020](docs/agents/adr/0020-mcp-only-own-dispatch-no-brp.md)): the
   harness adds neither `bevy_remote` plugin and registers nothing on BRP. Its methods run on
   its own dispatch (one-shot systems, once per frame after `Last`) and the MCP server calls
@@ -34,6 +38,15 @@ The design history behind these changes lives in
 
 ### Added
 
+- **Enter picks in the capture's hierarchy**: ↑ ↓ walk a cursor over the rows (outlined in
+  the capture, picking nothing yet), Enter picks that row alone and Shift+Enter adds or
+  removes it, as Shift+click does, so several can be picked from the keyboard. In the search,
+  Enter picks the row walked to, or the best match, and leaves the search field. Both keys
+  are rebindable in Keys….
+- **Game frames**: notes, captures, the log, `run.json` and `game/time` number frames by
+  the game's frames, the updates in which its clock ran (the new `GameFrame` resource).
+  With the overlay open, or the game paused, the number stands still; Step advances it by
+  one. `run.json`'s `updates` and `game/time`'s `updates` count every update.
 - **Profiling with hotpath**: the `hotpath` feature measures every system the harness
   schedules (and bevy_markup's pipeline), and each example prints the report on exit
   (`cargo run --release --example quest_3d --features playtest,hotpath`);

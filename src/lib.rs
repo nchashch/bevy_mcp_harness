@@ -132,6 +132,7 @@ mod dispatch;
 #[cfg(feature = "fuzzing")]
 #[doc(hidden)]
 pub mod fuzz;
+mod game_frame;
 mod headless;
 mod ids;
 mod logs;
@@ -146,6 +147,7 @@ mod woff2;
 pub use build_info::GameBuild;
 pub use components::{CaptureComponents, Salient};
 pub use dispatch::{MethodError, MethodResult};
+pub use game_frame::GameFrame;
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
 pub use logs::log_capture_layer;
 pub use mcp::{HarnessClient, HarnessTool, McpAuth};
@@ -709,7 +711,8 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     app.init_resource::<brp::FrameStep>();
     // Tags captured log entries with their frame (the buffer exists when the host's
     // LogPlugin took `log_capture_layer`).
-    app.add_systems(First, logs::update_log_frame);
+    game_frame::install(app);
+    app.add_systems(First, logs::update_log_frame.after(bevy::time::TimeSystems));
     // Classic `Interaction` buttons under the agent pointer (see the system's doc comment).
     app.init_resource::<headless::PointerInteraction>();
     app.add_systems(

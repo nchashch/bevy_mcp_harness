@@ -29,7 +29,7 @@
 <div class="scroll-pane outline-pane">
   <div id="capture-outline" class="outliner" is="harness-scroll">
     {% for row in outliner.rows %}
-    <div id="outline-{{ row.id }}" class="outline-row {{ row.depth_class }}{% if row.selected %} selected{% endif %}{% if row.on_path %} path{% endif %}{% if not row.on_screen %} off-screen{% endif %}{% if row.match %} match{% endif %}{% if row.context %} context{% endif %}" data-on-click="harness:runs-outline-pick" data-on-enter="harness:runs-outline-hover" data-on-leave="harness:runs-outline-unhover" data-with="{{ json(entity=row.id) }}">
+    <div id="outline-{{ row.id }}" class="outline-row {{ row.depth_class }}{% if row.selected %} selected{% endif %}{% if row.cursor %} cursor{% endif %}{% if row.on_path %} path{% endif %}{% if not row.on_screen %} off-screen{% endif %}{% if row.match %} match{% endif %}{% if row.context %} context{% endif %}" data-on-click="harness:runs-outline-pick" data-on-enter="harness:runs-outline-hover" data-on-leave="harness:runs-outline-unhover" data-with="{{ json(entity=row.id) }}">
       {% if row.children %}<button id="fold-{{ row.id }}" data-hint="Open or fold this entity's children." class="fold" data-on-click="harness:runs-outline-fold" data-with="{{ json(entity=row.id) }}">{% if row.expanded %}−{% else %}+{% endif %}</button>{% else %}<p class="fold-space">·</p>{% endif %}
       <p class="outline-label">{{ row.label }}</p>
       {% if row.children and not row.expanded %}<p class="outline-count">{{ row.children }}</p>{% endif %}

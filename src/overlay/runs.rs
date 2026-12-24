@@ -84,10 +84,10 @@ pub(super) enum RunsAction {
     OutlineHover(Option<u64>),
     OutlineUnhover(u64),
     OutlineFold(u64),
-    /// ↑ ↓: the pick to the outliner's row above or below.
+    /// ↑ ↓: the outliner's cursor to the row above or below.
     OutlineStep(i32),
-    /// Enter in the filter field: the best match picked.
-    OutlineBest,
+    /// Enter: the cursor picked alone; Shift+Enter (`true`): added or removed.
+    OutlineSelect(bool),
     /// Esc in the filter field, or a press on the capture: the field lets go of the focus.
     OutlineBlur,
     /// `/` in the capture modal: the filter field takes the focus.
@@ -233,10 +233,10 @@ pub(super) struct RunsView {
     /// select when they are.
     list_task: Option<Task<Vec<RunEntry>>>,
     reselect: Option<PathBuf>,
-    /// The running run's frame count (`FrameCount`), as shown: refreshed at most once a
-    /// second (`frame_at`, unix ms), as its duration is. `FrameCount` moves every update,
-    /// paused or not, and a new count each frame re-rendered and rebuilt the whole view —
-    /// every run, the detail and its notes — every frame the view was open.
+    /// The running run's frame count (the game's, `GameFrame`), as shown: refreshed at most
+    /// once a second (`frame_at`, unix ms), as its duration is: a new count each frame
+    /// re-rendered and rebuilt the whole view — every run, the detail and its notes — every
+    /// frame the view was open while the game ran.
     frame: u64,
     frame_at: u64,
 }
@@ -297,11 +297,7 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
             }
         }
         RunsAction::Shut => modal::shut_modal(world),
-        RunsAction::Unpick => {
-            if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
-                enlarged.picked.clear();
-            }
-        }
+        RunsAction::Unpick => modal::unpick(world),
         RunsAction::WriteCaptureNote => {
             if let Some(about) = modal::about(world) {
                 super::dialogs::open_editor(world, super::dialogs::Subject::Capture, about);
@@ -361,7 +357,7 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::OutlineUnhover(entity) => modal::hover_entity(world, None, Some(entity)),
         RunsAction::OutlineFold(entity) => modal::fold_entity(world, entity),
         RunsAction::OutlineStep(step) => modal::step_outliner(world, step),
-        RunsAction::OutlineBest => modal::pick_best_match(world),
+        RunsAction::OutlineSelect(add) => modal::select_cursor(world, add),
         RunsAction::OutlineBlur => modal::blur_filter(world),
         RunsAction::OutlineFocus => modal::focus_filter(world),
         RunsAction::WriteNote => {
@@ -1067,7 +1063,7 @@ pub(super) fn relaunch_args(
 fn poll_runs(
     mut tracked: ResMut<RunsView>,
     registry: Option<Res<EmbeddedAssetRegistry>>,
-    frame: Option<Res<bevy::diagnostic::FrameCount>>,
+    frame: Option<Res<crate::GameFrame>>,
 ) {
     // Polled without change detection, marked changed only when something arrived: the
     // template's value is built only on a change (`update_context`), and polling each frame
@@ -1083,7 +1079,7 @@ fn poll_runs(
 fn poll(
     view: &mut RunsView,
     registry: Option<&EmbeddedAssetRegistry>,
-    frame: Option<&bevy::diagnostic::FrameCount>,
+    frame: Option<&crate::GameFrame>,
     changed: &mut bool,
 ) {
     let frame = frame.map_or(0, |frame| u64::from(frame.0));

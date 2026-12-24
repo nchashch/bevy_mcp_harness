@@ -292,6 +292,8 @@ pub(crate) enum Bound {
     Search,
     WalkUp,
     WalkDown,
+    Select,
+    ToggleSelect,
     Fit,
     Help,
     AddNote,
@@ -299,7 +301,7 @@ pub(crate) enum Bound {
 }
 
 impl Bound {
-    pub(crate) const ALL: [Bound; 18] = [
+    pub(crate) const ALL: [Bound; 20] = [
         Bound::Toggle,
         Bound::QuickCapture,
         Bound::PauseResume,
@@ -314,6 +316,8 @@ impl Bound {
         Bound::Search,
         Bound::WalkUp,
         Bound::WalkDown,
+        Bound::Select,
+        Bound::ToggleSelect,
         Bound::Fit,
         Bound::Help,
         Bound::AddNote,
@@ -337,6 +341,8 @@ impl Bound {
             Bound::Search => "search",
             Bound::WalkUp => "hierarchy_up",
             Bound::WalkDown => "hierarchy_down",
+            Bound::Select => "hierarchy_select",
+            Bound::ToggleSelect => "hierarchy_toggle",
             Bound::Fit => "fit",
             Bound::Help => "help",
             Bound::AddNote => "add_note",
@@ -360,6 +366,8 @@ impl Bound {
             Bound::Search => "Search the hierarchy",
             Bound::WalkUp => "Hierarchy: row above",
             Bound::WalkDown => "Hierarchy: row below",
+            Bound::Select => "Hierarchy: pick that row alone",
+            Bound::ToggleSelect => "Hierarchy: add / remove that row",
             Bound::Fit => "Fit the capture",
             Bound::Help => "Gesture help",
             Bound::AddNote => "Add the note",
@@ -415,6 +423,8 @@ impl Bound {
             Bound::Search => &["Slash"],
             Bound::WalkUp => &["ArrowUp"],
             Bound::WalkDown => &["ArrowDown"],
+            Bound::Select => &["Enter", "NumpadEnter"],
+            Bound::ToggleSelect => &["Shift+Enter", "Shift+NumpadEnter"],
             Bound::Fit => &["Ctrl+Digit0", "Ctrl+Numpad0"],
             Bound::Help => &["Shift+Slash"],
             Bound::AddNote => &["Ctrl+Enter"],

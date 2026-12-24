@@ -908,7 +908,18 @@ fn step_keeps_the_panel_paused() {
     let resume = element_center(&mut app, "resume").unwrap();
     let step = element_center(&mut app, "step").unwrap();
     let frame = |app: &mut App| app.world().resource::<bevy::diagnostic::FrameCount>().0;
+    let game = |app: &mut App| app.world().resource::<crate::GameFrame>().0;
     let before = frame(&mut app);
+    // Paused, the app's updates go on, the game's frames don't: the number a note, a capture,
+    // the log and the panel show stands still.
+    let paused_at = game(&mut app);
+    frames(&mut app, 10);
+    assert_eq!(game(&mut app), paused_at, "no game frames while paused");
+    assert!(frame(&mut app) >= before + 10);
+    assert_eq!(
+        call(&mut app, "game/time", json!({"action": "status"}))["frame"],
+        json!(paused_at)
+    );
     // Three frames' step, called as the button does, so every frame of it is checked.
     call(
         &mut app,
@@ -937,6 +948,34 @@ fn step_keeps_the_panel_paused() {
         app.world().resource::<Time<Virtual>>().is_paused(),
         "paused after"
     );
+    assert_eq!(
+        game(&mut app),
+        paused_at + 3,
+        "a step of three: three game frames"
+    );
+    let shown = |app: &mut App| {
+        let world = app.world_mut();
+        let mut controls =
+            world.query_filtered::<&bevy_markup::prelude::TemplateContext, With<super::Controls>>();
+        controls
+            .single(world)
+            .unwrap()
+            .get("frame")
+            .and_then(|v| v.as_i64())
+    };
+    assert_eq!(
+        shown(&mut app),
+        Some(i64::from(paused_at + 3)),
+        "the panel shows it"
+    );
+    // A step of one: one.
+    call(
+        &mut app,
+        "game/time",
+        json!({"action": "step", "frames": 1}),
+    );
+    frames(&mut app, 4);
+    assert_eq!(game(&mut app), paused_at + 4);
 }
 
 /// The black-screen toggle is a window's: an offscreen game (this app) doesn't show it. The
@@ -1515,10 +1554,12 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     ctrl(&mut app, true);
     press_key(&mut app, "KeyR");
     ctrl(&mut app, false);
+    // The editor is the multi-line field (the search, one line, is a field too; their order
+    // in a query is no promise).
     until(&mut app, "the links in the note", |app| {
-        fields(app)
-            .first()
-            .is_some_and(|(text, _)| text.ends_with("[wall](entity:43) [barrel](entity:42)"))
+        fields(app).iter().any(|(text, multiline)| {
+            *multiline && text.ends_with("[wall](entity:43) [barrel](entity:42)")
+        })
     });
     frames(&mut app, 2);
     assert!(
@@ -2097,7 +2138,7 @@ fn an_ids_view_makes_picking_pixel_exact() {
     );
 
     // With nothing picked the outliner lists every tree of the capture, folded, to pick from
-    // there; ↑ ↓ walk its rows, the picked one opened.
+    // there; ↑ ↓ walk a cursor over its rows (the way to it opened), which Enter picks.
     let rows = |app: &mut App| -> Vec<String> {
         state(app)["note"]["outliner"]["rows"]
             .as_array()
@@ -2106,26 +2147,48 @@ fn an_ids_view_makes_picking_pixel_exact() {
             .map(|row| plain(&row["label"]))
             .collect()
     };
+    let cursor = |app: &mut App| -> Option<String> {
+        state(app)["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["cursor"] == json!(true))
+            .map(|row| plain(&row["label"]))
+    };
     assert_eq!(rows(&mut app), ["goblin", "wall"]);
     press_key(&mut app, "ArrowDown");
     frames(&mut app, 2);
-    assert_eq!(state(&mut app)["picked"], json!(["goblin"]));
+    assert_eq!(cursor(&mut app).as_deref(), Some("goblin"));
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!([]),
+        "walking picks nothing"
+    );
     assert_eq!(rows(&mut app), ["goblin", "barrel", "wall"]);
     press_key(&mut app, "ArrowDown");
     frames(&mut app, 2);
-    assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
+    assert_eq!(cursor(&mut app).as_deref(), Some("barrel"));
     press_key(&mut app, "ArrowDown");
     frames(&mut app, 2);
-    assert_eq!(state(&mut app)["picked"], json!(["wall"]));
+    assert_eq!(cursor(&mut app).as_deref(), Some("wall"));
     press_key(&mut app, "ArrowUp");
     frames(&mut app, 2);
-    assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
+    assert_eq!(cursor(&mut app).as_deref(), Some("barrel"));
+    press_key(&mut app, "Enter");
+    frames(&mut app, 2);
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!(["barrel"]),
+        "Enter picks it"
+    );
     click(&mut app, "capture-unpick");
     frames(&mut app, 2);
     assert_eq!(state(&mut app)["picked"], json!([]));
+    assert_eq!(cursor(&mut app), None, "the cursor goes with the picks");
 
     // A right click on the capture deselects; a right drag pans and keeps the picks.
     press_key(&mut app, "ArrowDown");
+    press_key(&mut app, "Enter");
     frames(&mut app, 2);
     assert_eq!(state(&mut app)["picked"], json!(["goblin"]));
     let spot = on_capture(60.0, 60.0);
@@ -3205,7 +3268,7 @@ fn a_long_hierarchy_scrolls_in_its_own_pane() {
         "the notes keep the larger share: {notes:?} vs {outline:?}"
     );
     assert!(notes.min.y >= outline.max.y, "the notes below the outliner");
-    // Nothing picked: ↑ picks the last row, which scrolls into view.
+    // Nothing picked: ↑ walks to the last row, which scrolls into view (and Enter picks it).
     let last = format!("outline-{}", bits(80));
     assert!(
         rect(&mut app, &last).unwrap().min.y > outline.max.y,
@@ -3218,6 +3281,8 @@ fn a_long_hierarchy_scrolls_in_its_own_pane() {
         };
         row.min.y >= outline.min.y - 0.5 && row.max.y <= outline.max.y + 0.5
     });
+    press_key(&mut app, "Enter");
+    frames(&mut app, 2);
     // The "nothing kept" hint for that pick wraps inside the notes at a large text scale: the
     // attribute it quotes, unbroken, ran under the scrollbar and off the panel.
     for _ in 0..6 {
@@ -3407,6 +3472,14 @@ fn the_outliner_searches_names_components_and_values() {
     // By component type, case ignored.
     search(&mut app, "Camera3D");
     assert_eq!(rows(&mut app), ["camera 1v0"]);
+    let focused = |app: &mut App| {
+        app.world()
+            .resource::<bevy::input_focus::InputFocus>()
+            .get()
+            .and_then(|entity| app.world().get::<HtmlElement>(entity))
+            .and_then(|element| element.id.clone())
+    };
+    // Enter, no row walked to: the best match, alone, and the field lets go.
     press_key(&mut app, "Enter");
     frames(&mut app, 2);
     assert_eq!(
@@ -3414,18 +3487,61 @@ fn the_outliner_searches_names_components_and_values() {
         json!(["camera 1v0"]),
         "Enter picks it"
     );
-    // By value; ↑ ↓ walk the matches only, not the ancestors around them.
+    assert_eq!(focused(&mut app), None, "Enter leaves the search");
+    // By value; ↑ ↓ walk the matches only, not the ancestors around them: a cursor, which
+    // Enter picks alone.
+    press_key(&mut app, "Slash");
+    frames(&mut app, 2);
     search(&mut app, "chasing=true");
     assert_eq!(rows(&mut app), ["goblin_2"]);
     search(&mut app, "goblin");
     assert_eq!(rows(&mut app).len(), 3, "{:?}", rows(&mut app));
-    let picked = |app: &mut App| state(app)["picked"][0].as_str().unwrap_or("").to_owned();
+    let cursor = |app: &mut App| -> Option<String> {
+        state(app)["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["cursor"] == json!(true))
+            .map(|row| plain(&row["label"]))
+    };
     press_key(&mut app, "ArrowDown");
     frames(&mut app, 2);
-    let first = picked(&mut app);
+    let first = cursor(&mut app).expect("↓ walks to a row");
     press_key(&mut app, "ArrowDown");
     frames(&mut app, 2);
-    assert_ne!(picked(&mut app), first, "↓ to the next match");
+    let second = cursor(&mut app).expect("and on");
+    assert_ne!(second, first, "↓ to the next match");
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!(["camera 1v0"]),
+        "walking picks nothing"
+    );
+    press_key(&mut app, "Enter");
+    frames(&mut app, 2);
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!([second.clone()]),
+        "Enter: alone"
+    );
+    assert_eq!(focused(&mut app), None, "and the field lets go");
+    // Shift+Enter adds the row walked to, and removes it again.
+    press_key(&mut app, "ArrowUp");
+    frames(&mut app, 2);
+    assert_eq!(cursor(&mut app).as_deref(), Some(first.as_str()));
+    shift(&mut app, true);
+    press_key(&mut app, "Enter");
+    frames(&mut app, 2);
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!([second.clone(), first.clone()]),
+        "Shift+Enter adds"
+    );
+    press_key(&mut app, "Enter");
+    shift(&mut app, false);
+    frames(&mut app, 2);
+    assert_eq!(state(&mut app)["picked"], json!([second]), "and removes");
+    press_key(&mut app, "Slash");
+    frames(&mut app, 2);
     // ← → and the letters (A / D, C, R) stay in the field: the capture shown doesn't change,
     // no caption box opens, the modal stays.
     press_key(&mut app, "ArrowLeft");

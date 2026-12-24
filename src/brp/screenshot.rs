@@ -154,9 +154,8 @@ impl CaptureRecords {
 /// `plain`, `depth`, …) — the files of one overlay Capture were otherwise told apart only by
 /// their order and size.
 fn record_capture(world: &mut World, path: &Path) {
-    let frame = world
-        .get_resource::<bevy::diagnostic::FrameCount>()
-        .map(|frame| frame.0);
+    // The game's frame, as notes and logs have it (`GameFrame`).
+    let frame = Some(crate::game_frame::now(world));
     let view = world
         .get_resource::<CaptureInFlight>()
         .filter(|in_flight| in_flight.path == path)
@@ -290,6 +289,7 @@ impl CaptureInFlight {
     }
 }
 
+/// App updates (`FrameCount`), not the game's frame: how long a capture has waited.
 fn frame_now(world: &World) -> u32 {
     world
         .get_resource::<bevy::diagnostic::FrameCount>()

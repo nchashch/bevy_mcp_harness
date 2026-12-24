@@ -549,11 +549,10 @@ impl Notes {
     }
 }
 
-/// The frame a note is stamped with (the app's frame counter).
+/// The frame a note is stamped with: the game's ([`crate::GameFrame`]), not the updates that
+/// ran while it was paused.
 pub(crate) fn frame_now(world: &World) -> u32 {
-    world
-        .get_resource::<bevy::diagnostic::FrameCount>()
-        .map_or(0, |frame| frame.0)
+    crate::game_frame::now(world)
 }
 
 /// Records a note about this run (a press on the agent's panel): snapshots its entities,

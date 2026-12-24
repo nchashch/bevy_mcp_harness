@@ -107,6 +107,10 @@ pub(super) struct Enlarged {
     open: BTreeSet<u64>,
     closed: BTreeSet<u64>,
     hovered: Option<u64>,
+    /// The outliner's keyboard cursor: the row ↑ ↓ walk to, which Enter picks alone and
+    /// Shift+Enter adds or removes (`select_cursor`); `None` walks from the last pick. A pick
+    /// from the outliner moves it there; one in the capture clears it.
+    cursor: Option<u64>,
     /// The filter field's text, the entities it finds (`None`: no filter) and whether they
     /// were found in the capture loaded now; whether the field had the focus before this
     /// frame's keys ([`filter_keys`]).
@@ -204,9 +208,25 @@ fn help_lines(exact: bool, key: &Value) -> Vec<String> {
             "{keys} walk the hierarchy (while searching, its matches). Shift+click a row adds it."
         ));
     }
+    let (select, toggle) = (k("hierarchy_select"), k("hierarchy_toggle"));
+    if !select.is_empty() || !toggle.is_empty() {
+        let mut line = String::new();
+        if !select.is_empty() {
+            line.push_str(&format!("{select} picks the row walked to alone"));
+        }
+        if !toggle.is_empty() {
+            line.push_str(&format!(
+                "{}{toggle} adds it or removes it",
+                if line.is_empty() { "" } else { ", " }
+            ));
+        }
+        lines.push(format!(
+            "{line} (searching: the best match without a walk)."
+        ));
+    }
     lines.push(match k("search").as_str() {
-        "" => "Enter in the search picks the best match, Esc leaves it.".to_owned(),
-        search => format!("{search} searches; Enter picks the best match, Esc leaves the search."),
+        "" => "Esc leaves the search.".to_owned(),
+        search => format!("{search} searches; Esc or Enter leaves the search."),
     });
     lines.push(
         "Esc closes this help, then the capture. Keys… in the panel rebinds them.".to_owned(),
@@ -682,6 +702,7 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             open: BTreeSet::new(),
             closed: BTreeSet::new(),
             hovered: None,
+            cursor: None,
             revealed: None,
             moved: 0.0,
             help: false,
@@ -829,6 +850,7 @@ pub(super) fn shut_modal(world: &mut World) {
 
 /// Esc closes the modal (the overlay's input isolation empties `ButtonInput`, not messages)
 /// — unless a dialog is open over it: Esc is the dialog's.
+#[allow(clippy::too_many_arguments)]
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn escape_closes_the_modal(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
@@ -838,6 +860,9 @@ fn escape_closes_the_modal(
     mut overlay: ResMut<crate::overlay::Overlay>,
     bindings: Res<crate::overlay::bindings::Bindings>,
     binding: Res<crate::overlay::bindings::BindState>,
+    focus: Option<Res<bevy::input_focus::InputFocus>>,
+    fields: Query<(Entity, &HtmlElement)>,
+    editable: Query<(), With<bevy::text::EditableText>>,
 ) {
     use crate::overlay::bindings::Bound;
     // The Keys menu over everything takes every key.
@@ -851,7 +876,8 @@ fn escape_closes_the_modal(
         .enlarged
         .as_ref()
         .is_some_and(|enlarged| enlarged.filter_focused);
-    let (mut escape, mut fit_key, mut step, mut walk, mut enter) = (false, false, 0, 0, false);
+    let (mut escape, mut fit_key, mut step, mut walk) = (false, false, 0, 0);
+    let mut enter: Option<bool> = None;
     let mut views = 0;
     // The keys are the person's (the Keys menu, `bindings.rs`); by default the left hand's
     // letters while the right is on the mouse: A / D step through the run's Captures
@@ -863,12 +889,25 @@ fn escape_closes_the_modal(
     let pressed = |bound: Bound, key: &bevy::input::keyboard::KeyboardInput| {
         bindings.pressed(bound, key, &held.0, typing)
     };
+    // Enter picks the outliner's cursor from the search field too (a one-line field: Enter
+    // types nothing there); never from another field, the note editor's newline.
+    let filter = filter_field(fields.iter());
+    let elsewhere = focus
+        .and_then(|focus| focus.get())
+        .is_some_and(|entity| Some(entity) != filter && editable.contains(entity));
+    let picks = |bound: Bound, key: &bevy::input::keyboard::KeyboardInput| {
+        !elsewhere && bindings.pressed(bound, key, &held.0, false)
+    };
     for key in keys.read() {
         if key.state != bevy::input::ButtonState::Pressed {
             continue;
         }
         escape |= key.key_code == KeyCode::Escape;
-        enter |= typing && matches!(key.key_code, KeyCode::Enter | KeyCode::NumpadEnter);
+        if picks(Bound::ToggleSelect, key) {
+            enter = Some(true);
+        } else if picks(Bound::Select, key) {
+            enter = Some(false);
+        }
         search |= pressed(Bound::Search, key);
         if pressed(Bound::PreviousCapture, key) {
             step = -1;
@@ -942,10 +981,13 @@ fn escape_closes_the_modal(
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::OutlineStep(walk)));
     }
-    if enter && view.enlarged.is_some() && picking {
+    if let Some(add) = enter
+        && view.enlarged.is_some()
+        && picking
+    {
         overlay
             .actions
-            .push(crate::overlay::Action::Runs(RunsAction::OutlineBest));
+            .push(crate::overlay::Action::Runs(RunsAction::OutlineSelect(add)));
     }
     // Esc in the search while linking leaves the search (the dialog leaves it alone).
     if escape && typing && dialogs.linking() && view.enlarged.is_some() {
@@ -1331,6 +1373,7 @@ fn right_click_capture(
     } else {
         enlarged.picked.clear();
     }
+    enlarged.cursor = None;
     enlarged.at = None;
     enlarged.here = 0;
     enlarged.cycle = 0;
@@ -1394,6 +1437,8 @@ fn press_capture(
     enlarged.cycle = if again { enlarged.cycle + 1 } else { 0 };
     enlarged.at = Some(at);
     enlarged.here = here.len();
+    // A pick in the capture: the outliner walks from it again.
+    enlarged.cursor = None;
     let list = if enlarged.linking {
         &mut enlarged.links
     } else {
@@ -1744,7 +1789,12 @@ fn update_marks(
     for pick in picks {
         mark(Some(pick.entity), Some(pick.rect), kind);
     }
-    if let Some(hovered) = enlarged.hovered {
+    // The outliner's cursor, what Enter would pick, in the hover colour (the pointer's row
+    // wins); not over a pick, which shows as one.
+    let shown = enlarged.hovered.or(enlarged
+        .cursor
+        .filter(|cursor| !picks.iter().any(|pick| pick.entity == *cursor)));
+    if let Some(hovered) = shown {
         mark(Some(hovered), sidecar_rect(hovered), Mark::Hovered);
     }
     // The size the shapes are drawn at: the image's on screen, scaled down past the budget.
@@ -2054,14 +2104,7 @@ pub(super) fn pick_entity(world: &mut World, entity: u64, add: bool) {
     let Some(loaded) = &enlarged.loaded else {
         return;
     };
-    // What shows open now stays open: the way to the old pick was open only as its way, and
-    // folding it as the pick moves on shifted the rows under the pointer and the keys.
-    let (rows, _) = outliner_rows(enlarged, loaded, outliner_selection(enlarged), &|_| true);
-    let opened: Vec<u64> = rows
-        .iter()
-        .filter(|row| row["expanded"] == json!(true))
-        .filter_map(|row| row["entity"].as_u64())
-        .collect();
+    let opened = shown_open(enlarged, loaded);
     let rect = loaded
         .sidecar
         .as_ref()
@@ -2074,6 +2117,7 @@ pub(super) fn pick_entity(world: &mut World, entity: u64, add: bool) {
         rect,
     };
     enlarged.open.extend(opened);
+    enlarged.cursor = Some(entity);
     // Linking picks exactly as picking does, into its own list.
     let list = if enlarged.linking {
         &mut enlarged.links
@@ -2092,6 +2136,17 @@ pub(super) fn pick_entity(world: &mut World, entity: u64, add: bool) {
     }
     enlarged.here = 0;
     enlarged.at = None;
+}
+
+/// The rows that show open now: kept open as the pick or the cursor moves on (the way to the
+/// old one was open only as its way, and folding it shifted the rows under the pointer and
+/// the keys).
+fn shown_open(enlarged: &Enlarged, loaded: &Loaded) -> Vec<u64> {
+    let (rows, _) = outliner_rows(enlarged, loaded, outliner_selection(enlarged), &|_| true);
+    rows.iter()
+        .filter(|row| row["expanded"] == json!(true))
+        .filter_map(|row| row["entity"].as_u64())
+        .collect()
 }
 
 /// The pointer entered an outliner row (`entered`) or left one (`left`: cleared only if it is
@@ -2174,7 +2229,7 @@ fn outliner_rows(
         &enlarged.picked
     };
     let picked: BTreeSet<u64> = picks.iter().map(|pick| pick.entity).collect();
-    loaded.tree.rows(
+    let (mut rows, hidden) = loaded.tree.rows(
         selected,
         &picked,
         &enlarged.open,
@@ -2182,7 +2237,18 @@ fn outliner_rows(
         None,
         on_screen,
         enlarged.matches.as_ref(),
-    )
+    );
+    // The cursor's row: marked as such, and picked-looking only if it is a pick (the tree
+    // marks `selected` as one, which it is only when the cursor is unset).
+    if let Some(cursor) = enlarged.cursor {
+        for row in &mut rows {
+            if row["entity"].as_u64() == Some(cursor) {
+                row["cursor"] = json!(true);
+                row["selected"] = json!(picked.contains(&cursor));
+            }
+        }
+    }
+    (rows, hidden)
 }
 
 /// The filter field's id in `capture_note.html`.
@@ -2253,26 +2319,6 @@ fn note_filter_focus(
     }
 }
 
-/// Enter in the filter field: the best match (the outliner's first match row) picked.
-pub(super) fn pick_best_match(world: &mut World) {
-    let best = {
-        let view = world.resource::<RunsView>();
-        let Some(enlarged) = view.enlarged.as_ref() else {
-            return;
-        };
-        let Some(loaded) = enlarged.loaded.as_ref() else {
-            return;
-        };
-        let (rows, _) = outliner_rows(enlarged, loaded, None, &|_| true);
-        rows.iter()
-            .find(|row| row["match"] == json!(true))
-            .and_then(|row| row["entity"].as_u64())
-    };
-    if let Some(best) = best {
-        pick_entity(world, best, false);
-    }
-}
-
 /// Esc in the filter field, or a press on the capture: the field lets go of the focus, so
 /// ← → step through Captures again.
 /// `/`: the filter field takes the focus (shown, as a keyboard focus is), to type a search.
@@ -2300,8 +2346,8 @@ pub(super) fn blur_filter(world: &mut World) {
     }
 }
 
-/// ↑ ↓ walk the outliner: the pick moves to the row above or below (with nothing picked, to
-/// the first or the last row), as in Blender's outliner.
+/// ↑ ↓ walk the outliner: its cursor moves to the row above or below (from the last pick, or
+/// with none to the first or the last row); Enter picks it ([`select_cursor`]).
 pub(super) fn step_outliner(world: &mut World, step: i32) {
     let next = {
         let view = world.resource::<RunsView>();
@@ -2332,17 +2378,67 @@ pub(super) fn step_outliner(world: &mut World, step: i32) {
         };
         entities[index]
     };
-    pick_entity(world, next, false);
+    let mut view = world.resource_mut::<RunsView>();
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    if let Some(loaded) = &enlarged.loaded {
+        let opened = shown_open(enlarged, loaded);
+        enlarged.open.extend(opened);
+    }
+    enlarged.cursor = Some(next);
 }
 
-/// The entity the outliner is about: the last pick (in link mode, the last link).
+/// Clear picks: none picked, and the outliner's cursor gone with them.
+pub(super) fn unpick(world: &mut World) {
+    if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
+        enlarged.picked.clear();
+        enlarged.cursor = None;
+    }
+}
+
+/// Enter: the outliner's cursor picked alone; Shift+Enter (`add`): added to the picks, or
+/// removed if it is one, as Shift+click does. Searching, a cursor off the matches gives way to
+/// the best match, and the search field lets go of the focus.
+pub(super) fn select_cursor(world: &mut World, add: bool) {
+    let target = {
+        let view = world.resource::<RunsView>();
+        let Some(enlarged) = view.enlarged.as_ref() else {
+            return;
+        };
+        let Some(loaded) = enlarged.loaded.as_ref() else {
+            return;
+        };
+        let (rows, _) = outliner_rows(enlarged, loaded, outliner_selection(enlarged), &|_| true);
+        let filtering = enlarged.matches.is_some();
+        let candidates: Vec<u64> = rows
+            .iter()
+            .filter(|row| !filtering || row["match"] == json!(true))
+            .filter_map(|row| row["entity"].as_u64())
+            .collect();
+        match enlarged.cursor {
+            Some(cursor) if candidates.contains(&cursor) => Some(cursor),
+            _ if filtering => candidates.first().copied(),
+            _ => None,
+        }
+    };
+    if let Some(target) = target {
+        pick_entity(world, target, add);
+    }
+    blur_filter(world);
+}
+
+/// The entity the outliner is about: its cursor, else the last pick (in link mode, the last
+/// link).
 fn outliner_selection(enlarged: &Enlarged) -> Option<u64> {
     let picks = if enlarged.linking {
         &enlarged.links
     } else {
         &enlarged.picked
     };
-    picks.last().map(|pick| pick.entity)
+    enlarged
+        .cursor
+        .or_else(|| picks.last().map(|pick| pick.entity))
 }
 
 /// The image's handle, the picks' labels and both templates' values (for tests).

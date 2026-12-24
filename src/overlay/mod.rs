@@ -1032,7 +1032,7 @@ fn update_controls(
     key_state: Res<bindings::BindState>,
     time: Option<Res<Time<Virtual>>>,
     step: Option<Res<crate::brp::FrameStep>>,
-    frame: Option<Res<bevy::diagnostic::FrameCount>>,
+    frame: Option<Res<crate::GameFrame>>,
     real: Option<Res<Time<Real>>>,
     mut shown: Local<ControlsShown>,
     phase: Option<Res<crate::record::Phase>>,
@@ -1048,9 +1048,9 @@ fn update_controls(
     let Ok(mut context) = controls.single_mut() else {
         return;
     };
-    // The frame number, refreshed at most 4 times a second (and every frame of a step):
-    // `FrameCount` moves every update, and a new number each frame re-rendered and rebuilt
-    // the panel every frame (hotpath: the overlay's builds ran in 533 of 632 frames).
+    // The game's frame (`GameFrame`: still while paused), refreshed at most 4 times a second
+    // while it runs (and every frame of a step): a new number each frame re-rendered and
+    // rebuilt the panel every frame (hotpath: the overlay's builds ran in 533 of 632 frames).
     let now_frame = frame.map_or(0, |frame| frame.0);
     let real_now = real.as_ref().map_or(0.0, |real| real.elapsed_secs_f64());
     let stepping = step.as_ref().is_some_and(|step| step.running());

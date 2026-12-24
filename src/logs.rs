@@ -66,7 +66,7 @@ const IGNORED_TARGETS: &[&str] = &[
 pub(crate) struct LogEntry {
     /// Increases by one per event, from 1: the cursor `game/logs` reads after.
     pub(crate) seq: u64,
-    /// The `FrameCount` when it was logged.
+    /// The game's frame ([`crate::GameFrame`]) when it was logged.
     pub(crate) frame: u32,
     pub(crate) level: Level,
     pub(crate) target: String,
@@ -231,7 +231,7 @@ pub fn log_capture_layer(app: &mut App) -> Option<BoxedLayer> {
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn update_log_frame(
     buffer: Option<Res<LogBuffer>>,
-    frame: Option<Res<bevy::diagnostic::FrameCount>>,
+    frame: Option<Res<crate::GameFrame>>,
 ) {
     if let (Some(buffer), Some(frame)) = (buffer, frame) {
         buffer.frame.store(frame.0, Ordering::Relaxed);

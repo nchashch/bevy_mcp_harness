@@ -440,7 +440,9 @@ fn time_status(world: &World) -> serde_json::Value {
         "paused": time.is_paused(),
         "speed": time.relative_speed_f64(),
         "elapsed_secs": time.elapsed_secs_f64(),
-        "frame": world.get_resource::<bevy::diagnostic::FrameCount>().map(|frame| frame.0),
+        // The game's frame (`GameFrame`: updates with the clock running), and every update.
+        "frame": world.get_resource::<crate::GameFrame>().map(|frame| frame.0),
+        "updates": world.get_resource::<bevy::diagnostic::FrameCount>().map(|frame| frame.0),
         "stepping": world.get_resource::<FrameStep>().map_or(0, |step| step.remaining),
     })
 }
