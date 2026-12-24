@@ -198,6 +198,8 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- The overlay panel's buttons no longer jump on Step: the step's frame read as "running" and
+  swapped Resume for Pause.
 - A quick capture's (F5) plain view no longer shows the overlay's "Quick capture: capturing…"
   line: there is no line while capturing, and a line that appears during a capture starts
   hidden.

@@ -943,6 +943,7 @@ fn update_controls(
     keys: Res<bindings::Bindings>,
     key_state: Res<bindings::BindState>,
     time: Option<Res<Time<Virtual>>>,
+    step: Option<Res<crate::brp::FrameStep>>,
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
     phase: Option<Res<crate::record::Phase>>,
     blackout: Option<Res<crate::brp::curtain::CaptureBlackout>>,
@@ -985,7 +986,11 @@ fn update_controls(
     };
     let next = TemplateContext::from_serialize(&json!({
         "frame": frame.map_or(0, |frame| frame.0),
-        "paused": time.is_some_and(|time| time.is_paused()),
+        // A step unpauses virtual time for its frames: still paused to the person, or the
+        // panel flipped to "running" and swapped Resume for Pause for a frame — the layout
+        // jumped on every Step.
+        "paused": time.is_some_and(|time| time.is_paused())
+            || step.is_some_and(|step| step.running()),
         "recording": phase.is_some_and(|phase| *phase == crate::record::Phase::Recording),
         "capture": capture,
         "status": overlay.status,

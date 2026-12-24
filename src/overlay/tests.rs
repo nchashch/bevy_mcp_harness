@@ -627,6 +627,50 @@ fn a_gamepad_button_bound_in_the_overlay_takes_a_quick_capture() {
     );
 }
 
+/// Step runs the paused game a frame without the panel flipping to "running": Resume stays,
+/// Pause never shows, so the button row doesn't jump (a step unpauses virtual time for its
+/// frames).
+#[test]
+fn step_keeps_the_panel_paused() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls, paused", |app| {
+        element_center(app, "resume").is_some()
+    });
+    let resume = element_center(&mut app, "resume").unwrap();
+    let step = element_center(&mut app, "step").unwrap();
+    let frame = |app: &mut App| app.world().resource::<bevy::diagnostic::FrameCount>().0;
+    let before = frame(&mut app);
+    // Three frames' step, called as the button does, so every frame of it is checked.
+    call(
+        &mut app,
+        "game/time",
+        json!({"action": "step", "frames": 3}),
+    );
+    for _ in 0..8 {
+        app.update();
+        assert!(
+            element_center(&mut app, "pause").is_none(),
+            "Pause never shows during a step"
+        );
+        assert_eq!(
+            element_center(&mut app, "resume"),
+            Some(resume),
+            "Resume stays put"
+        );
+        assert_eq!(
+            element_center(&mut app, "step"),
+            Some(step),
+            "Step stays put"
+        );
+    }
+    assert!(frame(&mut app) > before);
+    assert!(
+        app.world().resource::<Time<Virtual>>().is_paused(),
+        "paused after"
+    );
+}
+
 /// The black-screen toggle is a window's: an offscreen game (this app) doesn't show it. The
 /// action flips the option the capture curtain reads.
 #[test]

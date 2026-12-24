@@ -57,6 +57,15 @@ pub(crate) struct FrameStep {
     report: Option<serde_json::Value>,
 }
 
+impl FrameStep {
+    /// A step is running: virtual time is unpaused only for it (the game is still paused
+    /// for a person looking at it).
+    #[cfg_attr(not(feature = "overlay"), allow(dead_code))]
+    pub(crate) fn running(&self) -> bool {
+        self.remaining > 0
+    }
+}
+
 /// One scripted input: a device call injected for frame `frame` of the step.
 #[derive(Clone)]
 pub(crate) struct ScriptedCall {
