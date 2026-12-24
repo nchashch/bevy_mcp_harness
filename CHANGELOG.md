@@ -128,8 +128,9 @@ The design history behind these changes lives in
   thumbnail and in its modal beside the time it was taken. A note on a capture lists every
   view of its Capture (`views`).
 - **The capture modal shows the entity hierarchy**: a Blender-style outliner in the side
-  panel shows the picked entity's place in its tree (the way from the root opened, the rest
-  folded with +/−). A click on a row picks that entity, even a model's root that has no box
+  panel lists every entity tree in the capture, with nothing picked too, so you can pick
+  from it instead of hunting in the image; ↑ ↓ walk its rows. With a pick, the way from its
+  root is opened (the rest folded with +/−; what is open stays open as the pick moves). A click on a row picks that entity, even a model's root that has no box
   of its own; the pointer on a row outlines its entity in the capture. The rest of the
   picked entity's tree is outlined in a thinner, desaturated yellow, so a part shows as part
   of a whole. Captures record that tree in their sidecar (`hierarchy`). Entities without a

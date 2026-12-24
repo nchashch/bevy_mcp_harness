@@ -1667,6 +1667,34 @@ fn an_ids_view_makes_picking_pixel_exact() {
         state(&mut app)
     );
 
+    // With nothing picked the outliner lists every tree of the capture, folded, to pick from
+    // there; ↑ ↓ walk its rows, the picked one opened.
+    let rows = |app: &mut App| -> Vec<String> {
+        state(app)["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| plain(&row["label"]))
+            .collect()
+    };
+    assert_eq!(rows(&mut app), ["goblin", "wall"]);
+    press_key(&mut app, "ArrowDown");
+    frames(&mut app, 2);
+    assert_eq!(state(&mut app)["picked"], json!(["goblin"]));
+    assert_eq!(rows(&mut app), ["goblin", "barrel", "wall"]);
+    press_key(&mut app, "ArrowDown");
+    frames(&mut app, 2);
+    assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
+    press_key(&mut app, "ArrowDown");
+    frames(&mut app, 2);
+    assert_eq!(state(&mut app)["picked"], json!(["wall"]));
+    press_key(&mut app, "ArrowUp");
+    frames(&mut app, 2);
+    assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
+    click(&mut app, "capture-unpick");
+    frames(&mut app, 2);
+    assert_eq!(state(&mut app)["picked"], json!([]));
+
     // Inside the barrel's box, where the wall shows.
     let spot = on_capture(170.0, 130.0);
     press_at(&mut app, spot.x, spot.y);
@@ -1744,7 +1772,7 @@ fn an_ids_view_makes_picking_pixel_exact() {
             .map(|row| plain(&row["label"]))
             .collect()
     };
-    assert_eq!(outliner(&mut app), ["goblin", "barrel"]);
+    assert_eq!(outliner(&mut app), ["goblin", "barrel", "wall"]);
     // The outline image's pixel at the barrel's left edge (capture pixels 100, 130).
     let edge_colour = |app: &mut App| -> Vec<u8> {
         let world = app.world_mut();
@@ -1787,7 +1815,7 @@ fn an_ids_view_makes_picking_pixel_exact() {
     // Folding the goblin's row hides the barrel's.
     click(&mut app, "fold-50");
     frames(&mut app, 2);
-    assert_eq!(outliner(&mut app), ["goblin"]);
+    assert_eq!(outliner(&mut app), ["goblin", "wall"]);
     click(&mut app, "fold-50");
     frames(&mut app, 2);
     click(&mut app, "outline-42");

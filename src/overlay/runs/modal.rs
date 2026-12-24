@@ -45,8 +45,9 @@
 //! (`hierarchy`, `crate::components::capture_hierarchy`); [`super::hierarchy::Tree`] reads it,
 //! or pieces it from an older sidecar's `components` ancestors. An entity without a name is
 //! called after the named one it is part of (`goblin_1 › mesh 8v0`), else by its index and
-//! generation. The side panel's outliner shows the last pick's place in its tree, as Blender's
-//! does: the way from the root opened, the rest folded (+/−), a click on a row picks its
+//! generation. The side panel's outliner lists every tree of the capture, as Blender's does —
+//! with nothing picked too, to pick from it rather than hunt in the image — the way to the
+//! last pick opened, the rest folded (+/−), ↑ ↓ walking the rows; a click on a row picks its
 //! entity (a model's named root has no box of its own: its parts do), the pointer on a row
 //! outlines its entity cyan in the capture. The rest of a pick's tree is outlined thinner in
 //! a desaturated yellow, so a part shows as part of a whole.
@@ -685,7 +686,7 @@ fn escape_closes_the_modal(
     dialogs: Res<crate::overlay::dialogs::Dialogs>,
     mut overlay: ResMut<crate::overlay::Overlay>,
 ) {
-    let (mut escape, mut fit_key, mut step) = (false, false, 0);
+    let (mut escape, mut fit_key, mut step, mut walk) = (false, false, 0, 0);
     for key in keys.read() {
         if key.state != bevy::input::ButtonState::Pressed {
             continue;
@@ -695,6 +696,9 @@ fn escape_closes_the_modal(
         match key.key_code {
             KeyCode::ArrowLeft => step = -1,
             KeyCode::ArrowRight => step = 1,
+            // ↑ ↓ walk the outliner's rows.
+            KeyCode::ArrowUp => walk = -1,
+            KeyCode::ArrowDown => walk = 1,
             _ => {}
         }
         fit_key |= held.0.pressed(Key::Control)
@@ -715,6 +719,11 @@ fn escape_closes_the_modal(
             } else {
                 RunsAction::Next
             }));
+    }
+    if walk != 0 && view.enlarged.is_some() && !dialogs.any_open() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::OutlineStep(walk)));
     }
     if escape && view.enlarged.is_some() && !dialogs.any_open() {
         overlay
@@ -1275,21 +1284,21 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
     let zoom = enlarged.zoom;
     let hint = if zoom > 1.0 {
         format!(
-            "{hint} Zoom {:.0} %: wheel or right-drag moves, Ctrl+0 fits · ← → Captures ·",
+            "{hint} Zoom {:.0} %: wheel or right-drag moves, Ctrl+0 fits · ← → Captures · ↑ ↓ hierarchy ·",
             zoom * 100.0
         )
     } else {
-        format!("{hint} Ctrl+wheel zooms · ← → Captures ·")
+        format!("{hint} Ctrl+wheel zooms · ← → Captures · ↑ ↓ hierarchy ·")
     };
     let values = enlarged
         .loaded
         .as_ref()
         .and_then(|loaded| value_groups(loaded.sidecar.as_ref(), &enlarged.picked))
         .unwrap_or_default();
-    // The outliner: the selection's place in its tree (review_0003 F01).
-    let outliner = outliner_selection(enlarged).and_then(|selected| {
-        let loaded = enlarged.loaded.as_ref()?;
-        loaded.tree.get(selected)?;
+    // The outliner (review_0003 F01): every tree of the capture — with nothing picked too, to
+    // find and pick from — opened along the way to the selection.
+    let outliner = enlarged.loaded.as_ref().and_then(|loaded| {
+        let selected = outliner_selection(enlarged);
         let on_screen = |entity: u64| {
             ids.and_then(|ids| ids.pixels(entity))
                 .is_some_and(|pixels| pixels > 0)
@@ -1300,10 +1309,10 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
                     })
                 })
         };
-        let (rows, more) =
-            loaded
-                .tree
-                .rows(selected, &enlarged.open, &enlarged.closed, None, &on_screen);
+        let (rows, more) = outliner_rows(enlarged, loaded, selected, &on_screen);
+        if rows.is_empty() {
+            return None;
+        }
         let rows: Vec<Value> = rows
             .into_iter()
             .map(|mut row| {
@@ -1739,6 +1748,14 @@ pub(super) fn pick_entity(world: &mut World, entity: u64) {
     let Some(loaded) = &enlarged.loaded else {
         return;
     };
+    // What shows open now stays open: the way to the old pick was open only as its way, and
+    // folding it as the pick moves on shifted the rows under the pointer and the keys.
+    let (rows, _) = outliner_rows(enlarged, loaded, outliner_selection(enlarged), &|_| true);
+    let opened: Vec<u64> = rows
+        .iter()
+        .filter(|row| row["expanded"] == json!(true))
+        .filter_map(|row| row["entity"].as_u64())
+        .collect();
     let rect = loaded
         .sidecar
         .as_ref()
@@ -1750,6 +1767,7 @@ pub(super) fn pick_entity(world: &mut World, entity: u64) {
         label: label_in(loaded, entity),
         rect,
     };
+    enlarged.open.extend(opened);
     if enlarged.linking {
         if !enlarged.links.iter().any(|link| link.entity == entity) {
             enlarged.links.push(pick);
@@ -1779,13 +1797,12 @@ pub(super) fn fold_entity(world: &mut World, entity: u64) {
     let Some(enlarged) = view.enlarged.as_mut() else {
         return;
     };
-    let Some(selected) = outliner_selection(enlarged) else {
-        return;
-    };
     let Some(loaded) = &enlarged.loaded else {
         return;
     };
-    let on_path = entity == selected || loaded.tree.ancestors(selected).contains(&entity);
+    let on_path = outliner_selection(enlarged).is_some_and(|selected| {
+        entity == selected || loaded.tree.ancestors(selected).contains(&entity)
+    });
     let expanded =
         !enlarged.closed.contains(&entity) && (on_path || enlarged.open.contains(&entity));
     if expanded {
@@ -1795,6 +1812,50 @@ pub(super) fn fold_entity(world: &mut World, entity: u64) {
         enlarged.closed.remove(&entity);
         enlarged.open.insert(entity);
     }
+}
+
+/// The outliner's rows for `selected` (see [`Tree::rows`]).
+fn outliner_rows(
+    enlarged: &Enlarged,
+    loaded: &Loaded,
+    selected: Option<u64>,
+    on_screen: &dyn Fn(u64) -> bool,
+) -> (Vec<Value>, usize) {
+    loaded
+        .tree
+        .rows(selected, &enlarged.open, &enlarged.closed, None, on_screen)
+}
+
+/// ↑ ↓ walk the outliner: the pick moves to the row above or below (with nothing picked, to
+/// the first or the last row), as in Blender's outliner.
+pub(super) fn step_outliner(world: &mut World, step: i32) {
+    let next = {
+        let view = world.resource::<RunsView>();
+        let Some(enlarged) = view.enlarged.as_ref() else {
+            return;
+        };
+        let Some(loaded) = enlarged.loaded.as_ref() else {
+            return;
+        };
+        let selected = outliner_selection(enlarged);
+        let (rows, _) = outliner_rows(enlarged, loaded, selected, &|_| true);
+        let entities: Vec<u64> = rows
+            .iter()
+            .filter_map(|row| row["entity"].as_u64())
+            .collect();
+        if entities.is_empty() {
+            return;
+        }
+        let at = selected.and_then(|selected| entities.iter().position(|&e| e == selected));
+        let index = match (at, step < 0) {
+            (None, false) => 0,
+            (None, true) => entities.len() - 1,
+            (Some(at), true) => at.saturating_sub(1),
+            (Some(at), false) => (at + 1).min(entities.len() - 1),
+        };
+        entities[index]
+    };
+    pick_entity(world, next);
 }
 
 /// The entity the outliner is about: the last pick (in link mode, the last link).

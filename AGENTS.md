@@ -986,12 +986,16 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `components` ancestors (depth-capped: a sidecar is untrusted). Unnamed entities are labelled
   after their nearest named ancestor (`goblin_1 › mesh 8v0`) or by index and generation
   (`entity 12v3`, `hierarchy::entity_text`), never their 64 bits. A pick stays what is drawn
-  (the mesh): its owner is one click away in the **outliner** (side panel, "Hierarchy"): the
-  last pick's tree from the root, the way to it opened, other rows with children folded
+  (the mesh): its owner is one click away in the **outliner** (side panel, "Hierarchy"): every
+  tree of the capture (`Tree::roots`: entities without a known parent, named first by name),
+  shown with nothing picked too, the way to the last pick opened, other rows with children folded
   (`fold-<id>`, +/−; `Enlarged::open`/`closed`, kept across view tabs), ≤ 200 rows; a row
   click is `RunsAction::OutlinePick` (`pick_entity`: rows without a box pick too —
   `record::sidecar_row` falls back to the `hierarchy` table, `table: "hierarchy"`, so notes
-  can be about a model's root), `data-on-enter`/`leave` set `Enlarged::hovered`, outlined cyan
+  can be about a model's root; what shows open is added to `open` first, so moving the pick
+  never folds the rows under the pointer), ↑ ↓ walk the rows (`RunsAction::OutlineStep`,
+  `step_outliner`; nothing picked: the first or last row), `data-on-enter`/`leave` set
+  `Enlarged::hovered`, outlined cyan
   (`Mark::Hovered`). The rest of each pick's tree is `Mark::Tree`: 1 px thinner, the pick's
   hue desaturated (`[196, 182, 128]`), drawn in a first `ids::outlines` pass that the picks'
   pass is composited over; entity ids reach the template as strings (64-bit ids don't fit

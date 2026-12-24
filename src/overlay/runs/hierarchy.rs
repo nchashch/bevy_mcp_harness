@@ -172,24 +172,64 @@ impl Tree {
         }
     }
 
-    /// The outliner's rows for `selected`: its tree from the root, each entity on the path to
-    /// it expanded, it expanded, and whatever is in `open`; every other entity with children
-    /// folded. At most [`MAX_ROWS`].
+    /// The tops of the capture's trees: entities without a parent the capture knows. Named
+    /// ones first, by name; then the rest by what they are and their id — a stable order to
+    /// walk.
+    pub(super) fn roots(&self) -> Vec<u64> {
+        let mut roots: Vec<u64> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| {
+                node.parent
+                    .is_none_or(|parent| !self.nodes.contains_key(&parent))
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        roots.sort_by_cached_key(|&id| {
+            let node = self.get(id);
+            (
+                node.and_then(|node| node.name.as_ref()).is_none(),
+                node.and_then(|node| node.name.clone())
+                    .unwrap_or_default()
+                    .to_lowercase(),
+                node.and_then(|node| node.kind.clone()).unwrap_or_default(),
+                id,
+            )
+        });
+        roots
+    }
+
+    /// The outliner's rows: every tree of the capture from its root ([`Tree::roots`]), so
+    /// something can be found and picked here rather than in the image; with a `selected`
+    /// entity, each entity on the path to it expanded, and it; and whatever is in `open`;
+    /// every other entity with children folded. At most [`MAX_ROWS`].
     pub(super) fn rows(
         &self,
-        selected: u64,
+        selected: Option<u64>,
         open: &BTreeSet<u64>,
         closed: &BTreeSet<u64>,
         hovered: Option<u64>,
         on_screen: &dyn Fn(u64) -> bool,
     ) -> (Vec<Value>, usize) {
-        let mut path: BTreeSet<u64> = self.ancestors(selected).into_iter().collect();
-        path.insert(selected);
-        let root = self.root_of(selected);
+        let mut path: BTreeSet<u64> = BTreeSet::new();
+        if let Some(selected) = selected {
+            path.extend(self.ancestors(selected));
+            path.insert(selected);
+        }
         let mut rows = Vec::new();
         let mut hidden = 0usize;
         let mut seen = BTreeSet::new();
-        let mut stack = vec![(root, 0usize)];
+        let mut stack: Vec<(u64, usize)> = self
+            .roots()
+            .into_iter()
+            .rev()
+            .map(|root| (root, 0))
+            .collect();
+        if let Some(selected) = selected
+            && self.get(selected).is_none()
+        {
+            stack.clear();
+        }
         while let Some((entity, depth)) = stack.pop() {
             if depth > MAX_DEPTH || !seen.insert(entity) {
                 continue;
@@ -212,8 +252,8 @@ impl Tree {
                 "indent": depth * 14,
                 "children": children.len() as u64 + more,
                 "expanded": expanded,
-                "selected": entity == selected,
-                "on_path": path.contains(&entity) && entity != selected,
+                "selected": Some(entity) == selected,
+                "on_path": path.contains(&entity) && Some(entity) != selected,
                 "hovered": Some(entity) == hovered,
                 "on_screen": on_screen(entity),
             }));
@@ -282,25 +322,36 @@ mod tests {
         let tree = Tree::from_sidecar(&sample());
         let none = BTreeSet::new();
         let visible = |_: u64| true;
-        let (rows, hidden) = tree.rows(bits(7), &none, &none, None, &visible);
+        // Nothing picked: every tree, folded, named roots first.
+        let (rows, _) = tree.rows(None, &none, &none, None, &visible);
         let labels: Vec<&str> = rows
             .iter()
             .map(|row| row["label"].as_str().unwrap())
             .collect();
-        assert_eq!(labels, ["goblin_1", "goblin_1 › part 6v0", "sword"]);
+        assert_eq!(labels, ["goblin_1", "light 9v0"]);
+        assert_eq!(rows[0]["expanded"], json!(false));
+        let (rows, hidden) = tree.rows(Some(bits(7)), &none, &none, None, &visible);
+        let labels: Vec<&str> = rows
+            .iter()
+            .map(|row| row["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            ["goblin_1", "goblin_1 › part 6v0", "sword", "light 9v0"]
+        );
         assert_eq!(hidden, 0);
         assert_eq!(rows[1]["expanded"], json!(false), "the body is folded");
         assert_eq!(rows[1]["children"], json!(1));
         assert_eq!(rows[2]["selected"], json!(true));
         assert_eq!(rows[0]["on_path"], json!(true));
         let open: BTreeSet<u64> = [bits(6)].into();
-        let (rows, _) = tree.rows(bits(7), &open, &none, Some(bits(8)), &visible);
-        assert_eq!(rows.len(), 4);
+        let (rows, _) = tree.rows(Some(bits(7)), &open, &none, Some(bits(8)), &visible);
+        assert_eq!(rows.len(), 5);
         assert_eq!(rows[2]["hovered"], json!(true));
         assert_eq!(rows[2]["indent"], json!(28));
         let closed: BTreeSet<u64> = [bits(5)].into();
-        let (rows, _) = tree.rows(bits(7), &none, &closed, None, &visible);
-        assert_eq!(rows.len(), 1, "the root closed by hand");
+        let (rows, _) = tree.rows(Some(bits(7)), &none, &closed, None, &visible);
+        assert_eq!(rows.len(), 2, "the root closed by hand");
     }
 
     /// An older sidecar: the tree from the components' ancestors and the tables' names; a
@@ -326,6 +377,10 @@ mod tests {
         assert!(tree.ancestors(1).len() <= 2);
         assert_eq!(tree.subtree(1, 100), [1, 2]);
         let none = BTreeSet::new();
-        assert!(tree.rows(1, &none, &none, None, &|_| true).0.len() <= 2);
+        assert!(tree.rows(Some(1), &none, &none, None, &|_| true).0.len() <= 2);
+        assert!(
+            tree.rows(None, &none, &none, None, &|_| true).0.is_empty(),
+            "no root"
+        );
     }
 }

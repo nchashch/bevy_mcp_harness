@@ -76,6 +76,8 @@ pub(super) enum RunsAction {
     OutlineHover(Option<u64>),
     OutlineUnhover(u64),
     OutlineFold(u64),
+    /// ↑ ↓: the pick to the outliner's row above or below.
+    OutlineStep(i32),
 }
 
 impl RunsAction {
@@ -313,6 +315,7 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::OutlineHover(entity) => modal::hover_entity(world, entity, None),
         RunsAction::OutlineUnhover(entity) => modal::hover_entity(world, None, Some(entity)),
         RunsAction::OutlineFold(entity) => modal::fold_entity(world, entity),
+        RunsAction::OutlineStep(step) => modal::step_outliner(world, step),
         RunsAction::Previous | RunsAction::Next => {
             // By Capture: its first file (the plain view); the tabs switch views.
             let view = world.resource::<RunsView>();
