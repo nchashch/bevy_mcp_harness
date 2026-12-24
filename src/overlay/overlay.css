@@ -810,7 +810,6 @@ button.off {
 
 /* "Copied to clipboard" (copy.rs): one at a time, by what was copied. */
 .copy-notice-root {
-  pointer-events: none;
   padding: 4px 8px;
   background-color: #0f1f14;
   border: 1px solid #3fb950;

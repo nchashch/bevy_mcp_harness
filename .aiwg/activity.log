@@ -18,3 +18,4 @@
 ## [2026-12-24 06:17] update | bevy_mcp_harness overlay: click-to-copy labels, tooltips and component printouts (one notice, flash feedback); tooltips pinned and hoverable with a 2 s linger
 ## [2026-12-24 07:08] update | bevy_mcp_harness overlay: a press off a tooltip dismisses it at once
 ## [2026-12-24 18:35] update | bevy_mcp_harness overlay: a press off the copied element dismisses the Copied notice at once
+## [2026-12-24 18:41] update | bevy_mcp_harness overlay: the copy notice blocks the pointer; a click on it only dismisses it

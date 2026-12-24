@@ -4097,6 +4097,35 @@ fn copies(app: &App) -> Vec<String> {
         .expect("tests copy to memory")
 }
 
+fn notice_rect(app: &mut App) -> Option<Rect> {
+    let world = app.world_mut();
+    let mut notices = world.query_filtered::<
+        (&ComputedNode, &bevy::ui::UiGlobalTransform),
+        With<super::copy::CopyNotice>,
+    >();
+    let (node, at) = notices.single(world).ok()?;
+    let scale = node.inverse_scale_factor();
+    let rect = Rect::from_center_size(at.translation * scale, node.size() * scale);
+    (rect.size() != Vec2::ZERO && rect.min.x > -1000.0).then_some(rect)
+}
+
+fn hovered_entities(app: &mut App) -> Vec<Entity> {
+    app.world()
+        .get_resource::<bevy::picking::hover::HoverMap>()
+        .map(|map| map.values().flat_map(|hits| hits.keys().copied()).collect())
+        .unwrap_or_default()
+}
+
+fn ancestors(app: &App, entity: Entity) -> Vec<Entity> {
+    let mut out = Vec::new();
+    let mut at = entity;
+    while let Some(parent) = app.world().get::<ChildOf>(at) {
+        at = parent.parent();
+        out.push(at);
+    }
+    out
+}
+
 fn notice_entities(app: &mut App) -> Vec<Entity> {
     let world = app.world_mut();
     let mut notices = world.query_filtered::<Entity, With<super::copy::CopyNotice>>();
@@ -4188,11 +4217,41 @@ fn clicking_a_label_copies_it_with_one_notice() {
         copy_notices(&mut app).is_empty(),
         "a click off it dismisses it"
     );
+    // A click on the notice itself: it goes, and the click reaches nothing behind it (it
+    // blocks the pointer: hovering it hovers nothing hidden, so no tooltip either).
+    click_at(&mut app, at);
+    frames(&mut app, 3);
+    let notice = notice_rect(&mut app).expect("the notice, laid out");
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": notice.center().x, "y": notice.center().y}),
+    );
+    frames(&mut app, 3);
+    let hovered = hovered_entities(&mut app);
+    let ours = notice_entities(&mut app)[0];
+    assert!(
+        !hovered.is_empty()
+            && hovered.iter().all(|&hit| hit == ours
+                || app.world().get::<ChildOf>(hit).is_some()
+                    && ancestors(&app, hit).contains(&ours)),
+        "only the notice is hovered: {hovered:?}"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    frames(&mut app, 3);
+    assert!(hint_layout(&mut app).is_none(), "no tooltip from behind it");
+    let copied = copies(&app).len();
+    click_at(&mut app, notice.center());
+    assert!(
+        copy_notices(&mut app).is_empty(),
+        "a click on it dismisses it"
+    );
+    assert_eq!(copies(&app).len(), copied, "and copies nothing");
     // Up again; a button does what it does, copies nothing, and the notice goes.
     click_at(&mut app, at);
     assert_eq!(copy_notices(&mut app).len(), 1);
     click(&mut app, "display");
-    assert_eq!(copies(&app).len(), 8, "{:?}", copies(&app));
+    assert_eq!(copies(&app).len(), 9, "{:?}", copies(&app));
     assert!(
         copy_notices(&mut app).is_empty(),
         "a click on a button dismisses it"

@@ -13,8 +13,9 @@
 //! Feedback: the label's text turns green for [`FLASH_SECS`], and one "Copied to clipboard"
 //! notice shows above it for [`NOTICE_SECS`]. A click while the notice is up moves and
 //! re-arms that same notice (spamming a label never stacks notices) and flashes the label
-//! again. A press anywhere off the copied element dismisses the notice at once; the notice
-//! never takes the press, so the click goes on to whatever is behind it.
+//! again. A press anywhere off the copied element dismisses the notice at once. A press on
+//! the notice dismisses it too and goes no further: the notice blocks the pointer, so
+//! nothing hidden behind it is clicked or shows its tooltip.
 
 use bevy::input::mouse::MouseButtonInput;
 use bevy::input::touch::TouchInput;
@@ -257,21 +258,31 @@ fn copy_on_click(
     ),
 ) {
     let now = time.elapsed_secs_f64();
-    // A press off what was copied dismisses the notice at once (it never takes the press:
-    // the click goes on to whatever is behind it). A press on that element keeps it, for
-    // the click to re-arm.
+    // A press off what was copied dismisses the notice at once, and so does a press on the
+    // notice itself: it blocks the pointer, so that press reaches nothing behind it. A
+    // press on the copied element keeps it, for the click to re-arm.
     let presses = super::hints::presses(
         super::hints::pointer_position(&pointers),
         &mut buttons,
         &mut touches,
     );
     let mut dismissed = None;
-    if let Ok((entity, notice, _)) = notices.single()
-        && presses
-            .iter()
-            .any(|at| at.is_none_or(|at| !notice.by.contains(at)))
-    {
-        dismissed = Some(entity);
+    let mut shown = None;
+    if let Ok((entity, notice, _)) = notices.single() {
+        shown = Some(entity);
+        let own = nodes
+            .get(entity)
+            .ok()
+            .map(|(node, at)| {
+                let scale = node.inverse_scale_factor();
+                Rect::from_center_size(at.translation * scale, node.size() * scale)
+            })
+            .filter(|rect| rect.size() != Vec2::ZERO);
+        if presses.iter().any(|at| {
+            at.is_none_or(|at| !notice.by.contains(at) || own.is_some_and(|own| own.contains(at)))
+        }) {
+            dismissed = Some(entity);
+        }
     }
     let mut clipboard = clipboard;
     let mut created: Option<Clipboard> = None;
@@ -279,6 +290,12 @@ fn copy_on_click(
     let mut copied = None;
     for click in clicks.read() {
         if click.button != PointerButton::Primary {
+            continue;
+        }
+        // The notice's own text never copies: a click there only dismisses it.
+        if shown.is_some_and(|notice| {
+            click.entity == notice || parents.iter_ancestors(click.entity).any(|a| a == notice)
+        }) {
             continue;
         }
         if let Some(found) = copy_target(click.entity, &parents, &ui, &hints, &children, &texts) {
@@ -365,7 +382,8 @@ fn copy_on_click(
         HtmlUi::new(assets.load("embedded://bevy_mcp_harness/overlay/copy_notice.html")),
         HtmlStylesheet(assets.load(STYLESHEET)),
         TemplateContext::new().with("text", &line),
-        Pickable::IGNORE,
+        // Pickable (the default): it blocks the pointer, so a click on it reaches nothing
+        // it hides and hovering it shows no tooltip for something behind it.
         Node {
             position_type: PositionType::Absolute,
             left: Val::Px(0.0),

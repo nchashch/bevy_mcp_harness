@@ -61,7 +61,8 @@ The design history behind these changes lives in
   whole, its entity's name and its components as Markdown, ready for a chat, a message or
   a comment. The text flashes green and one "Copied to clipboard" notice shows above it
   (clicking again re-arms that notice instead of adding more; a click anywhere else
-  dismisses it at once and goes on to what's behind it). The `overlay` feature now
+  dismisses it at once). A click on the notice only dismisses it: it never reaches
+  what the notice hides, and hovering the notice shows no tooltip from behind it. The `overlay` feature now
   enables Bevy's OS clipboard (`bevy_clipboard`'s `system_clipboard` and `wayland`).
 
 - **The overlay's Tools menu** (F4 → Tools…): every MCP tool the game serves, grouped as an
