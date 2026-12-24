@@ -973,7 +973,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `plain` view; anything else is its own; `leads`): one thumbnail ("n views"), the bar's
   "1 of n" counts Captures, Previous/Next (and ← →) go by Capture — to its file of the view
   shown, else its first — the image shown staying until `poll_modal` replaces it with the
-  next one decoded (taken down at once, each step flashed an empty modal), and the views are tabs
+  next one decoded (taken down at once, each step flashed an empty modal); `update_contexts`
+  likewise leaves the bar's and the side panel's contexts alone while nothing is loaded, so
+  they change with the image (in between, the panel lost its outliner and values and the
+  layout jumped on every step; the bar shows no "loading…"), and the views are tabs
   (`view-<name>`, `RunsAction::View`, `switch_view`: the same frame, so picks, link mode,
   zoom and pan stay — review_0003 U1, F02). A click beside the image, Close or Esc closes
   it. A capture's name (from its sidecar) is its label, on the thumbnail and in the bar;

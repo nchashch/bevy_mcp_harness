@@ -338,22 +338,14 @@ textarea:focus-visible {
    in its entity tree, as in Blender. The selected row is the pick's yellow; the rows on the
    way to it take the desaturated yellow the rest of the tree is outlined in on the capture; a
    row under the pointer is outlined cyan there. */
-/* The outliner's search field and its count. */
-.outline-find {
-  gap: 6px;
-  align-items: center;
-}
-
+/* The outliner's search: what it finds by (or how many it found), above the field. */
 .outline-filter {
-  flex-grow: 1;
-  flex-shrink: 1;
-  flex-basis: 0;
-  min-width: 0;
+  flex-grow: 0;
+  flex-shrink: 0;
 }
 
 .outline-found {
   color: #8a9aaa;
-  flex-shrink: 0;
 }
 
 /* A search on: the matches bright, the ancestors around them (context) dimmed. */

@@ -155,7 +155,8 @@ The design history behind these changes lives in
   run shows its frame count. The views of one Capture are one thumbnail; in the capture
   modal they are tabs that keep the picks, zoom and pan, "1 of n" counts Captures, and ← →
   step through them in the view shown (from a depth view, to the next Capture's depth view),
-  the capture shown staying until the next one is decoded. Captures without a name are labelled by time of day and view, not by
+  the capture shown, its title and its side panel staying until the next one is decoded and
+  then changing at once (no "loading…" text, no layout jumping between Captures). Captures without a name are labelled by time of day and view, not by
   their file name. The modal has zoom buttons (− Fit +), a shorter hint, and a backdrop the
   Runs view doesn't show through. Links in notes are blue and underlined, apart from code.
   A mouse button bound to an overlay action no longer takes the modal's drag.

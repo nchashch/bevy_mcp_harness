@@ -1,5 +1,5 @@
 <div class="modal-bar">
-  <p class="modal-title">{{ label }}{% if named %} ({{ stem }}){% endif %}{% if captured %} · {{ captured }}{% endif %} · {{ position }} of {{ count }}{% if loading %} · loading…{% endif %}</p>
+  <p class="modal-title">{{ label }}{% if named %} ({{ stem }}){% endif %}{% if captured %} · {{ captured }}{% endif %} · {{ position }} of {{ count }}</p>
   {% for tab in tabs %}<button id="view-{{ tab.view }}" class="tab{% if tab.on %} on{% endif %}" data-on-click="harness:runs-view" data-with="{{ json(index=tab.index) }}">{{ tab.view }}</button>{% endfor %}
   <button id="capture-rename" data-on-click="harness:runs-rename-capture">{% if named %}Edit caption…{% else %}Caption…{% endif %}</button>
   {% if more %}

@@ -2595,6 +2595,12 @@ fn arrows_step_through_captures_keeping_the_view() {
         "the depth view kept"
     );
     assert_eq!(step(&mut app, "ArrowRight"), "13:06:18 · depth 1");
+    // While the next capture decodes, the bar shows the last one — no "loading" text, no label
+    // changing ahead of the image — and changes with it (the layout jumped on every step).
+    let before = super::runs::shown_label(app.world_mut()).unwrap();
+    super::runs::pretend_decoding(app.world_mut(), 2);
+    frames(&mut app, 3);
+    assert_eq!(super::runs::shown_label(app.world_mut()).unwrap(), before);
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
 
@@ -2626,7 +2632,7 @@ fn a_long_hierarchy_scrolls_in_its_own_pane() {
         .collect();
     std::fs::write(
         old.join("captures/1500-gate.json"),
-        json!({"hierarchy": hierarchy}).to_string(),
+        json!({"hierarchy": hierarchy, "components": {}}).to_string(),
     )
     .unwrap();
     let mut app = crate::brp::tests::no_render_app_with(|config| {
@@ -2692,6 +2698,31 @@ fn a_long_hierarchy_scrolls_in_its_own_pane() {
         };
         row.min.y >= outline.min.y - 0.5 && row.max.y <= outline.max.y + 0.5
     });
+    // The "nothing kept" hint for that pick wraps inside the notes at a large text scale: the
+    // attribute it quotes, unbroken, ran under the scrollbar and off the panel.
+    for _ in 0..6 {
+        crate::overlay::display::run(
+            app.world_mut(),
+            crate::overlay::display::DisplayAction::Text(1),
+        );
+    }
+    until(&mut app, "the hint at the large text scale", |app| {
+        rect(app, "values-none").is_some()
+    });
+    frames(&mut app, 5);
+    // The text as laid out, against its block's box (the box is the panel's width either way).
+    let world = app.world_mut();
+    let mut hints = world.query::<(&HtmlElement, &bevy::text::TextLayoutInfo, &ComputedNode)>();
+    let (_, layout, node) = hints
+        .iter(world)
+        .find(|(element, ..)| element.id.as_deref() == Some("values-none"))
+        .expect("the hint's text block");
+    assert!(
+        layout.size.x <= node.size().x + 1.0,
+        "the hint's text fits its box: {} vs {}",
+        layout.size.x,
+        node.size().x
+    );
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
 

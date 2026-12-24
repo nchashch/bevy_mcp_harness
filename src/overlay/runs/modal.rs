@@ -1456,6 +1456,16 @@ fn update_contexts(
     mut bars: Query<&mut TemplateContext, (With<ModalBar>, Without<ModalNote>)>,
     mut notes: Query<&mut TemplateContext, (With<ModalNote>, Without<ModalBar>)>,
 ) {
+    // While the next capture decodes (a few frames), the bar and the side panel keep showing
+    // the last one, then change with the image at once: shown in between, the panel lost its
+    // outliner and values for those frames, and the layout jumped on every ← →.
+    let loading = view
+        .enlarged
+        .as_ref()
+        .is_some_and(|enlarged| enlarged.loaded.is_none());
+    if loading && notes.iter().any(|context| !context.0.is_empty()) {
+        return;
+    }
     let Some((bar, mut note)) = contexts(&view) else {
         return;
     };
@@ -2115,6 +2125,26 @@ pub(in crate::overlay) fn modal_state(world: &mut World) -> Option<Value> {
         .map(|p| p.label.as_str())
         .collect();
     Some(json!({"bar": bar, "note": note, "picked": picked}))
+}
+
+/// The modal as it is while capture `index` decodes: nothing loaded, the decode not done.
+#[cfg(test)]
+pub(in crate::overlay) fn pretend_decoding(world: &mut World, index: usize) {
+    if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
+        enlarged.index = index;
+        enlarged.loaded = None;
+        enlarged.task = None;
+    }
+}
+
+/// The bar's label as its template shows it now (not as [`contexts`] would make it).
+#[cfg(test)]
+pub(in crate::overlay) fn shown_label(world: &mut World) -> Option<String> {
+    let mut bars = world.query_filtered::<&TemplateContext, With<ModalBar>>();
+    let context = bars.iter(world).next()?;
+    context
+        .get("label")
+        .and_then(|label| label.as_str().map(str::to_owned))
 }
 
 #[cfg(test)]

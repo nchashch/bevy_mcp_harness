@@ -34,6 +34,8 @@ mod modal;
 mod search;
 #[cfg(test)]
 pub(super) use modal::{CaptureImage, CaptureModal, modal_state};
+#[cfg(test)]
+pub(super) use modal::{pretend_decoding, shown_label};
 
 /// The most captures a run's detail shows (the rest are counted).
 const MAX_THUMBNAILS: usize = 60;

@@ -24,10 +24,8 @@
 <p class="section">Hierarchy</p>
 <!-- Fuzzy search (`runs/search.rs`): names, component types, values, ids, UI text. Its text
      is the field's own (no `value`): a re-render never resets what is typed. -->
-<div class="row outline-find">
-  <input id="outline-filter" class="outline-filter" type="text" maxlength="200">
-  <p class="outline-found">{% if outliner.filtering %}{{ outliner.found }} found{% else %}Find: name, component, value{% endif %}</p>
-</div>
+<p class="outline-found">{% if outliner.filtering %}{{ outliner.found }} found{% else %}Find by name, component, value{% endif %}</p>
+<input id="outline-filter" class="outline-filter" type="text" maxlength="200">
 <div class="scroll-pane outline-pane">
   <div id="capture-outline" class="outliner" is="harness-scroll">
     {% for row in outliner.rows %}
@@ -51,7 +49,7 @@
     <div class="values">
       <p class="label">{{ group.title }}</p>
       {% if group.html %}{{ group.html | safe }}{% endif %}
-      {% if group.none %}<p class="hint">Nothing kept: mark its components with #[reflect(@bevy_mcp_harness::Salient)].</p>{% endif %}
+      {# The zero-width spaces let the attribute wrap: unbroken, it ran under the scrollbar. #}{% if group.none %}<p id="values-none" class="hint">Nothing kept: mark its components with #[reflect(​@bevy_​mcp_​harness::​Salient)].</p>{% endif %}
     </div>
     {% endfor %}
     {% endif %}
