@@ -315,7 +315,15 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   `-<port>` without the listener; `-2`, `-3`… if it exists — `create_dir` fails on an
   existing folder, so two games never share one), and `runs/latest` is re-pointed at it
   (Unix: a symlink made beside it and renamed over it). In it: `run.json` (app, harness
-  version, executable, args, cwd, pid, port, start; written at install and again when
+  version, `build` — which build this run is, `build_info.rs`: the game's `crate`,
+  `version`, `commit` (+ `dirty`, `commit_from`: `build` when `McpHarnessConfig::game_build`
+  / `game_build!()` carries one from `GIT_COMMIT`/`VERGEN_GIT_SHA`, else `checkout`: `git
+  rev-parse HEAD` in `CARGO_MANIFEST_DIR` at start, `GIT_OPTIONAL_LOCKS=0`), read from
+  `game_build`, else the env `cargo run` gives the process (a library can't see the game's
+  `CARGO_PKG_*` when it compiles); `debug_assertions`; `harness_version` and
+  `harness_commit` (`build.rs`: `HEAD`, which it already watches, or the package's
+  `.cargo_vcs_info.json` `sha1`); `game/client_info` reports it as `game_build` —,
+  executable, args, cwd, pid, port, start; written at install and again when
   `RunRecord` is dropped — a clean exit drops the app — with `ended_utc`, `frames` and
   `exit`: `success`, `error <code>` (bevy's Ctrl+C handler exits with 130), `panicked`
   (dropped while unwinding), `dropped without AppExit` (the exit is read in

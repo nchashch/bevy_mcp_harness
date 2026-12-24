@@ -125,6 +125,7 @@
 
 mod annotate;
 mod brp;
+mod build_info;
 mod compare;
 mod components;
 mod dispatch;
@@ -142,6 +143,7 @@ mod record;
 mod run;
 mod woff2;
 
+pub use build_info::GameBuild;
 pub use components::{CaptureComponents, Salient};
 pub use dispatch::{MethodError, MethodResult};
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
@@ -273,6 +275,11 @@ pub struct McpHarnessConfig {
     /// 64 characters, no control characters; a stamp with an invalid one is refused, naming
     /// this field.
     pub app_name: Option<String>,
+    /// The game's build — crate name, version, commit — that `run.json` (`build`) and
+    /// `game/client_info` (`game_build`) report: set it with [`game_build!`]. `None` (the
+    /// default) reads what `cargo run` gives the process, and the commit from the crate's
+    /// checkout at start; see [`GameBuild`].
+    pub game_build: Option<GameBuild>,
     /// Which components every capture keeps the values of, for each entity in it (in its
     /// sidecar's `components`): by default every reflected component of the game's crates,
     /// whole — and always those marked [`Salient`]. See [`CaptureComponents`].
@@ -362,6 +369,7 @@ impl Default for McpHarnessConfig {
             disabled_tools: Vec::new(),
             tool_profile: ToolProfile::Core,
             app_name: None,
+            game_build: None,
             capture_components: CaptureComponents::default(),
             capture_blackout: true,
             #[cfg(feature = "record")]

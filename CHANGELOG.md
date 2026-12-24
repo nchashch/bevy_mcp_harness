@@ -70,6 +70,12 @@ The design history behind these changes lives in
   resumes, `.` steps a frame (held, it keeps stepping), N writes a note, and in a capture
   A / D, Tab / Shift+Tab, C, R, `/`, ↑ ↓, Ctrl+0 and `?`; in the note editor Ctrl+Enter and
   Ctrl+R. The hints and the capture's help name the keys as bound.
+- **Which build a run is**: `run.json` has a `build` object — the game's crate name,
+  version and git commit (with whether tracked files were changed), the harness's version
+  and commit — and `game/client_info` reports it as `game_build`. With `cargo run` it needs
+  nothing; for a binary started otherwise, set `McpHarnessConfig::game_build` to
+  `bevy_mcp_harness::game_build!()` (it takes a commit from `GIT_COMMIT` or
+  `VERGEN_GIT_SHA` at the game's build).
 - **Overlay settings file**: what the person sets in the Keys and Display menus is kept in
   `assets/bevy_mcp_harness.toml` (`OverlayBindings::file`), one table each (`[keys]`,
   `[display]`), readable and editable by hand; it wins over the config at the next start.

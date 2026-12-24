@@ -4,7 +4,7 @@
 //! mcp_harness/runs/
 //! ├── latest -> 1797…-15710     the newest run (a symlink, Unix only)
 //! └── <unix ms>-<port>/         `-<port>` only with the MCP listener on
-//!     ├── run.json              what ran, when, and how it ended
+//!     ├── run.json              what ran (the game's crate, version, commit), when, and how it ended
 //!     ├── log.txt               the whole log (with `log_capture_layer`)
 //!     ├── captures/             screenshots, sidecars, annotated copies
 //!     ├── notes.jsonl           every note, at the first one
@@ -159,6 +159,13 @@ pub(crate) struct RunRecord {
     tool_calls: Option<std::collections::BTreeMap<String, u64>>,
 }
 
+impl RunRecord {
+    /// The record's `build` (`build_info.rs`): which build of the game this run is.
+    pub(crate) fn build(&self) -> &Value {
+        &self.record["build"]
+    }
+}
+
 impl Drop for RunRecord {
     fn drop(&mut self) {
         let ended = unix_ms();
@@ -211,6 +218,8 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
     let record = json!({
         "app_name": config.resolved_app_name(),
         "harness_version": crate::HARNESS_VERSION,
+        // Which build this run is: the game's crate, version and commit (`build_info.rs`).
+        "build": crate::build_info::GameBuild::record(config.game_build.as_ref()),
         "executable": std::env::current_exe().ok().map(|exe| exe.display().to_string()),
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
         "cwd": std::env::current_dir().ok().map(|cwd| cwd.display().to_string()),
@@ -545,6 +554,21 @@ mod tests {
             assert_eq!(record["mcp_port"], json!(null), "no listener");
             assert_eq!(record["ended_unix_ms"], json!(null));
             assert!(record["started_utc"].as_str().unwrap().ends_with('Z'));
+            // Which build: `cargo test` gives the process the crate's env, as `cargo run`
+            // gives a game's; the commit is read from the checkout, when there is one.
+            let build = &record["build"];
+            assert_eq!(build["crate"], "bevy_mcp_harness", "{build}");
+            assert_eq!(build["version"], env!("CARGO_PKG_VERSION"));
+            assert_eq!(build["harness_version"], crate::HARNESS_VERSION);
+            if std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(".git")
+                .exists()
+            {
+                let commit = build["commit"].as_str().expect("the checkout's commit");
+                assert_eq!(commit.len(), 40, "{commit}");
+                assert_eq!(build["commit_from"], "checkout");
+                assert_eq!(build["harness_commit"], commit, "the same checkout");
+            }
 
             for _ in 0..3 {
                 app.update();
