@@ -48,5 +48,6 @@ everything learned from the first real host adoption (prototype_19 itself).
 | [0022](./0022-one-input-path-recordings-as-the-agents-input.md) | One input path; the recording is what an agent plays | Accepted |
 | [0023](./0023-who-made-each-call.md) | Who made each call: identified sessions, every call recorded, a run's kind | Accepted |
 | [0024](./0024-tool-errors-as-results-exit-taps-tool-plans.md) | Tool errors as results; ending the game; taps; plans over tools; one vocabulary | Accepted |
+| [0025](./0025-in-process-playtest-agent.md) | An in-process playtest agent, declarative playtests, and exact run accounting | Accepted (first steps) |
 
 New records should be added to this index in the same commit that adds the file.
