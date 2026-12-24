@@ -563,13 +563,8 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             nearest: false,
         });
     }
-    let images: Vec<Entity> = world
-        .query_filtered::<Entity, With<CaptureImage>>()
-        .iter(world)
-        .collect();
-    for image in images {
-        world.entity_mut(image).despawn();
-    }
+    // The image shown stays until the next one is decoded (`poll_modal` replaces it): taken
+    // down at once, each step to another capture flashed an empty modal.
     if world
         .query_filtered::<(), With<CaptureModal>>()
         .iter(world)
@@ -742,6 +737,7 @@ fn poll_modal(
     mut view: ResMut<RunsView>,
     mut images: Option<ResMut<Assets<Image>>>,
     areas: Query<Entity, With<CaptureArea>>,
+    old_images: Query<Entity, With<CaptureImage>>,
 ) {
     let Some(enlarged) = view.enlarged.as_mut() else {
         return;
@@ -758,6 +754,9 @@ fn poll_modal(
     };
     let shown = decoded.image.size();
     let handle = images.add(decoded.image);
+    for old in &old_images {
+        commands.entity(old).despawn();
+    }
     commands.entity(area).with_child((
         CaptureImage,
         HarnessUi,

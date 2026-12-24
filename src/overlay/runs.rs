@@ -332,7 +332,16 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
             } else {
                 (at + count - 1) % count
             };
-            let index = leads[next];
+            // The same view of the next Capture, if it has one (flipping through the depth
+            // views stays on depth), else its first.
+            let current = view.captures[enlarged.index]
+                .capture_view()
+                .map(str::to_owned);
+            let lead = leads[next];
+            let index = (lead..view.captures.len())
+                .take_while(|&i| view.groups.get(i) == Some(&lead))
+                .find(|&i| view.captures[i].capture_view().map(str::to_owned) == current)
+                .unwrap_or(lead);
             modal::enlarge(world, index);
         }
     }

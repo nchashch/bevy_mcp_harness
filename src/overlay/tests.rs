@@ -2434,3 +2434,91 @@ fn a_zoomed_capture_is_decoded_at_its_own_size() {
     });
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
+
+/// ← → go from Capture to Capture and keep the view shown (a depth view's arrow goes to the
+/// next depth view), and the image shown stays until the next is decoded: no empty frame.
+#[test]
+fn arrows_step_through_captures_keeping_the_view() {
+    let runs = crate::brp::tests::test_run_dir().join("runs");
+    let old = runs.join("1000-15710");
+    std::fs::create_dir_all(old.join("captures")).unwrap();
+    std::fs::write(
+        old.join("run.json"),
+        json!({"app_name": "quest", "started_unix_ms": 1000, "ended_unix_ms": 61_000,
+               "frames": 3600, "exit": "success"})
+        .to_string(),
+    )
+    .unwrap();
+    for stem in [
+        "1797685578561-human-plain",
+        "1797685578579-human-depth",
+        "1797685580719-human-plain",
+        "1797685580737-human-depth",
+        "1797685758296-human-plain",
+        "1797685758308-human-depth",
+    ] {
+        image::RgbaImage::from_pixel(64, 36, image::Rgba([10, 200, 10, 255]))
+            .save(old.join(format!("captures/{stem}.png")))
+            .unwrap();
+    }
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(runs.join("9999999999999-1"));
+    });
+    app.register_asset_loader(bevy::image::ImageLoader::new(
+        bevy::image::CompressedImageFormats::NONE,
+    ));
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the Runs button", |app| {
+        element_center(app, "runs").is_some()
+    });
+    click(&mut app, "runs");
+    until(&mut app, "the run's row", |app| {
+        element_center(app, "run-1").is_some()
+    });
+    click(&mut app, "run-1");
+    until(&mut app, "the thumbnail", |app| {
+        element_center(app, "thumb-0").is_some()
+    });
+    click(&mut app, "thumb-0");
+    let bar = |app: &mut App| super::runs::modal_state(app.world_mut()).unwrap()["bar"].clone();
+    until(&mut app, "the first capture decoded", |app| {
+        element_center(app, "capture-close").is_some()
+            && super::runs::modal_state(app.world_mut())
+                .is_some_and(|state| state["bar"]["loading"] == json!(false))
+    });
+    let step = |app: &mut App, key: &str| -> String {
+        press_key(app, key);
+        // The previous image stays on screen until the next one replaces it.
+        let world = app.world_mut();
+        let images = world
+            .query_filtered::<(), With<super::runs::CaptureImage>>()
+            .iter(world)
+            .count();
+        assert_eq!(images, 1, "an image is always shown");
+        until(app, "the next capture decoded", |app| {
+            super::runs::modal_state(app.world_mut())
+                .is_some_and(|state| state["bar"]["loading"] == json!(false))
+        });
+        let b = bar(app);
+        format!("{} {}", plain(&b["label"]), b["position"])
+    };
+    assert_eq!(step(&mut app, "ArrowRight"), "13:06:20 · plain 2");
+    assert_eq!(step(&mut app, "ArrowRight"), "13:09:18 · plain 3");
+    assert_eq!(
+        step(&mut app, "ArrowRight"),
+        "13:06:18 · plain 1",
+        "round to the first"
+    );
+    click(&mut app, "view-depth");
+    until(&mut app, "the depth view", |app| {
+        plain(&bar(app)["label"]).ends_with("depth")
+    });
+    assert_eq!(
+        step(&mut app, "ArrowLeft"),
+        "13:09:18 · depth 3",
+        "the depth view kept"
+    );
+    assert_eq!(step(&mut app, "ArrowRight"), "13:06:18 · depth 1");
+    let _ = std::fs::remove_dir_all(runs.parent().unwrap());
+}
