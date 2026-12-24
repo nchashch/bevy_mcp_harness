@@ -265,6 +265,73 @@ fn a_typed_note_reaches_the_agent() {
     assert_eq!(again["notes"], json!([]), "read once: {again}");
 }
 
+/// A button's hint shows after the pointer rests on it, below it, and goes when the pointer
+/// leaves; it never takes the pointer, and a game's tooltips (bevy_markup's resource) are
+/// left alone.
+#[test]
+fn buttons_show_their_hints_after_a_rest() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "step").is_some()
+    });
+    let hint = |app: &mut App| -> Option<(String, Vec2)> {
+        let world = app.world_mut();
+        let mut hints = world.query::<(
+            &super::hints::Hint,
+            &bevy_markup::prelude::TemplateContext,
+            &ComputedNode,
+            &bevy::ui::UiGlobalTransform,
+        )>();
+        hints.iter(world).next().map(|(_, context, node, at)| {
+            (
+                context
+                    .get("text")
+                    .and_then(|t| t.as_str().map(str::to_owned))
+                    .unwrap_or_default(),
+                at.translation - node.size() / 2.0,
+            )
+        })
+    };
+    let step = element_center(&mut app, "step").unwrap();
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": step.x, "y": step.y}),
+    );
+    frames(&mut app, 3);
+    assert!(
+        hint(&mut app).is_none(),
+        "not at once: the pointer may be passing"
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    until(&mut app, "the hint", |app| {
+        hint(app).is_some_and(|(_, at)| at.y > 0.0)
+    });
+    let (text, top_left) = hint(&mut app).unwrap();
+    assert!(text.contains("one frame"), "{text}");
+    assert!(
+        top_left.y > step.y,
+        "below the button: {top_left} vs {step}"
+    );
+    assert!(
+        element_center(&mut app, "step").is_some(),
+        "the button still under the pointer (the hint takes no hover)"
+    );
+    assert!(
+        app.world()
+            .get_resource::<bevy_markup::prelude::HtmlTooltips>()
+            .is_none()
+    );
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": 2.0, "y": 2000.0}),
+    );
+    frames(&mut app, 3);
+    assert!(hint(&mut app).is_none(), "gone with the pointer");
+}
+
 /// N writes a note on what the overlay shows: on the main panel, the run being played (no
 /// run picked in the Runs view). The N typed in the note is text, not a second editor.
 #[test]

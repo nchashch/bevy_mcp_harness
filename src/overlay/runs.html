@@ -4,8 +4,8 @@
   <p class="state">{{ count }}{% if not narrow %} in {{ dir }}{% endif %}</p>
 </div>
 <div class="row">
-  <button id="runs-refresh" data-on-click="harness:runs-refresh">Refresh</button>
-  <button id="runs-close" data-on-click="harness:runs-close">Close</button>
+  <button id="runs-refresh" data-hint="Read the runs folder again." data-on-click="harness:runs-refresh">Refresh</button>
+  <button id="runs-close" data-hint="Back to the panel." data-on-click="harness:runs-close">Close</button>
 </div>
 {% if message %}<p class="hint">{{ message }}</p>{% endif %}
 <div class="runs-body{% if narrow %} narrow{% endif %}">
@@ -29,9 +29,9 @@
     {% if detail.title %}<p class="state">{{ detail.name }}</p>{% endif %}
     <p class="{{ detail.end_class }}">{{ detail.end }}</p>
     <div class="row">
-      <button id="run-rename" data-on-click="harness:runs-rename-run">{% if detail.title %}Rename…{% else %}Name…{% endif %}</button>
-      <button id="run-pack" class="{% if not detail.can_pack %}off{% endif %}" data-on-click="harness:runs-pack">{{ detail.pack_label }}</button>
-      <button id="run-replay" class="{% if detail.replay_hint %}off{% endif %}" data-on-click="harness:runs-replay">Replay</button>
+      <button id="run-rename" data-hint="Name this run: shown on its card; its folder keeps its name." data-on-click="harness:runs-rename-run">{% if detail.title %}Rename…{% else %}Name…{% endif %}</button>
+      <button id="run-pack" data-hint="Pack this run's folder into one .tar.zst to share." class="{% if not detail.can_pack %}off{% endif %}" data-on-click="harness:runs-pack">{{ detail.pack_label }}</button>
+      <button id="run-replay" data-hint="Restart the game, replaying this run's recorded input." class="{% if detail.replay_hint %}off{% endif %}" data-on-click="harness:runs-replay">Replay</button>
     </div>
     {% if detail.pack_hint %}<p class="hint">{{ detail.pack_hint }}</p>{% endif %}
     {% if detail.replay_hint %}<p class="hint">{{ detail.replay_hint }}</p>{% endif %}
@@ -44,7 +44,7 @@
 
     <div class="section-bar">
       <p class="section">Notes on the run ({{ detail.notes_count }})</p>
-      <button id="run-note-write" data-on-click="harness:runs-write-run-note">Write a note…</button>
+      <button id="run-note-write" data-hint="A note on this run, for the agent (N)." data-on-click="harness:runs-write-run-note">Write a note…</button>
     </div>
     {% for note in detail.notes %}
     <div class="note">

@@ -3,7 +3,7 @@
   <p class="modal-title">{{ label }}{% if named %} ({{ stem }}){% endif %}{% if captured %} · {{ captured }}{% endif %} · {{ position }} of {{ count }}</p>
   <!-- No zoom buttons: Ctrl+wheel zooms at the pointer, Ctrl+0 fits; the zoom shows here. -->
   {% if zoom %}<p class="modal-zoom">{{ zoom }} %</p>{% endif %}
-  <button id="capture-close" data-on-click="harness:runs-shut">Close</button>
+  <button id="capture-close" data-hint="Close the capture (Esc)." data-on-click="harness:runs-shut">Close</button>
 </div>
 {% if help %}
 <!-- What each gesture does (the side panel's ?), over the capture until closed (? again,
@@ -12,7 +12,7 @@
   <p class="section">Picking and moving</p>
   {% for line in help_lines %}<p class="help-line">{{ line }}</p>{% endfor %}
   <div class="row">
-    <button id="capture-help-close" data-on-click="harness:runs-help">Close</button>
+    <button id="capture-help-close" data-hint="Close the help (? or Esc)." data-on-click="harness:runs-help">Close</button>
   </div>
 </div>
 {% endif %}

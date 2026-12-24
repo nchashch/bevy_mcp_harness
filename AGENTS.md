@@ -1057,6 +1057,10 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   note on the capture in the modal, else on the run selected in the Runs view, else on the
   run being played (`Subject::Live`, `game/note` without `run`); not while a text field has
   the focus, a dialog is open, Keys waits for an input, or Ctrl / Alt / Super is held.
+  Every overlay button has a `data-hint` (what it does, its key; rebindable keys from the
+  context): `hints.rs` shows it after a 0.45 s rest (real time), anchored below by
+  `HtmlAnchor`, `hint.html`, an `OverlayRoot` (hidden in captures) that takes no pointer. Not
+  bevy_markup's `data-tooltip`: `HtmlTooltips` is one global resource, the game's.
   Linking (the editor's Link…, Ctrl+R — "reference", the left hand's while the right picks;
   Ctrl+R again inserts) picks exactly as picking does, into `Enlarged::links`: a click
   replaces, Shift+click adds or removes, on the capture and in the outliner, which marks the

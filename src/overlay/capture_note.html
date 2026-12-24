@@ -6,15 +6,15 @@
 <p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
 <p class="label">{% if links %}{{ links }}{% else %}&nbsp;{% endif %}</p>
 <div class="row">
-  <button id="link-insert" data-on-click="harness:link-insert">Insert {% if links %}the links{% else %}links{% endif %} (Ctrl+R)</button>
-  <button id="link-back" data-on-click="harness:link-back">Back to the note</button>
+  <button id="link-insert" data-hint="Insert a link for each pick, in order (Ctrl+R)." data-on-click="harness:link-insert">Insert {% if links %}the links{% else %}links{% endif %} (Ctrl+R)</button>
+  <button id="link-back" data-hint="Back to the note without linking (Esc)." data-on-click="harness:link-back">Back to the note</button>
 </div>
 {% else %}
 <p class="section">{{ about }}</p>
 <p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
 <div class="row">
-  <button id="capture-write" data-on-click="harness:runs-write-capture-note">Write a note…</button>
-  {% if picked %}<button id="capture-unpick" data-on-click="harness:runs-unpick">Clear picks</button>{% endif %}
+  <button id="capture-write" data-hint="A note on this capture, or on what is picked in it (N)." data-on-click="harness:runs-write-capture-note">Write a note…</button>
+  {% if picked %}<button id="capture-unpick" data-hint="Clear the picks (right-click on the capture)." data-on-click="harness:runs-unpick">Clear picks</button>{% endif %}
 </div>
 {% endif %}
 {% if message %}<p class="hint">{{ message }}</p>{% endif %}
@@ -30,7 +30,7 @@
   <div id="capture-outline" class="outliner" is="harness-scroll">
     {% for row in outliner.rows %}
     <div id="outline-{{ row.id }}" class="outline-row {{ row.depth_class }}{% if row.selected %} selected{% endif %}{% if row.on_path %} path{% endif %}{% if not row.on_screen %} off-screen{% endif %}{% if row.match %} match{% endif %}{% if row.context %} context{% endif %}" data-on-click="harness:runs-outline-pick" data-on-enter="harness:runs-outline-hover" data-on-leave="harness:runs-outline-unhover" data-with="{{ json(entity=row.id) }}">
-      {% if row.children %}<button id="fold-{{ row.id }}" class="fold" data-on-click="harness:runs-outline-fold" data-with="{{ json(entity=row.id) }}">{% if row.expanded %}−{% else %}+{% endif %}</button>{% else %}<p class="fold-space">·</p>{% endif %}
+      {% if row.children %}<button id="fold-{{ row.id }}" data-hint="Open or fold this entity's children." class="fold" data-on-click="harness:runs-outline-fold" data-with="{{ json(entity=row.id) }}">{% if row.expanded %}−{% else %}+{% endif %}</button>{% else %}<p class="fold-space">·</p>{% endif %}
       <p class="outline-label">{{ row.label }}</p>
       {% if row.children and not row.expanded %}<p class="outline-count">{{ row.children }}</p>{% endif %}
     </div>
@@ -68,6 +68,6 @@
 <!-- Out of the crowded bar: the caption (left, C), far from Close, and the gesture help
      (right; a popup over the capture). -->
 <div class="note-foot">
-  <button id="capture-rename" data-on-click="harness:runs-rename-capture">{% if named %}Edit caption…{% else %}Caption…{% endif %}</button>
-  <button id="capture-help" class="square{% if help %} on{% endif %}" data-on-click="harness:runs-help">?</button>
+  <button id="capture-rename" data-hint="Caption this capture: a name shown on its thumbnail and here (C)." data-on-click="harness:runs-rename-capture">{% if named %}Edit caption…{% else %}Caption…{% endif %}</button>
+  <button id="capture-help" data-hint="Every gesture and key of this view." class="square{% if help %} on{% endif %}" data-on-click="harness:runs-help">?</button>
 </div>

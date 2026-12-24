@@ -166,6 +166,7 @@ The design history behind these changes lives in
   the side panel, away from Close; C opens it. `/` focuses the search. Every pick shows in the
   outliner, and Shift+click on a row adds or removes one. N writes a note anywhere in the
   overlay: on the capture, on the run selected in the Runs view, or on the run being played.
+  Every overlay button has a tooltip: what it does and its key.
   In the note editor, Ctrl+R is Link… (and Insert while linking); what to link is picked
   exactly as anything is — click, Shift+click for several, the outliner and its search — and
   each pick gets its link, in order. A depth view is shown with its contrast

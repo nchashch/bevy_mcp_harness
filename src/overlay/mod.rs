@@ -42,6 +42,7 @@
 mod bindings;
 mod dialogs;
 mod display;
+mod hints;
 mod markdown;
 mod runs;
 mod scroll;
@@ -390,6 +391,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     embedded_asset!(app, "capture.html");
     embedded_asset!(app, "capture_note.html");
     embedded_asset!(app, "capture_nav.html");
+    embedded_asset!(app, "hint.html");
     embedded_asset!(app, "overlay.css");
     // The person's sizes (the Display section) if saved, else the config's; the stylesheet at
     // them replaces, at the same embedded path, what `embedded_asset!` put there.
@@ -453,6 +455,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     scroll::install(app);
     runs::install(app);
     dialogs::install(app);
+    hints::install(app);
 }
 
 /// N writes a note on what the open overlay shows (`RunsAction::WriteNote`): in every mode,
