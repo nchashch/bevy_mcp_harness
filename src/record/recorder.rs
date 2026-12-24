@@ -97,6 +97,7 @@ pub(super) fn install(app: &mut App, dir: &Path, app_name: &str) {
 }
 
 /// Copies the input the game will see this frame (after the overlay rewrote its own keys).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn collect_inputs(
     mut keyboard: MessageReader<KeyboardInput>,
     mut buttons: MessageReader<MouseButtonInput>,
@@ -162,6 +163,7 @@ fn collect_inputs(
 /// The pause and speed bevy's time update just used: a pause asked for during frame N (the
 /// overlay, `game/time`) takes effect in frame N+1's update, and is recorded on N+1, where
 /// replay applies it before the same update.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn sample_time(time: Res<Time<Virtual>>, mut log: ResMut<FrameLog>) {
     log.current.paused = time.was_paused();
     let speed = if time.was_paused() {
@@ -172,6 +174,7 @@ fn sample_time(time: Res<Time<Virtual>>, mut log: ResMut<FrameLog>) {
     log.current.speed = (speed != 1.0).then_some(speed);
 }
 
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn record_digest(world: &mut World) {
     let every = world.resource::<Session>().digest_every;
     if !world.resource::<FrameLog>().index.is_multiple_of(every) {
@@ -182,6 +185,7 @@ fn record_digest(world: &mut World) {
     }
 }
 
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(super) fn record_messages<M: Message + Serialize>(
     mut messages: MessageReader<M>,
     mut log: ResMut<FrameLog>,
@@ -199,6 +203,7 @@ pub(super) fn record_messages<M: Message + Serialize>(
 
 /// Writes the frame: its tool calls (they ran just before, in the dispatch), its real-time
 /// delta, and every 60 frames the wall clock.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn flush_frame(
     time: Res<Time<Real>>,
     writer: Res<LineWriter>,

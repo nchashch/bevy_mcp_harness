@@ -2381,8 +2381,12 @@ fn an_ids_view_makes_picking_pixel_exact() {
         image_rect(app).is_some() && shown(app).contains("ids")
     });
     click(&mut app, "view-plain");
-    until(&mut app, "the plain view, by its tab", |app| {
-        image_rect(app).is_some() && shown(app).contains("plain")
+    // Decoded too: a press on a capture still loading picks nothing (a frame count raced the
+    // decode once the controls stopped rebuilding every frame and frames got faster).
+    until(&mut app, "the plain view, by its tab, decoded", |app| {
+        image_rect(app).is_some()
+            && shown(app).contains("plain")
+            && state(app)["bar"]["loading"] == json!(false)
     });
     frames(&mut app, 3);
     assert!(
@@ -3483,4 +3487,99 @@ fn the_notice_stays_out_of_captures() {
     app.world_mut().remove_resource::<super::CaptureInFlight>();
     frames(&mut app, 2);
     assert_eq!(visibility(&mut app), Some(Visibility::Inherited));
+}
+
+/// Profiles the overlay in each of its states, over a runs folder the size of a person's
+/// (120 runs of 6 captures): every harness system and bevy_markup's pipeline under hotpath,
+/// and each state's mean frame time. A measurement, not a check:
+/// `cargo test --release --lib --features playtest,hotpath -- --ignored --nocapture
+/// profile_the_overlay` (add `hotpath-alloc` for allocations).
+#[cfg(feature = "hotpath")]
+#[test]
+#[ignore = "a profile: run it by name"]
+fn profile_the_overlay() {
+    let runs = crate::brp::tests::test_run_dir().join("runs");
+    for run in 0..120u64 {
+        let dir = runs.join(format!("{}-1", 1_000_000 + run * 1000));
+        std::fs::create_dir_all(dir.join("captures")).unwrap();
+        std::fs::write(
+            dir.join("run.json"),
+            json!({"app_name": "quest", "started_unix_ms": 1_000_000 + run * 1000,
+                   "ended_unix_ms": 1_060_000 + run * 1000, "frames": 3600, "exit": "success"})
+            .to_string(),
+        )
+        .unwrap();
+        for capture in 0..3u64 {
+            for view in ["plain", "depth"] {
+                image::RgbaImage::from_pixel(320, 180, image::Rgba([10, 200, 10, 255]))
+                    .save(dir.join(format!(
+                        "captures/{}-human-{view}.png",
+                        1_797_685_578_561 + run * 10_000 + capture * 100
+                    )))
+                    .unwrap();
+            }
+        }
+    }
+    let guard = hotpath::HotpathGuardBuilder::new("profile_the_overlay")
+        .functions_limit(40)
+        .build();
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(runs.join("9999999999999-1"));
+    });
+    app.register_asset_loader(bevy::image::ImageLoader::new(
+        bevy::image::CompressedImageFormats::NONE,
+    ));
+    // Frames in which the Runs view's state changed: each rebuilds its template's value.
+    #[derive(Resource, Default)]
+    struct ViewChanges(u32);
+    app.init_resource::<ViewChanges>().add_systems(
+        Last,
+        |view: Option<Res<super::runs::RunsView>>, mut changes: ResMut<ViewChanges>| {
+            // `--features bevy/track_location` and `view.changed_by()` name the writer.
+            if view.is_some_and(|view| view.is_changed()) {
+                changes.0 += 1;
+            }
+        },
+    );
+    let measure = |app: &mut App, what: &str| {
+        app.world_mut().resource_mut::<ViewChanges>().0 = 0;
+        let started = std::time::Instant::now();
+        for _ in 0..120 {
+            app.update();
+        }
+        eprintln!(
+            "{what}: {:?} a frame, the Runs view changed in {} of 120",
+            started.elapsed() / 120,
+            app.world().resource::<ViewChanges>().0
+        );
+    };
+    frames(&mut app, 3);
+    measure(&mut app, "closed");
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "runs").is_some()
+    });
+    measure(&mut app, "controls");
+    click(&mut app, "runs");
+    until(&mut app, "a run's row", |app| {
+        element_center(app, "run-1").is_some()
+    });
+    click(&mut app, "run-1");
+    until(&mut app, "its thumbnails", |app| {
+        element_center(app, "thumb-0").is_some()
+    });
+    measure(&mut app, "runs view");
+    click(&mut app, "thumb-0");
+    until(&mut app, "the capture", |app| {
+        element_center(app, "capture-close").is_some()
+            && super::runs::modal_state(app.world_mut())
+                .is_some_and(|state| state["bar"]["loading"] == json!(false))
+    });
+    measure(&mut app, "capture");
+    click(&mut app, "capture-write");
+    focus_editor(&mut app);
+    measure(&mut app, "editor");
+    drop(app);
+    drop(guard);
+    let _ = std::fs::remove_dir_all(runs);
 }

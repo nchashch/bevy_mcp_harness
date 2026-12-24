@@ -60,6 +60,7 @@ fn hinted(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn show_hints(
     mut commands: Commands,
     time: Res<Time<Real>>,

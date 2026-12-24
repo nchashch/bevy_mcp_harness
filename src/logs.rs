@@ -228,6 +228,7 @@ pub fn log_capture_layer(app: &mut App) -> Option<BoxedLayer> {
 }
 
 /// Keeps the buffer's frame number current (`First`, so a frame's logs carry its number).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn update_log_frame(
     buffer: Option<Res<LogBuffer>>,
     frame: Option<Res<bevy::diagnostic::FrameCount>>,

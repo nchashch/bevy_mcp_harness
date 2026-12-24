@@ -954,6 +954,7 @@ pub(crate) fn apply(
 
 /// `PreUpdate`, before bevy turns raw gamepad events into button state: a bound gamepad
 /// button's press and release become zero, and act.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn intercept_gamepad(
     mut bindings: ResMut<Bindings>,
     mut state: ResMut<BindState>,
@@ -1058,6 +1059,7 @@ const MENU_WIDTH: f32 = 640.0;
 
 /// `PostUpdate`, before bevy_markup renders: the Keys menu is there while it is open and the
 /// overlay is (closing the overlay closes it), its context written when it changes.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn update_keys_menu(world: &mut World) {
     let overlay_open = world.resource::<Overlay>().open;
     if !overlay_open {
@@ -1122,6 +1124,7 @@ pub(crate) fn update_keys_menu(world: &mut World) {
 
 /// Esc closes the Keys menu (while it waits for an input, Esc cancels that instead and is
 /// taken before this reads it).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn escape_closes_the_menu(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
     mut state: ResMut<BindState>,

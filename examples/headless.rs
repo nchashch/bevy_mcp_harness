@@ -24,6 +24,7 @@ use bevy_mcp_harness::{
     MethodError, MethodResult, register_game_method,
 };
 
+#[cfg_attr(feature = "hotpath", hotpath::main)]
 fn main() {
     // `--render`: include the render plugins (offscreen Vulkan rendering — needs a GPU or
     // lavapipe) so the `game/screenshot` capture path runs for real; default is render-less.

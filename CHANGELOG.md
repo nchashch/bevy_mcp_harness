@@ -34,6 +34,10 @@ The design history behind these changes lives in
 
 ### Added
 
+- **Profiling with hotpath**: the `hotpath` feature measures every system the harness
+  schedules (and bevy_markup's pipeline), and each example prints the report on exit
+  (`cargo run --release --example quest_3d --features playtest,hotpath`);
+  `hotpath-alloc` measures allocations instead.
 - **Right-click deselects in the capture modal**: a right click on the capture (not a right
   drag, which pans) clears the picks, or in link mode the links chosen so far.
 
@@ -219,8 +223,10 @@ The design history behind these changes lives in
 - Clicking in the overlay's text fields (the note editor, the captions, the search) moves
   the cursor: two quick clicks at different places selected a word, and a third the whole
   text. A double or triple click now needs its clicks within 4 px of each other.
-- The Runs view no longer rebuilds itself every frame while open: the running run's frame
-  count is refreshed once a second, like its duration.
+- The overlay no longer rebuilds its panels on frames where nothing changed: polls marked
+  them changed every frame. The Runs view takes 0.6 ms a frame instead of 2.8 (120 runs,
+  release), and the frame number in the controls and the running run's frame count refresh
+  a few times a second.
 - The overlay panel's buttons no longer jump on Step: the step's frame read as "running" and
   swapped Resume for Pause.
 - A quick capture's (F5) plain view no longer shows the overlay's "Quick capture: capturing…"

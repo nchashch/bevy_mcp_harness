@@ -25,6 +25,7 @@ const CURSOR_THICK: f32 = 3.0;
 /// OS cursor is already visible and an extra crosshair would be noise), and despawns it if the
 /// target goes away. Polling rather than an observer because the resource may be inserted after
 /// plugin build, matching the "can appear at any time" precedent.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn spawn_agent_cursor_if_headless(
     offscreen: Option<Res<CaptureTarget>>,
     existing: Query<Entity, With<AgentCursorRoot>>,
@@ -89,6 +90,7 @@ pub(crate) fn spawn_agent_cursor_if_headless(
 /// same factor `ui_layout_system` derived, so the overlay lands exactly on the pointer
 /// whatever the scale.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn update_agent_cursor(
     offscreen: Option<Res<CaptureTarget>>,
     images: Option<Res<Assets<Image>>>,

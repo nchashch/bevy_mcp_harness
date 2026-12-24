@@ -56,6 +56,7 @@ struct Progress {
 
 const TITLE: &str = "fps_3d — bevy_mcp_harness demo";
 
+#[cfg_attr(feature = "hotpath", hotpath::main)]
 fn main() {
     let mut app = host::host_app(TITLE, |config| {
         config.state_snapshot = Some(Arc::new(|world: &mut World| {

@@ -557,9 +557,13 @@ fn list_task(runs: PathBuf, current: PathBuf) -> Task<Vec<RunEntry>> {
 }
 
 /// The listing is in: shown, and the run that was selected selected again (else the newest).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn finish_listing(world: &mut World) {
     let entries = {
+        // Polled without change detection (a change rebuilds the view's template value,
+        // `update_context`); the listing that arrives marks it changed below.
         let mut view = world.resource_mut::<RunsView>();
+        let view = view.bypass_change_detection();
         let Some(task) = view.list_task.as_mut() else {
             return;
         };
@@ -1059,30 +1063,51 @@ pub(super) fn relaunch_args(
 }
 
 /// Finished thumbnails, the enlarged capture, the build hash and a pack.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn poll_runs(
-    mut view: ResMut<RunsView>,
+    mut tracked: ResMut<RunsView>,
     registry: Option<Res<EmbeddedAssetRegistry>>,
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
+) {
+    // Polled without change detection, marked changed only when something arrived: the
+    // template's value is built only on a change (`update_context`), and polling each frame
+    // through `ResMut` marked it changed every frame.
+    let mut changed = false;
+    let view = tracked.bypass_change_detection();
+    poll(view, registry.as_deref(), frame.as_deref(), &mut changed);
+    if changed {
+        tracked.set_changed();
+    }
+}
+
+fn poll(
+    view: &mut RunsView,
+    registry: Option<&EmbeddedAssetRegistry>,
+    frame: Option<&bevy::diagnostic::FrameCount>,
+    changed: &mut bool,
 ) {
     let frame = frame.map_or(0, |frame| u64::from(frame.0));
     let now = crate::run::unix_ms();
     if view.frame != frame && now.saturating_sub(view.frame_at) >= 1000 {
         view.frame = frame;
         view.frame_at = now;
+        *changed = true;
     }
     if let Some(task) = view.build_task.as_mut()
         && let Some(build) = block_on(future::poll_once(task))
     {
+        *changed = true;
         view.build = build;
         view.build_task = None;
         // Replay waited on the hash ("Checking this build…").
         if let Some(entry) = view.selected.and_then(|i| view.entries.get(i)).cloned() {
-            view.replay = replay_blocker(&view, &entry);
+            view.replay = replay_blocker(view, &entry);
         }
     }
     if let Some(job) = &view.pack
         && let Some(result) = job.result()
     {
+        *changed = true;
         let dir = job.dir.clone();
         view.message = Some(match result {
             Ok(out) => format!(
@@ -1114,6 +1139,7 @@ fn poll_runs(
         if let Some(task) = capture.task.as_mut()
             && let Some((png, meta)) = block_on(future::poll_once(task))
         {
+            *changed = true;
             capture.task = None;
             capture.name = meta.name;
             capture.captured_ms = meta.utc_ms.or(capture.captured_ms);
@@ -1131,6 +1157,7 @@ fn poll_runs(
 }
 
 /// The template's values, written when they change.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn update_context(
     view: Res<RunsView>,
     scrollbars: Res<super::scroll::Scrollbars>,
@@ -1140,6 +1167,14 @@ fn update_context(
     let Ok(mut context) = ui.single_mut() else {
         return;
     };
+    // Only when something it reads changed (or a new view has none yet): the value holds
+    // every run, and building it to compare cost the most of any harness system each frame
+    // the view was open (hotpath, 120 runs: 0.3 ms). The live run's duration and frame count
+    // change with `view` (`poll_runs`, once a second).
+    if !(view.is_changed() || scrollbars.is_changed() || keys.is_changed()) && !context.0.is_empty()
+    {
+        return;
+    }
     let mut value = context_value(&view);
     // Both scrollbars, hidden until measured: the template indexes them before they exist.
     let mut scroll = json!({

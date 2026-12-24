@@ -274,6 +274,7 @@ struct ServedStats {
     deprecated,
     reason = "the classic Interaction button pattern is what is under test"
 )]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn count_served_stats(
     buttons: Query<&Interaction, (With<FuzzButton>, Changed<Interaction>)>,
     keys: Res<ButtonInput<KeyCode>>,

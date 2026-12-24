@@ -264,6 +264,7 @@ fn overlay_viewport(
 
 /// Places the controls column and the Runs view for the viewport, every frame (a window can
 /// be resized at any time); only real changes are written.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn place_panels(
     scale: Res<OverlayScale>,
     cameras: Query<(&Camera, Has<bevy::ui::IsDefaultUiCamera>)>,
@@ -473,6 +474,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
 /// write a note on what it shows (`RunsAction::WriteNote`; N), pause or resume the game
 /// (Space), step a frame (`.`). Never while a text field has the focus (unless the key holds
 /// Ctrl, Alt or Super), a dialog or the Keys menu is open, or the Keys menu waits for an input.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn overlay_keys(
     mut keys: MessageReader<KeyboardInput>,
     held: Res<OverlayKeys>,
@@ -557,6 +559,7 @@ fn over_overlay(hover: Option<&HoverMap>, ui: &Query<(), With<HarnessUi>>) -> bo
 
 /// See the module docs: the bound inputs, and the person's input while the overlay is open.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn intercept(
     mut overlay: ResMut<Overlay>,
     mut bindings: ResMut<bindings::Bindings>,
@@ -579,7 +582,9 @@ fn intercept(
         .and_then(|focus| focus.get())
         .is_some_and(|entity| fields.contains(entity));
     let now = real.map_or(0.0, |real| real.elapsed_secs_f64());
-    keys.begin_frame();
+    // The frame's taken inputs cleared without marking the state changed: the controls'
+    // template value is rebuilt on a change (`update_controls`), and this ran every frame.
+    keys.bypass_change_detection().begin_frame();
     let mut hits = Vec::new();
     for key in keyboard.read() {
         let typing = in_field && key.text.is_some();
@@ -651,6 +656,7 @@ pub(crate) struct OverlayKeys(pub(crate) ButtonInput<Key>);
 
 /// Keeps [`OverlayKeys`]; while the overlay is open, puts it back into `ButtonInput<Key>` for
 /// this frame's text field and picking observers (Bevy's text input reads modifiers there).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn mirror_keys(
     overlay: Res<Overlay>,
     mut messages: MessageReader<KeyboardInput>,
@@ -677,6 +683,7 @@ fn mirror_keys(
 
 /// While open, the game's button state is empty: what the person types and clicks is the
 /// overlay's.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn isolate_input(
     overlay: Res<Overlay>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -692,6 +699,7 @@ fn isolate_input(
 /// focus dispatch and picking have read them this frame: a game reading `ButtonInput<Key>` saw
 /// every letter of a note, and a pad's Start opened its menu under the overlay
 /// (review_0003 C02).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn isolate_late_input(
     overlay: Res<Overlay>,
     keys: Option<ResMut<ButtonInput<Key>>>,
@@ -718,6 +726,7 @@ fn isolate_late_input(
 /// click, press, release, submit, enter, leave — is written by then) and before the game's
 /// `Update` readers. An activation (`HtmlFocus::activate`) is emitted when the game triggers
 /// it, so one the game itself triggers on a focused overlay element can reach its readers first.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn filter_signals(
     mut signals: MessageMutator<ElementSignal>,
     panel: Query<(), With<AgentPanelUi>>,
@@ -760,6 +769,7 @@ fn filter_signals(
 
 /// The overlay's buttons. Only signals from the overlay's own nodes count: the game's UI
 /// can't name a `harness:` action.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn read_signals(
     mut signals: MessageReader<ElementSignal>,
     ui: Query<(), (With<HarnessUi>, Without<AgentPanelUi>)>,
@@ -805,8 +815,15 @@ fn call(world: &mut World, method: &str, params: Value) -> Option<Value> {
     }
 }
 
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn run_actions(world: &mut World) {
-    let actions = std::mem::take(&mut world.resource_mut::<Overlay>().actions);
+    // None most frames: looked at first, since `resource_mut` marks the overlay changed (and
+    // a change rebuilds the controls' template value, `update_controls`).
+    let actions = if world.resource::<Overlay>().actions.is_empty() {
+        Vec::new()
+    } else {
+        std::mem::take(&mut world.resource_mut::<Overlay>().actions)
+    };
     for action in actions {
         match action {
             Action::Toggle if world.resource::<Overlay>().open => close(world),
@@ -997,7 +1014,18 @@ fn toggle_label(world: &World) -> String {
         .unwrap_or_else(|| "the overlay's key".to_owned())
 }
 
+/// What the controls show besides resources (`update_controls`): the frame number shown and
+/// when (real seconds), and what the value was last built from — the frame shown, paused,
+/// recording, windowed, the curtain.
+#[derive(Default)]
+struct ControlsShown {
+    frame: u32,
+    at: f64,
+    inputs: Option<(u32, bool, bool, bool, bool)>,
+}
+
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn update_controls(
     overlay: Res<Overlay>,
     keys: Res<bindings::Bindings>,
@@ -1005,6 +1033,8 @@ fn update_controls(
     time: Option<Res<Time<Virtual>>>,
     step: Option<Res<crate::brp::FrameStep>>,
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
+    real: Option<Res<Time<Real>>>,
+    mut shown: Local<ControlsShown>,
     phase: Option<Res<crate::record::Phase>>,
     blackout: Option<Res<crate::brp::curtain::CaptureBlackout>>,
     offscreen: Option<Res<crate::headless::CaptureTarget>>,
@@ -1018,6 +1048,36 @@ fn update_controls(
     let Ok(mut context) = controls.single_mut() else {
         return;
     };
+    // The frame number, refreshed at most 4 times a second (and every frame of a step):
+    // `FrameCount` moves every update, and a new number each frame re-rendered and rebuilt
+    // the panel every frame (hotpath: the overlay's builds ran in 533 of 632 frames).
+    let now_frame = frame.map_or(0, |frame| frame.0);
+    let real_now = real.as_ref().map_or(0.0, |real| real.elapsed_secs_f64());
+    let stepping = step.as_ref().is_some_and(|step| step.running());
+    if shown.frame != now_frame && (stepping || real_now - shown.at >= 0.25) {
+        (shown.frame, shown.at) = (now_frame, real_now);
+    }
+    // A step unpauses virtual time for its frames: still paused to the person, or the panel
+    // flipped to "running" and swapped Resume for Pause for a frame — the layout jumped on
+    // every Step.
+    let paused = time.is_some_and(|time| time.is_paused()) || stepping;
+    let recording = phase.is_some_and(|phase| *phase == crate::record::Phase::Recording);
+    // The curtain is a window's: an offscreen game's captures flash on no screen.
+    let windowed = offscreen.is_none();
+    let blackout = blackout.is_some_and(|b| b.0);
+    // Built only when something it reads changed: the value (every binding with its labels)
+    // cost 90 µs a frame to build and compare (hotpath), most of what the open overlay cost.
+    let inputs = (shown.frame, paused, recording, windowed, blackout);
+    let resources_changed = overlay.is_changed()
+        || keys.is_changed()
+        || key_state.is_changed()
+        || sizes.0.is_changed()
+        || sizes.1.is_changed()
+        || sizes.2.is_changed();
+    if !resources_changed && !context.is_added() && shown.inputs == Some(inputs) {
+        return;
+    }
+    shown.inputs = Some(inputs);
     let capture = if !overlay.capture.queue.is_empty() || !overlay.capture.unpolled.is_empty() {
         Some("capturing…".to_owned())
     } else if !overlay.capture.taken.is_empty() {
@@ -1045,18 +1105,13 @@ fn update_controls(
         None
     };
     let next = TemplateContext::from_serialize(&json!({
-        "frame": frame.map_or(0, |frame| frame.0),
-        // A step unpauses virtual time for its frames: still paused to the person, or the
-        // panel flipped to "running" and swapped Resume for Pause for a frame — the layout
-        // jumped on every Step.
-        "paused": time.is_some_and(|time| time.is_paused())
-            || step.is_some_and(|step| step.running()),
-        "recording": phase.is_some_and(|phase| *phase == crate::record::Phase::Recording),
+        "frame": shown.frame,
+        "paused": paused,
+        "recording": recording,
         "capture": capture,
         "status": overlay.status,
-        // The curtain is a window's: an offscreen game's captures flash on no screen.
-        "windowed": offscreen.is_none(),
-        "blackout": blackout.is_some_and(|b| b.0),
+        "windowed": windowed,
+        "blackout": blackout,
         "keys": bindings::context(&keys, &key_state),
         "key": keys.labels(),
         "display": display::context(&sizes.0, *sizes.1, *sizes.2),
@@ -1067,6 +1122,7 @@ fn update_controls(
 }
 
 /// Builds the agent's panel into the open overlay when a new one was posted.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn show_panel(
     mut commands: Commands,
     mut panel: ResMut<AgentPanel>,
@@ -1130,6 +1186,7 @@ fn show_panel(
 /// While the overlay is closed, a line tells the person what a quick capture took (for
 /// [`TOAST_SECONDS`]) and that the agent posted something.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn show_notice(
     mut commands: Commands,
     panel: Res<AgentPanel>,
@@ -1212,6 +1269,7 @@ fn show_notice(
 
 /// Every node under an overlay root is the harness's (`game/ui` skips them); every node under
 /// the panel slot's panel is the agent's (its signals are presses).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn mark_overlay_nodes(
     mut commands: Commands,
     roots: Query<Entity, With<OverlayRoot>>,
@@ -1236,6 +1294,7 @@ fn mark_overlay_nodes(
 }
 
 /// The overlay is not part of the game: hidden in every capture.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn hide_for_capture(
     in_flight: Option<Res<CaptureInFlight>>,
     mut roots: Query<&mut Visibility, With<OverlayRoot>>,
@@ -1259,6 +1318,7 @@ const ROOT_FONT_PX: f32 = 14.0;
 #[derive(Resource, Default)]
 struct RemBefore(Option<f32>, bool);
 
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn remember_rem_size(rem: Option<Res<bevy::text::RemSize>>, mut before: ResMut<RemBefore>) {
     *before = RemBefore(rem.map(|rem| rem.0), false);
 }
@@ -1281,6 +1341,7 @@ fn game_ui_built(
 /// overlay was open, and stayed so (review_0003 C01). A change this frame when only the
 /// overlay's UIs were built is undone, and so is one to exactly the overlay's root size (a game
 /// UI built the same frame, before it). The game's own bevy_markup UIs keep syncing it.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn restore_rem_size(
     rem: Option<ResMut<bevy::text::RemSize>>,
     before: Res<RemBefore>,
@@ -1376,7 +1437,10 @@ fn advance_capture(world: &mut World) {
     if world.contains_resource::<CaptureInFlight>() {
         return;
     }
-    if let Some(view) = world.resource_mut::<Overlay>().capture.queue.pop_front() {
+    // Looked at before `resource_mut`, which marks the overlay changed (and a change rebuilds
+    // the controls' template value, `update_controls`) every frame.
+    let queued = !world.resource::<Overlay>().capture.queue.is_empty();
+    if queued && let Some(view) = world.resource_mut::<Overlay>().capture.queue.pop_front() {
         // One label per view: the files of one Capture name what they show.
         let mut params = json!({"label": format!("human-{view}")});
         if view != "plain" {

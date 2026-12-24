@@ -68,6 +68,7 @@ struct Score(u32);
 
 const TITLE: &str = "arena_2d — bevy_mcp_harness demo";
 
+#[cfg_attr(feature = "hotpath", hotpath::main)]
 fn main() {
     let mut app = host::host_app(TITLE, |_| {});
     if host::mode() == host::Mode::NoRender {

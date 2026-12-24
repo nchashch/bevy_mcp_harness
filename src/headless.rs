@@ -70,6 +70,7 @@ pub struct NoRenderMode;
 ///
 /// Writes only on a difference, so `Changed<Camera>`/`Changed<Projection>` fire once, not every
 /// frame.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub fn shim_camera_computed(
     offscreen: Option<Res<OffscreenRenderTarget>>,
     images: Option<Res<Assets<Image>>>,
@@ -144,6 +145,7 @@ pub fn shim_camera_computed(
 /// change-detection flag right when we fix the target, so `camera_projection.is_changed()` is
 /// true on the very next pass — regardless of the race above. `set_changed()` alone (no value
 /// mutation) is enough.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub fn retarget_cameras_to_offscreen(
     offscreen: Option<Res<OffscreenRenderTarget>>,
     mut cameras: Query<(Entity, &mut RenderTarget, &mut Camera, &mut Projection)>,
@@ -199,6 +201,7 @@ pub struct HeadlessUiCameraBootstrap;
 /// app's content cameras), and strips it the instant a real content camera claims it on its
 /// own — a one-tick window where both exist is possible but harmless, since the next run of
 /// this system resolves it before `camera_system`/`bevy_ui` do anything observably wrong.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub fn maintain_default_ui_camera(
     bootstrap: Query<(Entity, Has<IsDefaultUiCamera>), With<HeadlessUiCameraBootstrap>>,
     other_holders: Query<Entity, (With<IsDefaultUiCamera>, Without<HeadlessUiCameraBootstrap>)>,
@@ -224,6 +227,7 @@ pub fn maintain_default_ui_camera(
 /// every tick (not decided once at claim time) because *which* entity holds the marker changes
 /// over a session. Write-if-different throughout: `Mut<Camera>` flags `Changed<Camera>` on any
 /// dereference for write even when the assigned value doesn't change, and this runs every tick.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub fn keep_ui_camera_drawn_last(
     offscreen: Option<Res<OffscreenRenderTarget>>,
     mut cameras: Query<
@@ -344,6 +348,7 @@ pub(crate) struct PointerInteraction {
     deprecated,
     reason = "drives the deprecated Interaction on purpose; see above"
 )]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn drive_pointer_interaction(world: &mut World) {
     use bevy::camera::NormalizedRenderTarget;
     use bevy::ui::{CalculatedClip, ComputedUiTargetCamera, FocusPolicy, Interaction, UiStack};
@@ -507,6 +512,7 @@ pub(crate) fn drive_pointer_interaction(world: &mut World) {
 /// code reading the window size sees the frame the agent sees. Startup-time and guarded: a
 /// host's own primary window (`WindowPlugin { primary_window: Some(..) }` spawns it while the
 /// plugins build) is never replaced.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn ensure_primary_window(
     size: UVec2,
 ) -> impl FnMut(Commands, Query<(), With<PrimaryWindow>>) {

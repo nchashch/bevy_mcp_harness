@@ -112,6 +112,7 @@ const CAMERA_LOOK: Vec3 = Vec3::new(0.0, 1.5, -6.0);
 
 const TITLE: &str = "quest_3d — bevy_mcp_harness demo";
 
+#[cfg_attr(feature = "hotpath", hotpath::main)]
 fn main() {
     let mut app = host::host_app(TITLE, |_| {});
     app.add_plugins(MeshPickingPlugin)

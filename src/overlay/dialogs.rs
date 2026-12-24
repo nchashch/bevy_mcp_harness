@@ -517,6 +517,7 @@ impl DialogFields<'_, '_> {
 /// Ctrl+Enter in the editor adds; Enter in the rename field saves; Esc closes the topmost
 /// dialog (linking: back to the editor). The overlay's input isolation empties
 /// `ButtonInput<KeyCode>`, not the messages or the logical keys.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn dialog_keys(
     mut keys: MessageReader<KeyboardInput>,
     (logical, bindings): (Res<super::OverlayKeys>, Res<super::bindings::Bindings>),
@@ -585,6 +586,7 @@ fn dialog_keys(
 
 /// A dialog's field takes the focus once it exists (bevy_markup otherwise focuses the first
 /// focusable element of whichever template finished loading first).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn focus_fields(
     mut dialogs: ResMut<Dialogs>,
     mut focus: ResMut<bevy::input_focus::InputFocus>,
@@ -612,6 +614,7 @@ fn focus_fields(
 }
 
 /// The dialogs' template values; the preview follows the editor's text.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn update_dialogs(
     mut dialogs: ResMut<Dialogs>,
     scrollbars: Res<super::scroll::Scrollbars>,

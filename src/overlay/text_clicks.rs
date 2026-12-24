@@ -41,6 +41,7 @@ pub(super) fn install(app: &mut App) {
 struct LastPress(HashMap<Entity, (Vec2, Instant, u8)>);
 
 #[allow(clippy::type_complexity)]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn recount_presses(
     mut presses: MessageReader<PointerPress>,
     mut last: Local<LastPress>,

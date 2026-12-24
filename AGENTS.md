@@ -207,6 +207,8 @@ scripts/mutants.sh <mcp|brp|all> [cargo-mutants args]   # results: target/mutant
 scripts/recording-bench.sh [10m,1h,10h] [formats]   # recording formats compared: target/recording-bench/results.md
 scripts/pack-run.sh [run folder]       # a finished run folder as one <run>.tar.zst (default: mcp_harness/runs/latest)
 cargo deny check advisories            # RustSec advisories against Cargo.lock (deny.toml: accepted ones)
+cargo test --release --lib --features playtest,hotpath -- --ignored --nocapture profile_the_overlay   # hotpath: each overlay state's frame time and every system
+cargo run --release --example quest_3d --features playtest,hotpath   # hotpath's report on exit (`hotpath-alloc`: allocations)
 ```
 
 Tests (`tests/*.rs` need `--features fuzzing`): `brp_robustness` (hostile params to every
@@ -1094,6 +1096,25 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   differ. Test apps put their run in a folder of their own (`test_run_dir().join("run")`):
   the Runs view lists the run folder's parent, and a shared one listed every run all tests
   ever left in the temp directory (2,500: 0.5 s a debug frame).
+  Profiling (`hotpath`, `hotpath-alloc` features, as bevy_markup has them: every scheduled
+  harness system carries `cfg_attr(feature = "hotpath", hotpath::measure)`, each example's
+  `main` `hotpath::main`, and the features turn on bevy_markup's own measurements;
+  without them hotpath isn't a dependency). `profile_the_overlay` (ignored, release) times
+  each overlay state over 120 runs and counts the frames the Runs view changed in. Its
+  first run (2026-12-24) found the overlay's templates rebuilt on idle frames: a template
+  value is built when its resource changes, and `as_mut`/`resource_mut` through change
+  detection marks a change even when nothing is written — `RunsView` by six polls
+  (`poll_runs`, `finish_listing`, `poll_modal`, `sharpen`, `reveal_selection`,
+  `read_filter`, `note_filter_focus`), `Overlay` by `run_actions` and `advance_capture`,
+  `BindState` by `intercept`'s `begin_frame`, and the controls' frame number by
+  `FrameCount`. Each now reads first and writes only on a change (or bypasses change
+  detection for bookkeeping no template reads); the controls' number refreshes 4 times a
+  second, the Runs view's live run once (Runs view frame 2.8 → 0.6 ms release, the
+  controls 0.7 → 0.3 ms). A per-frame poll of a resource a template reads: read through
+  `Res`/`as_ref`, or `bypass_change_detection` and `set_changed` on what arrived;
+  `--features bevy/track_location` + `changed_by()` names the writer. Faster frames
+  exposed a test that waited frames for a decode (`an_ids_view_makes_picking_pixel_exact`:
+  a press on a capture still loading picks nothing): wait for `bar.loading == false`.
   Linking (the editor's Link…, Ctrl+R — "reference", the left hand's while the right picks;
   Ctrl+R again inserts) picks exactly as picking does, into `Enlarged::links`: a click
   replaces, Shift+click adds or removes, on the capture and in the outliner, which marks the

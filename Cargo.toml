@@ -86,6 +86,15 @@ overlay = [
 # an avian3d game adds `physics_debug` (f32) or `physics_debug_f64` next to this one.
 playtest = ["overlay", "render_debug"]
 
+# Profiling with hotpath (https://hotpath.rs), as bevy_markup has it: every system the
+# harness schedules is measured (`cfg_attr(feature = "hotpath", hotpath::measure)`), and with
+# the overlay bevy_markup's pipeline too; each example's `main` prints the report on exit.
+# Without a `hotpath*` feature hotpath isn't a dependency at all. `cargo run --release
+# --example quest_3d --features playtest,hotpath`; `hotpath-alloc` measures allocations
+# instead of time.
+hotpath = ["dep:hotpath", "hotpath/hotpath", "bevy_markup?/hotpath"]
+hotpath-alloc = ["hotpath", "hotpath/hotpath-alloc", "bevy_markup?/hotpath-alloc"]
+
 [dependencies]
 # `bevy_remote` only for its reflection helpers (`game/inspect`, `game/set` call its builtin
 # request functions in-process; no plugin is added, ADR 0020); `serialize` lets `game/keyboard` deserialize `KeyCode`
@@ -112,6 +121,7 @@ pulldown-cmark = { version = "0.13.5", default-features = false, features = ["ht
 tar = { version = "0.4", optional = true, default-features = false }
 # The capture modal's fuzzy entity search (Helix's matcher; `overlay/runs/search.rs`).
 nucleo-matcher = { version = "0.3.1", optional = true }
+hotpath = { version = "0.33", optional = true }
 # The overlay's settings file (keys, sizes): already in the tree through Bevy's shaders.
 toml = { version = "1.2", optional = true }
 zstd = { version = "0.14", optional = true, default-features = false, features = ["zstdmt"] }

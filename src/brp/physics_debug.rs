@@ -153,6 +153,7 @@ pub(crate) fn begin_capture(world: &mut World, path: PathBuf) -> Result<(), Meth
 
 /// Runs every `Last`: spawns the capture once the gizmos have been drawn and their pipelines
 /// compiled.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn runner(world: &mut World) {
     let Some(mut pending) = world.get_resource_mut::<PendingPhysicsCapture>() else {
         return;

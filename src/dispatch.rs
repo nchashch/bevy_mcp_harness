@@ -243,6 +243,7 @@ pub(crate) fn run_as(
 
 /// Drains the channel and runs each request in arrival order. A request whose caller stopped
 /// waiting still runs (it may have effects); its answer is dropped.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn process_requests(world: &mut World) {
     let receiver = world.resource::<RequestReceiver>().0.clone();
     while let Ok(request) = receiver.try_recv() {

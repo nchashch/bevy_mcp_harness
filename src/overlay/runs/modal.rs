@@ -829,6 +829,7 @@ pub(super) fn shut_modal(world: &mut World) {
 
 /// Esc closes the modal (the overlay's input isolation empties `ButtonInput`, not messages)
 /// — unless a dialog is open over it: Esc is the dialog's.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn escape_closes_the_modal(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
     held: Res<crate::overlay::OverlayKeys>,
@@ -975,6 +976,7 @@ pub(super) fn fit(image: UVec2, room: Vec2) -> Vec2 {
 }
 
 /// The decoded capture: into `Assets<Image>`, and its node into the area.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn poll_modal(
     mut commands: Commands,
     mut view: ResMut<RunsView>,
@@ -982,13 +984,21 @@ fn poll_modal(
     areas: Query<Entity, With<CaptureArea>>,
     old_images: Query<Entity, With<CaptureImage>>,
 ) {
-    let Some(enlarged) = view.enlarged.as_mut() else {
-        return;
-    };
-    let Some(task) = enlarged.task.as_mut() else {
+    // Polled without change detection: a `RunsView` change rebuilds the Runs view's template
+    // value (`runs::update_context`), and every per-frame `as_mut` here marked one. Only a
+    // finished decode does.
+    let Some(task) = view
+        .bypass_change_detection()
+        .enlarged
+        .as_mut()
+        .and_then(|enlarged| enlarged.task.as_mut())
+    else {
         return;
     };
     let Some(decoded) = block_on(future::poll_once(task)) else {
+        return;
+    };
+    let Some(enlarged) = view.enlarged.as_mut() else {
         return;
     };
     enlarged.task = None;
@@ -1033,6 +1043,7 @@ const MAX_SHARP_SIDE: u32 = 8192;
 /// Zoomed past the decoded size, the capture is decoded again at its own size (on a task) and
 /// replaces the window-width one; each source pixel shown over two screen pixels or more is
 /// sampled nearest, not blurred (review_0003 C05, F03).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn sharpen(
     mut view: ResMut<RunsView>,
     mut images: Query<(&mut ImageNode, &ComputedNode), With<CaptureImage>>,
@@ -1041,6 +1052,9 @@ fn sharpen(
     let Ok((mut node, computed)) = images.single_mut() else {
         return;
     };
+    // The sharp image's bookkeeping, which no template reads: written without marking the
+    // view changed (a change rebuilds the Runs view's template value, `runs::update_context`).
+    let view = view.bypass_change_detection();
     let raw_depth = view.raw_depth;
     let path = {
         let Some(enlarged) = &view.enlarged else {
@@ -1116,6 +1130,7 @@ fn sharpen(
 /// beside it would leave the capture less than the panel's own width (a portrait window
 /// left the capture a sliver; at 640 px and scale 2 the panel alone was wider than the
 /// window).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn lay_out_modal(
     scale: Res<OverlayScale>,
     viewport: crate::overlay::OverlayViewport,
@@ -1149,6 +1164,7 @@ fn lay_out_modal(
 /// Fits the image to the room its area had at the last layout — measured, not estimated: an
 /// estimate of the bar's height left the capture a third smaller than the room at
 /// `--overlay-scale 2`.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn size_image(
     view: Res<RunsView>,
     areas: Query<&ComputedNode, With<CaptureArea>>,
@@ -1609,6 +1625,7 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
     Some((bar, note))
 }
 
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn update_contexts(
     view: Res<RunsView>,
     scrollbars: Res<crate::overlay::scroll::Scrollbars>,
@@ -1656,6 +1673,7 @@ fn update_contexts(
 /// this capture are about (blue), as children of the image placed in percent of it. Shapes are
 /// drawn at the image's size on screen, so a zoomed outline stays as thick as a fitted one
 /// (C04), up to [`MAX_OUTLINE_PIXELS`].
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn update_marks(
     mut commands: Commands,
     view: Res<RunsView>,
@@ -2114,12 +2132,15 @@ pub(super) fn fold_entity(world: &mut World, entity: u64) {
 /// A new selection — by ↑ ↓, a click in the capture, a note's link — has its outliner row
 /// scrolled into view (Bevy's `ScrollIntoView`, the least scroll that shows it), once the row
 /// is laid out: a row just opened appears a frame or two later.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn reveal_selection(
     mut view: ResMut<RunsView>,
     rows: Query<(Entity, &HtmlElement, &ComputedNode)>,
     mut commands: Commands,
 ) {
-    let Some(enlarged) = view.enlarged.as_mut() else {
+    // `revealed` is scroll bookkeeping no template reads: written without marking the view
+    // changed (a change rebuilds the Runs view's template value, `runs::update_context`).
+    let Some(enlarged) = view.bypass_change_detection().enlarged.as_mut() else {
         return;
     };
     let selected = outliner_selection(enlarged);
@@ -2177,24 +2198,30 @@ fn filter_field<'a>(fields: impl IntoIterator<Item = (Entity, &'a HtmlElement)>)
 
 /// The filter field's text searched in the capture's index when it changes, or when another
 /// capture loads under it (the field stays as the modal steps through Captures).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn read_filter(
     mut view: ResMut<RunsView>,
     fields: Query<(&HtmlElement, &bevy::text::EditableText)>,
 ) {
-    let Some(enlarged) = view.enlarged.as_mut() else {
-        return;
-    };
     let text = fields
         .iter()
         .find(|(element, _)| element.id.as_deref() == Some(FILTER_FIELD))
         .map(|(_, editable)| editable.value().to_string())
         .unwrap_or_default();
+    // Compared before `as_mut`, which marks the view changed (and a change rebuilds the Runs
+    // view's template value, `runs::update_context`) every frame.
+    let Some(enlarged) = view.enlarged.as_ref() else {
+        return;
+    };
+    if enlarged.loaded.is_none() || (enlarged.searched && text == enlarged.filter) {
+        return;
+    }
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
     let Some(loaded) = &enlarged.loaded else {
         return;
     };
-    if enlarged.searched && text == enlarged.filter {
-        return;
-    }
     enlarged.matches = loaded.index.search(&text);
     enlarged.filter = text;
     enlarged.searched = true;
@@ -2202,17 +2229,26 @@ fn read_filter(
 
 /// Whether the filter field has the focus, for the next frame's keys: Bevy's text input may
 /// already have let go of it (Esc) by the time this frame's keys are read.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn note_filter_focus(
     mut view: ResMut<RunsView>,
     focus: Option<Res<bevy::input_focus::InputFocus>>,
     fields: Query<(Entity, &HtmlElement)>,
 ) {
-    let Some(enlarged) = view.enlarged.as_mut() else {
+    // Read first, written only on a change: `as_mut` through `ResMut` marks the whole view
+    // changed, and its template's value is rebuilt on every change (`runs::update_context`).
+    let Some(was) = view
+        .enlarged
+        .as_ref()
+        .map(|enlarged| enlarged.filter_focused)
+    else {
         return;
     };
     let field = filter_field(fields);
     let focused = field.is_some() && focus.and_then(|focus| focus.get()) == field;
-    if enlarged.filter_focused != focused {
+    if was != focused
+        && let Some(enlarged) = view.enlarged.as_mut()
+    {
         enlarged.filter_focused = focused;
     }
 }

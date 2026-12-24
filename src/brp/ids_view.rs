@@ -199,6 +199,7 @@ pub(crate) fn prepare(world: &mut World) {
 /// `PostUpdate`, after transform propagation and before the frusta are updated: puts the copy
 /// where the game camera is this frame, so culling, the render and the capture's record all
 /// see the game camera's pose.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn follow_source(world: &mut World) {
     let Some(pending) = world.remove_resource::<PendingIdsCapture>() else {
         return;
@@ -210,6 +211,7 @@ pub(crate) fn follow_source(world: &mut World) {
 /// Every `Last`: swaps meshes that appeared since [`prepare`], then spawns the capture once
 /// the pipelines are warm. Also puts the game back if a capture's restore never ran (it
 /// stopped blocking after `MAX_IN_FLIGHT_FRAMES`).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn runner(world: &mut World) {
     if !world.contains_resource::<CaptureInFlight>()
         && let Some(IdsRestore(swap)) = world.remove_resource::<IdsRestore>()

@@ -389,6 +389,7 @@ pub(crate) fn run_name_method(
 
 /// Counts the frame's tool calls by caller — those the recording lists, not polls.
 #[cfg(feature = "record")]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn count_tool_calls(
     mut requests: MessageReader<crate::dispatch::DispatchedRequest>,
     mut record: ResMut<RunRecord>,
@@ -405,6 +406,7 @@ fn count_tool_calls(
     }
 }
 
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn open_log_file(
     buffer: Option<Res<LogBuffer>>,
     paths: Res<RunPaths>,
@@ -423,6 +425,7 @@ fn open_log_file(
 /// (`HarnessDispatch`): bevy's `exit_on_all_closed` writes `AppExit` in `Last`, unordered
 /// against a reader there, so a closed window once left a run "dropped without AppExit";
 /// `App` checks for `AppExit` after every schedule of the frame has run.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn track_run(
     frame: Option<Res<FrameCount>>,
     mut exits: MessageReader<AppExit>,

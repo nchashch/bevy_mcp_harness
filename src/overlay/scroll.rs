@@ -162,6 +162,7 @@ pub(super) fn thumb(scroll: f32, visible: f32, content: f32) -> Option<(f32, f32
     Some((round(top), round(height)))
 }
 
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn update_scrollbars(
     tracks: Query<&HarnessScrollbar>,
     targets: Targets,

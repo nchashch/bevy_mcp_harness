@@ -165,6 +165,7 @@ pub(crate) struct RenderDebugRestore {
 // resource-guard lifetime so later `world` calls compile) — `PendingDebugView` itself
 // doesn't implement `Drop`, which clippy flags; the drop is deliberate borrow scoping.
 #[allow(clippy::drop_non_drop)]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn runner(world: &mut World) {
     let Some(mut pending) = world.get_resource_mut::<PendingDebugView>() else {
         return;
@@ -296,6 +297,7 @@ pub(crate) struct WireframeRestore {
 /// then restores the previous config.
 // Same deliberate `Mut`-borrow release as `runner` (see its comment).
 #[allow(clippy::drop_non_drop)]
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn wireframe_runner(world: &mut World) {
     let Some(mut pending) = world.get_resource_mut::<PendingWireframeCapture>() else {
         return;

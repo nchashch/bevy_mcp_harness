@@ -330,6 +330,7 @@ fn capture_in_flight_error(world: &World) -> Option<MethodError> {
 }
 
 /// Spawns a [`PendingPlainCapture`] when the pipelines are warm (or the wait ran out).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn plain_capture_runner(world: &mut World) {
     let Some(mut pending) = world.get_resource_mut::<PendingPlainCapture>() else {
         return;

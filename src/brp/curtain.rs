@@ -210,6 +210,7 @@ fn lower(world: &mut World) {
 }
 
 /// `Last`: lowers the curtain once no capture has been in flight for [`GRACE_FRAMES`].
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn lower_when_idle(world: &mut World) {
     let busy = world.contains_resource::<CaptureInFlight>();
     let Some(mut curtain) = world.get_resource_mut::<Curtain>() else {

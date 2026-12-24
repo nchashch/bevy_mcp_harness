@@ -378,6 +378,7 @@ fn end_step(world: &mut World, stopped_by: &str) {
 /// Runs a step's per-frame work in `Last`: records the watched values, checks the stop
 /// condition, counts down (re-pausing after the last frame), and injects the script entries
 /// for the next frame.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn advance_frame_step(world: &mut World) {
     let Some(step) = world.get_resource::<FrameStep>() else {
         return;
