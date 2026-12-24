@@ -1086,6 +1086,14 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   context): `hints.rs` shows it after a 0.45 s rest (real time), anchored below by
   `HtmlAnchor`, `hint.html`, an `OverlayRoot` (hidden in captures) that takes no pointer. Not
   bevy_markup's `data-tooltip`: `HtmlTooltips` is one global resource, the game's.
+  Clicks in the overlay's text fields (`text_clicks.rs`): bevy_picking counts every press on
+  an entity within 500 ms as the next of a multi-click wherever it lands, and Bevy's text
+  input selects a word on the second, all on the third; `recount_presses` (PreUpdate, after
+  picking, before `apply_text_edits`) counts the overlay fields' presses again, each within
+  4 logical px of the last as well, and replaces the press edit Bevy queued when the counts
+  differ. Test apps put their run in a folder of their own (`test_run_dir().join("run")`):
+  the Runs view lists the run folder's parent, and a shared one listed every run all tests
+  ever left in the temp directory (2,500: 0.5 s a debug frame).
   Linking (the editor's Link…, Ctrl+R — "reference", the left hand's while the right picks;
   Ctrl+R again inserts) picks exactly as picking does, into `Enlarged::links`: a click
   replaces, Shift+click adds or removes, on the capture and in the outliner, which marks the

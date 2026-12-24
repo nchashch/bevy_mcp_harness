@@ -47,6 +47,7 @@ mod markdown;
 mod runs;
 mod scroll;
 mod settings;
+mod text_clicks;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -458,6 +459,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     runs::install(app);
     dialogs::install(app);
     hints::install(app);
+    text_clicks::install(app);
     app.add_systems(Update, bindings::escape_closes_the_menu)
         .add_systems(
             PostUpdate,

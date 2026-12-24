@@ -214,6 +214,89 @@ fn editor(app: &App) -> Value {
     super::dialogs::dialog_state(app.world())["editor"].clone()
 }
 
+/// Two quick clicks in the note's field at different places are two clicks: each moves the
+/// cursor, neither selects. Clicks at one place still make a double click (a word).
+#[test]
+fn quick_clicks_apart_move_the_cursor() {
+    let mut app = app();
+    open_editor(&mut app);
+    // Test frames are slow (debug): a long interval stands in for quick clicks.
+    app.world_mut()
+        .resource_mut::<bevy::picking::PickingSettings>()
+        .multi_click_interval = std::time::Duration::from_secs(10);
+    call(
+        &mut app,
+        "game/type",
+        json!({"text": "alpha beta gamma delta epsilon"}),
+    );
+    frames(&mut app, 3);
+    let field = |app: &mut App| {
+        let world = app.world_mut();
+        let mut q = world.query::<(&HtmlElement, &bevy::ui::UiGlobalTransform, &ComputedNode)>();
+        q.iter(world)
+            .find(|(e, _, _)| e.id.as_deref() == Some("editor-text"))
+            .map(|(_, t, n)| (t.translation, n.size()))
+            .unwrap()
+    };
+    let selected = |app: &mut App| {
+        let world = app.world_mut();
+        let mut q = world.query::<&bevy::text::EditableText>();
+        q.iter(world)
+            .next()
+            .and_then(|text| text.editor().selected_text().map(str::to_owned))
+    };
+    let press_at = |app: &mut App, at: Vec2| {
+        call(
+            app,
+            "game/mouse",
+            json!({"input": "move_to", "x": at.x, "y": at.y}),
+        );
+        app.update();
+        call(
+            app,
+            "game/mouse",
+            json!({"input": "button", "button": "Left", "pressed": true}),
+        );
+        app.update();
+        call(
+            app,
+            "game/mouse",
+            json!({"input": "button", "button": "Left", "pressed": false}),
+        );
+        app.update();
+    };
+    let (center, size) = field(&mut app);
+    // The first line of the field (its text starts at the top left).
+    let top = center.y - size.y / 2.0 + 14.0;
+    let left = center.x - size.x / 2.0;
+    let near = Vec2::new(left + 30.0, top);
+    let far = Vec2::new(left + 200.0, top);
+    press_at(&mut app, near);
+    press_at(&mut app, far);
+    frames(&mut app, 2);
+    assert_eq!(
+        selected(&mut app),
+        None,
+        "the second click only moved the cursor"
+    );
+    press_at(&mut app, near);
+    frames(&mut app, 2);
+    assert_eq!(selected(&mut app), None, "nor the third");
+    // Wait out the multi-click interval, then a real double click.
+    app.world_mut()
+        .resource_mut::<bevy::picking::PickingSettings>()
+        .multi_click_interval = std::time::Duration::from_millis(1);
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    press_at(&mut app, far);
+    app.world_mut()
+        .resource_mut::<bevy::picking::PickingSettings>()
+        .multi_click_interval = std::time::Duration::from_secs(10);
+    press_at(&mut app, far + Vec2::new(1.0, 0.0));
+    frames(&mut app, 2);
+    let word = selected(&mut app).expect("a double click selects a word");
+    assert!(!word.contains(' '), "{word:?}");
+}
+
 /// Write a note… on a run opens the editor on the run; what is typed shows rendered beside
 /// it, and Add sends it and closes the editor.
 #[test]

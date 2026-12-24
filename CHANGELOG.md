@@ -216,6 +216,11 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- Clicking in the overlay's text fields (the note editor, the captions, the search) moves
+  the cursor: two quick clicks at different places selected a word, and a third the whole
+  text. A double or triple click now needs its clicks within 4 px of each other.
+- The Runs view no longer rebuilds itself every frame while open: the running run's frame
+  count is refreshed once a second, like its duration.
 - The overlay panel's buttons no longer jump on Step: the step's frame read as "running" and
   swapped Resume for Pause.
 - A quick capture's (F5) plain view no longer shows the overlay's "Quick capture: capturing…"

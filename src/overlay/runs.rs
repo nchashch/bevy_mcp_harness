@@ -233,8 +233,12 @@ pub(super) struct RunsView {
     /// select when they are.
     list_task: Option<Task<Vec<RunEntry>>>,
     reselect: Option<PathBuf>,
-    /// This frame (`FrameCount`): the running run's frame count.
+    /// The running run's frame count (`FrameCount`), as shown: refreshed at most once a
+    /// second (`frame_at`, unix ms), as its duration is. `FrameCount` moves every update,
+    /// paused or not, and a new count each frame re-rendered and rebuilt the whole view —
+    /// every run, the detail and its notes — every frame the view was open.
     frame: u64,
+    frame_at: u64,
 }
 
 impl RunsView {
@@ -1061,8 +1065,10 @@ fn poll_runs(
     frame: Option<Res<bevy::diagnostic::FrameCount>>,
 ) {
     let frame = frame.map_or(0, |frame| u64::from(frame.0));
-    if view.frame != frame {
+    let now = crate::run::unix_ms();
+    if view.frame != frame && now.saturating_sub(view.frame_at) >= 1000 {
         view.frame = frame;
+        view.frame_at = now;
     }
     if let Some(task) = view.build_task.as_mut()
         && let Some(build) = block_on(future::poll_once(task))
