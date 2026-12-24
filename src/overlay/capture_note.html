@@ -64,4 +64,4 @@
   </div>
   {{ scrollbar("capture-notes", scroll["capture-notes"]) }}
 </div>
-<p class="modal-hint">{{ hint }} Esc closes</p>
+{% if hint %}<p class="hint">{{ hint }}</p>{% endif %}

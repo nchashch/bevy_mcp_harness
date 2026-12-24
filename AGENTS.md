@@ -1042,8 +1042,12 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   **Zoom**: Ctrl+wheel over the capture zooms at the pointer (`zoom_at`, ×1.25 a notch, up to
   8×; the capture's point under the pointer stays as far as the image can move — it never
   shows past its edges, `clamp_pan`); zoomed, the wheel pans (Shift+wheel across) and so does
-  a right/middle drag; Ctrl+0 fits. The bar has − Fit + (`RunsAction::Zoom`, `zoom_step`:
-  about the middle). A bound mouse button pressed over the open overlay is the overlay's,
+  a right/middle drag; Ctrl+0 fits. No zoom buttons (they were annoying to hit): the bar
+  shows the zoom (`244 %`) while zoomed, and its `?` (`RunsAction::Help`,
+  `Enlarged::help`) opens the gesture help (`help_lines`) as a popup under the bar
+  (`.help-pop`, absolute; the bar's root is `<html class="capture-bar">`, `z-index: 2`, so it
+  draws over the capture area, its sibling); Esc closes the help before the modal. The side
+  panel keeps only the no-sidecar hint. A bound mouse button pressed over the open overlay is the overlay's,
   never a binding (`BindState::button`'s `over_open`; the wheel already was), so a binding
   on Right or Middle can't take the modal's drag (C08). The image is absolutely positioned in `CaptureArea`
   (`size_image`: centered + pan): a flex item larger than its container isn't centered on the

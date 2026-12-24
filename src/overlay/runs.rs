@@ -57,8 +57,8 @@ pub(super) enum RunsAction {
     Open(usize),
     /// Another view of the Capture in the modal (its tabs): picks, zoom and pan kept.
     View(usize),
-    /// The modal's zoom buttons: a step in (1), out (-1), or back to fitted (0).
-    Zoom(i32),
+    /// The capture modal's `?`: its gesture help shown or put away.
+    Help,
     Shut,
     Previous,
     Next,
@@ -117,13 +117,7 @@ impl RunsAction {
             "harness:runs-replay" => Self::Replay,
             "harness:runs-open" => Self::Open(index()?),
             "harness:runs-view" => Self::View(index()?),
-            "harness:runs-zoom" => Self::Zoom(
-                payload
-                    .get("step")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0)
-                    .clamp(-1, 1) as i32,
-            ),
+            "harness:runs-help" => Self::Help,
             "harness:runs-outline-pick" => Self::OutlinePick(entity()?),
             "harness:runs-outline-hover" => Self::OutlineHover(Some(entity()?)),
             "harness:runs-outline-unhover" => Self::OutlineUnhover(entity()?),
@@ -263,7 +257,11 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::Replay => replay(world),
         RunsAction::Open(index) => modal::enlarge(world, index),
         RunsAction::View(index) => modal::switch_view(world, index),
-        RunsAction::Zoom(step) => modal::zoom_by(world, step),
+        RunsAction::Help => {
+            if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
+                enlarged.help = !enlarged.help;
+            }
+        }
         RunsAction::Shut => modal::shut_modal(world),
         RunsAction::Unpick => {
             if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {

@@ -614,10 +614,37 @@ input {
   padding: 0px 0px 8px 0px;
 }
 
-/* The zoom buttons and Close stay together when the bar wraps (review_0003 U7). */
-.modal-bar .zoom {
+/* ? and Close stay together when the bar wraps (review_0003 U7). */
+.modal-bar .end {
   flex-wrap: nowrap;
   gap: 4px;
+}
+
+.modal-zoom {
+  color: #8a9aaa;
+}
+
+/* The bar's root over the capture beside it, so its help pops over the image. */
+.capture-bar {
+  z-index: 2;
+}
+
+/* The gesture help: under the bar's right end, over the capture. */
+.help-pop {
+  position: absolute;
+  top: 100%;
+  right: 0px;
+  width: 380px;
+  max-width: 100%;
+  padding: 10px 12px;
+  gap: 4px;
+  background-color: #151b21;
+  border: 1px solid #3a4a5a;
+  border-radius: 6px;
+}
+
+.help-line {
+  color: #c9d1d9;
 }
 
 .modal-title {
@@ -635,11 +662,6 @@ input {
   min-height: 0;
   align-items: center;
   justify-content: center;
-}
-
-.modal-hint {
-  color: #8b949e;
-  padding: 8px 0px 0px 0px;
 }
 
 /* The Keys section: each action's name over its two slots. */

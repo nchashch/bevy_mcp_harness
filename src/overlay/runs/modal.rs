@@ -114,6 +114,8 @@ pub(super) struct Enlarged {
     matches: Option<BTreeMap<u64, u32>>,
     searched: bool,
     filter_focused: bool,
+    /// The gesture help is open (the bar's `?`).
+    pub(super) help: bool,
     /// How far the pointer moved since the last right or middle press on the capture: a right
     /// click that didn't drag (pan) deselects ([`right_click_capture`]).
     moved: f32,
@@ -124,6 +126,23 @@ pub(super) struct Enlarged {
     sharp: Option<Task<Option<Image>>>,
     sharpened: bool,
     nearest: bool,
+}
+
+/// The gesture help behind the bar's `?` (review U8: one line was too long for the panel).
+fn help_lines(exact: bool) -> Vec<&'static str> {
+    vec![
+        if exact {
+            "Click picks exactly what is drawn; again at the same spot: what is behind it."
+        } else {
+            "Click picks what is there; again at the same spot: the one behind it."
+        },
+        "Shift+click adds or removes a pick. Right-click clears the picks.",
+        "Ctrl+wheel zooms at the pointer; Ctrl+0 fits the capture again.",
+        "Zoomed: the wheel, or a right or middle drag, moves the capture (Shift+wheel: across).",
+        "← → the previous or next Capture, in the view shown.",
+        "↑ ↓ walk the hierarchy (while searching, its matches); Enter in the search picks the best.",
+        "Esc closes this help, then the capture.",
+    ]
 }
 
 /// The closest zoom (× the fitted size), and each wheel notch's factor.
@@ -590,6 +609,7 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             hovered: None,
             revealed: None,
             moved: 0.0,
+            help: false,
             filter: String::new(),
             matches: None,
             searched: false,
@@ -773,10 +793,13 @@ fn escape_closes_the_modal(
             .push(crate::overlay::Action::Runs(RunsAction::OutlineBest));
     }
     if escape && view.enlarged.is_some() && !dialogs.any_open() {
+        let help = view.enlarged.as_ref().is_some_and(|enlarged| enlarged.help);
         overlay
             .actions
             .push(crate::overlay::Action::Runs(if typing {
                 RunsAction::OutlineBlur
+            } else if help {
+                RunsAction::Help
             } else {
                 RunsAction::Shut
             }));
@@ -1023,26 +1046,6 @@ pub(super) fn zoom_at(
     let next_size = fitted * next;
     let next_center = at - on_image * next_size;
     (next, clamp_pan(next_center - center, next_size, room))
-}
-
-/// The zoom buttons: [`zoom_step`] on the capture in the modal.
-pub(super) fn zoom_by(world: &mut World, step: i32) {
-    if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
-        (enlarged.zoom, enlarged.pan) = zoom_step((enlarged.zoom, enlarged.pan), step);
-    }
-}
-
-/// A zoom button: a step about the middle of what is shown (the pan scales with it; drawing
-/// clamps it), or back to fitted.
-pub(super) fn zoom_step((zoom, pan): (f32, Vec2), step: i32) -> (f32, Vec2) {
-    let next = match step {
-        0 => 1.0,
-        _ => (zoom * ZOOM_STEP.powi(step)).clamp(1.0, MAX_ZOOM),
-    };
-    if next == 1.0 {
-        return (1.0, Vec2::ZERO);
-    }
-    (next, pan * (next / zoom))
 }
 
 /// Ctrl+wheel over the capture zooms at the pointer; zoomed, the wheel moves it (Shift: across).
@@ -1346,6 +1349,10 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         "tabs": if tabs.len() > 1 { tabs } else { Vec::new() },
         "picked": !enlarged.picked.is_empty(),
         "loading": enlarged.loaded.is_none(),
+        // Zoomed in: how far, in the bar (no buttons: Ctrl+wheel zooms, Ctrl+0 fits).
+        "zoom": (enlarged.zoom > 1.0).then(|| format!("{:.0}", enlarged.zoom * 100.0)),
+        "help": enlarged.help,
+        "help_lines": help_lines(enlarged.loaded.as_ref().is_some_and(|l| l.ids.is_some())),
     });
     let notes: Vec<&Value> = notes_on(view, &file).collect();
     let listed: Vec<Value> = notes
@@ -1375,23 +1382,8 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
             enlarged.here
         )
     });
-    // Short (review_0003 U8): what each gesture does, one line.
-    let hint = match (sidecar, ids.is_some()) {
-        (Some(false), _) => "No sidecar: notes are on the whole capture ·",
-        (_, true) => {
-            "Click picks exactly what is drawn (again: what is behind) · Shift+click adds · right-click clears ·"
-        }
-        _ => "Click picks (again: the one behind) · Shift+click adds · right-click clears ·",
-    };
-    let zoom = enlarged.zoom;
-    let hint = if zoom > 1.0 {
-        format!(
-            "{hint} Zoom {:.0} %: wheel or right-drag moves, Ctrl+0 fits · ← → Captures · ↑ ↓ hierarchy ·",
-            zoom * 100.0
-        )
-    } else {
-        format!("{hint} Ctrl+wheel zooms · ← → Captures · ↑ ↓ hierarchy ·")
-    };
+    // Without a sidecar nothing can be picked: said where the picks would be.
+    let hint = (sidecar == Some(false)).then_some("No sidecar: notes are on the whole capture.");
     let values = enlarged
         .loaded
         .as_ref()
@@ -2155,18 +2147,6 @@ mod tests {
     /// by the height for a wide room, by the width for a tall one, and scaled up when small.
     /// Zooming keeps the capture's point under the pointer where the image can move there,
     /// stays between fitted and `MAX_ZOOM`, and the pan never shows past the image's edges.
-    /// The zoom buttons: a step in or out about the middle (the pan scales with the image),
-    /// clamped to fitted and `MAX_ZOOM`; Fit (0) goes back.
-    #[test]
-    fn zoom_buttons_step_about_the_middle() {
-        let pan = Vec2::new(40.0, -20.0);
-        let (zoom, moved) = zoom_step((2.0, pan), 1);
-        assert!((zoom - 2.5).abs() < 1e-5 && (moved - pan * 1.25).length() < 1e-3);
-        assert_eq!(zoom_step((1.0, Vec2::ZERO), -1), (1.0, Vec2::ZERO));
-        assert_eq!(zoom_step((MAX_ZOOM, pan), 1).0, MAX_ZOOM);
-        assert_eq!(zoom_step((3.0, pan), 0), (1.0, Vec2::ZERO));
-    }
-
     #[test]
     fn zoom_keeps_the_point_under_the_pointer() {
         let (room, center, fitted) = (

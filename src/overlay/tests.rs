@@ -1658,13 +1658,28 @@ fn an_ids_view_makes_picking_pixel_exact() {
     let on_capture =
         |x: f32, y: f32| image.min + Vec2::new(x / width as f32, y / height as f32) * image.size();
     let state = |app: &mut App| super::runs::modal_state(app.world_mut()).unwrap();
+    // The gesture help is behind the bar's ?: a popup over the capture, Esc puts it away
+    // (and only it: the modal stays).
+    assert!(element_center(&mut app, "capture-help-pop").is_none());
+    click(&mut app, "capture-help");
+    until(&mut app, "the help", |app| {
+        element_center(app, "capture-help-pop").is_some()
+    });
     assert!(
-        state(&mut app)["note"]["hint"]
+        state(&mut app)["bar"]["help_lines"][0]
             .as_str()
             .unwrap()
             .contains("exactly what is drawn"),
         "{}",
         state(&mut app)
+    );
+    press_key(&mut app, "Escape");
+    until(&mut app, "the help put away", |app| {
+        element_center(app, "capture-help-pop").is_none()
+    });
+    assert!(
+        super::runs::modal_state(app.world_mut()).is_some(),
+        "the modal stays"
     );
 
     // With nothing picked the outliner lists every tree of the capture, folded, to pick from
@@ -1902,18 +1917,10 @@ fn an_ids_view_makes_picking_pixel_exact() {
                 .is_some_and(|label| label.contains("plain"))
     });
     frames(&mut app, 3);
-    // The zoom buttons step about the middle; Fit goes back.
-    let before = image_rect(&mut app).unwrap();
-    click(&mut app, "zoom-in");
-    frames(&mut app, 2);
-    let stepped = image_rect(&mut app).unwrap();
     assert!(
-        (stepped.width() / before.width() - 1.25).abs() < 0.01,
-        "{before:?} → {stepped:?}"
+        element_center(&mut app, "zoom-in").is_none(),
+        "no zoom buttons: Ctrl+wheel zooms"
     );
-    click(&mut app, "zoom-fit");
-    frames(&mut app, 2);
-    assert!((image_rect(&mut app).unwrap().width() - before.width()).abs() < 0.5);
     // Inside the wall's box, where nothing is drawn: nothing, where the boxes picked the wall.
     let empty = on_capture(300.0, 230.0);
     press_at(&mut app, empty.x, empty.y);
@@ -1958,13 +1965,10 @@ fn an_ids_view_makes_picking_pixel_exact() {
         under.distance(Vec2::new(110.0, 130.0)) < 1.5,
         "the point under the pointer stays: {under}"
     );
-    assert!(
-        state(&mut app)["note"]["hint"]
-            .as_str()
-            .unwrap()
-            .contains("Zoom 244 %"),
-        "{}",
-        state(&mut app)
+    assert_eq!(
+        state(&mut app)["bar"]["zoom"],
+        json!("244"),
+        "the zoom shows in the bar"
     );
     press_at(&mut app, barrel.x, barrel.y);
     assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
@@ -2497,13 +2501,40 @@ fn a_zoomed_capture_is_decoded_at_its_own_size() {
             .map(Image::width)
     };
     until(&mut app, "the capture in the modal", |app| {
-        decoded(app).is_some() && element_center(app, "zoom-in").is_some()
+        decoded(app).is_some() && element_center(app, "capture-close").is_some()
     });
     let first = decoded(&mut app).unwrap();
     assert!(first < width, "decoded at the window's width: {first}");
-    for _ in 0..6 {
-        click(&mut app, "zoom-in");
-    }
+    // Ctrl+wheel over the capture, six notches in.
+    let middle = {
+        let world = app.world_mut();
+        let mut images =
+            world.query_filtered::<&bevy::ui::UiGlobalTransform, With<super::runs::CaptureImage>>();
+        images.single(world).unwrap().translation
+    };
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": middle.x, "y": middle.y}),
+    );
+    frames(&mut app, 2);
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ControlLeft", "pressed": true}),
+    );
+    frames(&mut app, 2);
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "wheel", "x": 0, "y": 6.0}),
+    );
+    frames(&mut app, 4);
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ControlLeft", "pressed": false}),
+    );
     until(&mut app, "decoded at its own size", |app| {
         decoded(app) == Some(width)
     });
@@ -2866,4 +2897,34 @@ fn the_outliner_searches_names_components_and_values() {
         "the second Esc closes"
     );
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
+}
+
+/// A line the overlay shows while closed is hidden from the start when it appears during a
+/// capture (it showed in the quick capture's plain view), and back once the capture is done.
+#[test]
+fn the_notice_stays_out_of_captures() {
+    let mut app = app();
+    app.world_mut()
+        .insert_resource(super::CaptureInFlight::for_test());
+    app.world_mut().resource_mut::<Overlay>().toast = Some(("a line".to_owned(), None));
+    let visibility = |app: &mut App| {
+        let world = app.world_mut();
+        world
+            .query_filtered::<&Visibility, With<super::Notice>>()
+            .iter(world)
+            .next()
+            .copied()
+    };
+    for _ in 0..3 {
+        app.update();
+        assert_ne!(
+            visibility(&mut app),
+            Some(Visibility::Inherited),
+            "never shown while the capture is in flight"
+        );
+    }
+    assert_eq!(visibility(&mut app), Some(Visibility::Hidden));
+    app.world_mut().remove_resource::<super::CaptureInFlight>();
+    frames(&mut app, 2);
+    assert_eq!(visibility(&mut app), Some(Visibility::Inherited));
 }

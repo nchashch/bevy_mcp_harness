@@ -278,6 +278,18 @@ pub(crate) struct CaptureInFlight {
     view: String,
 }
 
+#[cfg(test)]
+impl CaptureInFlight {
+    /// A plain capture in flight, for tests of what hides during one.
+    pub(crate) fn for_test() -> Self {
+        Self {
+            path: PathBuf::from("/c/1-human-plain.png"),
+            since_frame: 0,
+            view: "plain".to_owned(),
+        }
+    }
+}
+
 fn frame_now(world: &World) -> u32 {
     world
         .get_resource::<bevy::diagnostic::FrameCount>()

@@ -157,8 +157,9 @@ The design history behind these changes lives in
   step through them in the view shown (from a depth view, to the next Capture's depth view),
   the capture shown, its title and its side panel staying until the next one is decoded and
   then changing at once (no "loading…" text, no layout jumping between Captures). Captures without a name are labelled by time of day and view, not by
-  their file name. The modal has zoom buttons (− Fit +), a shorter hint, and a backdrop the
-  Runs view doesn't show through. Links in notes are blue and underlined, apart from code.
+  their file name. The modal's backdrop doesn't let the Runs view show through; its gesture
+  help is behind a `?` in the bar (a popup; Esc closes it first), and it has no zoom buttons:
+  Ctrl+wheel zooms at the pointer, Ctrl+0 fits, and the bar shows the zoom while zoomed. Links in notes are blue and underlined, apart from code.
   A mouse button bound to an overlay action no longer takes the modal's drag.
 - The Runs view's run detail has a typographic hierarchy: the run's name as a heading,
   sections (Summary, Notes on the run, Captures) under rules. It lists only the notes on
@@ -190,6 +191,10 @@ The design history behind these changes lives in
   view of the Capture (`views`, next to `capture`); `game/note` takes `views`.
 
 ### Fixed
+
+- A quick capture's (F5) plain view no longer shows the overlay's "Quick capture: capturing…"
+  line: there is no line while capturing, and a line that appears during a capture starts
+  hidden.
 
 - A game whose window was closed ended its run as `"exit": "dropped without AppExit"`:
   `run.json` read the exit in `Last`, unordered with bevy's `exit_on_all_closed`, which

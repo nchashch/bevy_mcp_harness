@@ -1,3 +1,4 @@
+<html class="capture-bar">
 <div class="modal-bar">
   <p class="modal-title">{{ label }}{% if named %} ({{ stem }}){% endif %}{% if captured %} · {{ captured }}{% endif %} · {{ position }} of {{ count }}</p>
   {% for tab in tabs %}<button id="view-{{ tab.view }}" class="tab{% if tab.on %} on{% endif %}" data-on-click="harness:runs-view" data-with="{{ json(index=tab.index) }}">{{ tab.view }}</button>{% endfor %}
@@ -6,10 +7,21 @@
   <button id="capture-previous" data-on-click="harness:runs-previous">&lt; Previous</button>
   <button id="capture-next" data-on-click="harness:runs-next">Next &gt;</button>
   {% endif %}
-  <div class="row zoom">
-    <button id="zoom-out" class="step" data-on-click="harness:runs-zoom" data-with="{{ json(step=-1) }}">−</button>
-    <button id="zoom-fit" data-on-click="harness:runs-zoom" data-with="{{ json(step=0) }}">Fit</button>
-    <button id="zoom-in" class="step" data-on-click="harness:runs-zoom" data-with="{{ json(step=1) }}">+</button>
+  <!-- No zoom buttons: Ctrl+wheel zooms at the pointer, Ctrl+0 fits; the zoom shows here. -->
+  {% if zoom %}<p class="modal-zoom">{{ zoom }} %</p>{% endif %}
+  <div class="row end">
+    <button id="capture-help" class="step{% if help %} on{% endif %}" data-on-click="harness:runs-help">?</button>
     <button id="capture-close" data-on-click="harness:runs-shut">Close</button>
   </div>
 </div>
+{% if help %}
+<!-- What each gesture does, over the capture until closed (? again, Esc, or Close). -->
+<div id="capture-help-pop" class="help-pop">
+  <p class="section">Picking and moving</p>
+  {% for line in help_lines %}<p class="help-line">{{ line }}</p>{% endfor %}
+  <div class="row">
+    <button id="capture-help-close" data-on-click="harness:runs-help">Close</button>
+  </div>
+</div>
+{% endif %}
+</html>

@@ -1073,6 +1073,7 @@ fn show_notice(
     scale: Res<OverlayScale>,
     text_scale: Res<display::OverlayTextScale>,
     keys: Res<bindings::Bindings>,
+    in_flight: Option<Res<CaptureInFlight>>,
 ) {
     let scale = *scale;
     let toggle = keys
@@ -1102,6 +1103,13 @@ fn show_notice(
                 OverlayRoot,
                 Notice,
                 HarnessUi,
+                // Spawned hidden during a capture: `hide_for_capture` may already have run this
+                // frame, and the line showed in the quick capture's plain view.
+                if in_flight.is_some() {
+                    Visibility::Hidden
+                } else {
+                    Visibility::Inherited
+                },
                 GlobalZIndex(i32::MAX - 8),
                 Pickable::IGNORE,
                 Node {
@@ -1385,7 +1393,9 @@ fn quick_capture(world: &mut World) {
     let mut overlay = world.resource_mut::<Overlay>();
     overlay.capture.resume_after = paused_it;
     overlay.capture.quick = true;
-    overlay.toast = Some(("Quick capture: capturing…".to_owned(), None));
+    // No line while capturing: it would say nothing the person doesn't know, and a line on
+    // screen is one more thing that must stay out of the capture.
+    overlay.toast = None;
 }
 
 /// A capture job is done (or stopped): the quick capture's game resumed and its toast set.
