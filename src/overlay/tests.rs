@@ -4230,6 +4230,22 @@ fn a_hint_holds_still_under_the_pointer_and_copies_on_click() {
     assert_eq!(copies(&app), [text]);
     assert_eq!(copy_notices(&mut app), ["Copied to clipboard"]);
     assert!(hint_layout(&mut app).is_some(), "a click keeps it");
+    // A click anywhere off it, empty space too: gone at once, and the rest on its button
+    // doesn't bring it back until the pointer has left the button.
+    click_at(&mut app, Vec2::new(panel.max.x + 40.0, panel.max.y + 120.0));
+    assert!(
+        hint_layout(&mut app).is_none(),
+        "a click off it dismisses it"
+    );
+    let copied = copies(&app).len();
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": step.x, "y": step.y}),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    until(&mut app, "the hint again", |app| hint_layout(app).is_some());
+    assert_eq!(copies(&app).len(), copied);
     // Off it and off the button: gone after the linger.
     call(
         &mut app,

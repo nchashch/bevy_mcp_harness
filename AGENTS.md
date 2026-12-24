@@ -1145,7 +1145,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   clamped into the window), `hint.html`, an `OverlayRoot` (hidden in captures). It stays
   where it opened and takes the pointer: it stays while the pointer hasn't moved since it
   opened or is on it, and goes `HINT_LINGER_SECS` (2 s) after it is neither
-  (`hint_expired`); another button's rest replaces it, and one that went by itself shows
+  (`hint_expired`), or at once on a press off it — read from the raw `MouseButtonInput` /
+  `TouchInput` messages, since a press on empty space hits nothing and picking reports
+  none; another button's rest replaces it, and one that went by itself shows
   again only once the pointer has left its button (`Hovered::dismissed`). It is laid out
   at the window's corner and moved by its `UiTransform` (`place_hints`, before layout, at
   last frame's size; off screen until it has one: `hide_for_capture` owns every overlay

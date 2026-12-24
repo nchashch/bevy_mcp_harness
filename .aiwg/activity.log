@@ -15,3 +15,4 @@
 ## [2026-12-24 04:12] update | bevy_mcp_harness: Enter/Shift+Enter pick from the hierarchy cursor; GameFrame numbers frames by the game's clock
 ## [2026-12-24 04:30] update | bevy_mcp_harness: record/replay every input kind (gamepads, touch, cursor, gestures, IME, file drops); overlay lets go of fingers and pads
 ## [2026-12-24 05:40] update | bevy_mcp_harness: overlay Tools menu (MCP client of the game's listener), identify required per session, every MCP call recorded with its origin, run.json kind/display/participants (ADR 0023)
+## [2026-12-24 06:17] update | bevy_mcp_harness overlay: click-to-copy labels, tooltips and component printouts (one notice, flash feedback); tooltips pinned and hoverable with a 2 s linger

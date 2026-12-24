@@ -4,7 +4,8 @@
 //! ([`place`]), never off the window. It stays where it opened, so the pointer can go onto
 //! it (a click there copies its text, `copy.rs`). It stays while the pointer hasn't moved
 //! since it opened or is on it, and goes [`HINT_LINGER_SECS`] after the pointer is neither
-//! ([`hint_expired`]); another button's rest replaces it. Its text wraps at a width it is measured with (the
+//! ([`hint_expired`]), or at once on a press anywhere off it (empty space included); another
+//! button's rest replaces it. Its text wraps at a width it is measured with (the
 //! template's `max-width`, at most the window's): a width the panel only clamped afterwards
 //! left the text one line long, over the panel's edge and off the screen.
 //!
@@ -12,6 +13,9 @@
 //! resource (`HtmlTooltips`), which is the game's to set — the overlay setting it would take
 //! the game's tooltips over, or lose its own to the game's.
 
+use bevy::input::ButtonState;
+use bevy::input::mouse::MouseButtonInput;
+use bevy::input::touch::{TouchInput, TouchPhase};
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::{PointerId, PointerLocation};
 use bevy::prelude::*;
@@ -154,9 +158,24 @@ fn show_hints(
     pointers: Query<(&PointerId, &PointerLocation)>,
     assets: Res<AssetServer>,
     (scale, cameras, windows): Viewport,
+    (mut buttons, mut touches): (MessageReader<MouseButtonInput>, MessageReader<TouchInput>),
 ) {
     let now = time.elapsed_secs_f64();
     let pointer = pointer_position(&pointers);
+    // Where this frame's presses landed (logical px; a mouse press at the pointer): one off
+    // the hint dismisses it at once. Raw input, not picking: a press on empty space hits
+    // nothing, so picking reports none.
+    let mut presses: Vec<Option<Vec2>> = buttons
+        .read()
+        .filter(|press| press.state == ButtonState::Pressed)
+        .map(|_| pointer)
+        .collect();
+    presses.extend(
+        touches
+            .read()
+            .filter(|touch| touch.phase == TouchPhase::Started)
+            .map(|touch| Some(touch.position)),
+    );
     let under = hover_map.as_ref().and_then(|map| {
         map.values()
             .flat_map(|hits| hits.keys())
@@ -205,7 +224,10 @@ fn show_hints(
         let panel = (size != Vec2::ZERO)
             .then(|| Rect::from_center_size(at.translation * node.inverse_scale_factor(), size));
         let anchor = hint.pointer;
-        if hint_expired(anchor, panel, pointer, &mut hint.leaving, now) {
+        let pressed_off = presses
+            .iter()
+            .any(|at| at.zip(panel).is_none_or(|(at, panel)| !panel.contains(at)));
+        if pressed_off || hint_expired(anchor, panel, pointer, &mut hint.leaving, now) {
             hovered.dismissed = Some(hint.element);
             commands.entity(entity).despawn();
             continue;

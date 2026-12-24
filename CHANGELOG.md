@@ -280,7 +280,8 @@ The design history behind these changes lives in
   size, and the panel follows the pointer: below and right of it, left of it at the
   window's right edge, above it at the foot, never off the window. A
   tooltip stays where it opened: the pointer can go onto it, and it stays while the
-  pointer hasn't moved since it opened or is on it, going 2 s after it is neither.
+  pointer hasn't moved since it opened or is on it, going 2 s after it is neither, or at
+  once when you click anywhere off it.
 
 - **A replayed click reaches the UI**: replay now also writes the input as the window events
   picking reads, so clicks and hovers on UI and picked meshes happen in the replay too.
