@@ -3148,3 +3148,36 @@ fn ui_rows_match_by_name_and_find_skips_resource_entities() {
         "{answer}"
     );
 }
+
+/// `game/exit`'s `AppExit` is written in `Last`, in bevy's `ExitSystems` (where a closed window
+/// writes its own), so a game system after that set sees it in the frame the app ends. Written
+/// after `Last`, in the dispatch, it reached no game system at all: a game that leaves its
+/// server on exit (p19 holds the exit there) never got the chance.
+#[test]
+fn exit_game_reaches_systems_after_bevys_exit_systems() {
+    #[derive(Resource, Default)]
+    struct Seen(bool);
+    let mut app = no_render_app();
+    app.init_resource::<Seen>();
+    app.add_systems(
+        Last,
+        (|exits: Res<Messages<AppExit>>, mut seen: ResMut<Seen>| {
+            if !exits.is_empty() {
+                seen.0 = true;
+            }
+        })
+        .after(bevy::window::ExitSystems),
+    );
+    app.update();
+    crate::dispatch::run(app.world_mut(), "game/exit", None).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.world().resource::<Messages<AppExit>>().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "no AppExit");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        app.update();
+    }
+    assert!(
+        app.world().resource::<Seen>().0,
+        "the exit was written after the game's last system"
+    );
+}

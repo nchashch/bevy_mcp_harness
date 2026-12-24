@@ -211,9 +211,15 @@ pub(crate) fn install(app: &mut App) {
     app.add_systems(HarnessDispatch, process_requests.in_set(DispatchRun));
     // Taps pressed this frame (by a request, or by a step's script in `Last`) arm here; the
     // countdown starts next frame.
+    app.add_systems(HarnessDispatch, crate::brp::release_taps.after(DispatchRun));
+    // In `Last`, in bevy's `ExitSystems` — where a closed window writes its `AppExit` — so a
+    // game system ordered after that set sees this exit too, before the app ends at the end of
+    // the frame (a game that leaves its server first holds the exit there). From the dispatch,
+    // after `Last`, it reached no game system at all. One frame later than the request at
+    // most, and the exit waits `EXIT_DELAY` anyway.
     app.add_systems(
-        HarnessDispatch,
-        (crate::brp::release_taps, crate::brp::exit_when_due).after(DispatchRun),
+        Last,
+        crate::brp::exit_when_due.in_set(bevy::window::ExitSystems),
     );
 }
 

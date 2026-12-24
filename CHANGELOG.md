@@ -327,6 +327,10 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- `exit_game` writes its `AppExit` in `Last`, in bevy's
+  `ExitSystems`, where a closed window writes its own: a game system ordered after that set
+  now sees it before the app ends — to leave a server first, say. It was written after
+  `Last`, where no game system could react.
 - **A game without window input no longer panics when recording**: a dedicated server on
   `MinimalPlugins` (no `InputPlugin`/`WindowPlugin`) failed the recorder's input collection
   on its first frame ("Message not initialized"). The recorder skips input collection
