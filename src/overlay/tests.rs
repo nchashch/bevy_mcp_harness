@@ -4097,6 +4097,12 @@ fn copies(app: &App) -> Vec<String> {
         .expect("tests copy to memory")
 }
 
+fn notice_entities(app: &mut App) -> Vec<Entity> {
+    let world = app.world_mut();
+    let mut notices = world.query_filtered::<Entity, With<super::copy::CopyNotice>>();
+    notices.iter(world).collect()
+}
+
 fn copy_notices(app: &mut App) -> Vec<String> {
     let world = app.world_mut();
     let mut notices = world
@@ -4165,15 +4171,32 @@ fn clicking_a_label_copies_it_with_one_notice() {
         shown.is_some_and(|color| color != before),
         "the label flashes: {shown:?} vs {before:?}"
     );
-    // Spam: one notice still, one copy per click.
+    // Spam: one notice still, the same one (a press on the label keeps it), one copy per
+    // click.
+    let first = notice_entities(&mut app);
     for _ in 0..6 {
         click_at(&mut app, at);
     }
     assert_eq!(copies(&app).len(), 7);
     assert_eq!(copy_notices(&mut app).len(), 1, "one notice, re-armed");
-    // A button does what it does, and copies nothing.
+    assert_eq!(notice_entities(&mut app), first, "the same notice");
+    // A click on empty space: the notice goes at once.
+    let corner = element_center(&mut app, "step").unwrap() + Vec2::new(0.0, 160.0);
+    click_at(&mut app, corner);
+    assert_eq!(copies(&app).len(), 7);
+    assert!(
+        copy_notices(&mut app).is_empty(),
+        "a click off it dismisses it"
+    );
+    // Up again; a button does what it does, copies nothing, and the notice goes.
+    click_at(&mut app, at);
+    assert_eq!(copy_notices(&mut app).len(), 1);
     click(&mut app, "display");
-    assert_eq!(copies(&app).len(), 7, "{:?}", copies(&app));
+    assert_eq!(copies(&app).len(), 8, "{:?}", copies(&app));
+    assert!(
+        copy_notices(&mut app).is_empty(),
+        "a click on a button dismisses it"
+    );
     // The flash and the notice end.
     std::thread::sleep(std::time::Duration::from_secs_f64(
         super::copy::NOTICE_SECS + 0.1,

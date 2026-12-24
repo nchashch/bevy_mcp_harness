@@ -16,3 +16,5 @@
 ## [2026-12-24 04:30] update | bevy_mcp_harness: record/replay every input kind (gamepads, touch, cursor, gestures, IME, file drops); overlay lets go of fingers and pads
 ## [2026-12-24 05:40] update | bevy_mcp_harness: overlay Tools menu (MCP client of the game's listener), identify required per session, every MCP call recorded with its origin, run.json kind/display/participants (ADR 0023)
 ## [2026-12-24 06:17] update | bevy_mcp_harness overlay: click-to-copy labels, tooltips and component printouts (one notice, flash feedback); tooltips pinned and hoverable with a 2 s linger
+## [2026-12-24 07:08] update | bevy_mcp_harness overlay: a press off a tooltip dismisses it at once
+## [2026-12-24 18:35] update | bevy_mcp_harness overlay: a press off the copied element dismisses the Copied notice at once

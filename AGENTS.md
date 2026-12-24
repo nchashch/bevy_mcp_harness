@@ -1167,7 +1167,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   desktop's clipboard. Feedback: the block's `TextColor`s mix toward green for
   `FLASH_SECS` (`flash_copied`, after the build, re-reading a color a restyle wrote) and one
   `CopyNotice` ("Copied to clipboard", or the error) sits above it for `NOTICE_SECS`; a
-  click while it is up moves and re-arms it (never a second notice).
+  click while it is up moves and re-arms it (never a second notice). A press anywhere off
+  the copied element (raw mouse/touch input, as for hints) dismisses it at once; it is
+  `Pickable::IGNORE`, so the click goes on to whatever is behind it.
   Clicks in the overlay's text fields (`text_clicks.rs`): bevy_picking counts every press on
   an entity within 500 ms as the next of a multi-click wherever it lands, and Bevy's text
   input selects a word on the second, all on the third; `recount_presses` (PreUpdate, after

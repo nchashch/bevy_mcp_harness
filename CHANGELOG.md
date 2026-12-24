@@ -60,7 +60,8 @@ The design history behind these changes lives in
   clipboard, without the invisible break characters long words carry. A printout copies
   whole, its entity's name and its components as Markdown, ready for a chat, a message or
   a comment. The text flashes green and one "Copied to clipboard" notice shows above it
-  (clicking again re-arms that notice instead of adding more). The `overlay` feature now
+  (clicking again re-arms that notice instead of adding more; a click anywhere else
+  dismisses it at once and goes on to what's behind it). The `overlay` feature now
   enables Bevy's OS clipboard (`bevy_clipboard`'s `system_clipboard` and `wayland`).
 
 - **The overlay's Tools menu** (F4 → Tools…): every MCP tool the game serves, grouped as an

@@ -107,7 +107,7 @@ fn hinted(
 
 /// The pointer's position in the window (logical px): the mouse's, else the first pointer
 /// that has one.
-fn pointer_position(pointers: &Query<(&PointerId, &PointerLocation)>) -> Option<Vec2> {
+pub(crate) fn pointer_position(pointers: &Query<(&PointerId, &PointerLocation)>) -> Option<Vec2> {
     let at = |(_, location): (&PointerId, &PointerLocation)| {
         location.location.as_ref().map(|location| location.position)
     };
@@ -116,6 +116,28 @@ fn pointer_position(pointers: &Query<(&PointerId, &PointerLocation)>) -> Option<
         .find(|(id, _)| **id == PointerId::Mouse)
         .and_then(at)
         .or_else(|| pointers.iter().find_map(at))
+}
+
+/// Where this frame's presses landed (logical px): a mouse press at `pointer`, a touch
+/// where it started. Raw input, not picking: a press on empty space hits nothing, so
+/// picking reports none.
+pub(crate) fn presses(
+    pointer: Option<Vec2>,
+    buttons: &mut MessageReader<MouseButtonInput>,
+    touches: &mut MessageReader<TouchInput>,
+) -> Vec<Option<Vec2>> {
+    let mut presses: Vec<Option<Vec2>> = buttons
+        .read()
+        .filter(|press| press.state == ButtonState::Pressed)
+        .map(|_| pointer)
+        .collect();
+    presses.extend(
+        touches
+            .read()
+            .filter(|touch| touch.phase == TouchPhase::Started)
+            .map(|touch| Some(touch.position)),
+    );
+    presses
 }
 
 /// Whether a hint stays: the pointer hasn't moved since it opened, or is on it; else it
@@ -165,17 +187,7 @@ fn show_hints(
     // Where this frame's presses landed (logical px; a mouse press at the pointer): one off
     // the hint dismisses it at once. Raw input, not picking: a press on empty space hits
     // nothing, so picking reports none.
-    let mut presses: Vec<Option<Vec2>> = buttons
-        .read()
-        .filter(|press| press.state == ButtonState::Pressed)
-        .map(|_| pointer)
-        .collect();
-    presses.extend(
-        touches
-            .read()
-            .filter(|touch| touch.phase == TouchPhase::Started)
-            .map(|touch| Some(touch.position)),
-    );
+    let presses = presses(pointer, &mut buttons, &mut touches);
     let under = hover_map.as_ref().and_then(|map| {
         map.values()
             .flat_map(|hits| hits.keys())

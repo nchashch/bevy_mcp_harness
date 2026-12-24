@@ -13,10 +13,13 @@
 //! Feedback: the label's text turns green for [`FLASH_SECS`], and one "Copied to clipboard"
 //! notice shows above it for [`NOTICE_SECS`]. A click while the notice is up moves and
 //! re-arms that same notice (spamming a label never stacks notices) and flashes the label
-//! again.
+//! again. A press anywhere off the copied element dismisses the notice at once; the notice
+//! never takes the press, so the click goes on to whatever is behind it.
 
+use bevy::input::mouse::MouseButtonInput;
+use bevy::input::touch::TouchInput;
 use bevy::picking::events::PointerClick;
-use bevy::picking::pointer::PointerButton;
+use bevy::picking::pointer::{PointerButton, PointerId, PointerLocation};
 use bevy::prelude::*;
 use bevy::text::{EditableText, TextColor, TextSpan};
 use bevy::ui::widget::Text;
@@ -241,14 +244,35 @@ fn copy_on_click(
     colors: Query<&TextColor>,
     nodes: Query<(&ComputedNode, &UiGlobalTransform)>,
     mut flashes: Query<&mut CopyFlash>,
-    mut notices: Query<(&mut CopyNotice, &mut TemplateContext), Without<Hint>>,
+    mut notices: Query<(Entity, &mut CopyNotice, &mut TemplateContext), Without<Hint>>,
     (mut target, clipboard, assets): (
         ResMut<CopyTarget>,
         Option<ResMut<Clipboard>>,
         Res<AssetServer>,
     ),
+    (pointers, mut buttons, mut touches): (
+        Query<(&PointerId, &PointerLocation)>,
+        MessageReader<MouseButtonInput>,
+        MessageReader<TouchInput>,
+    ),
 ) {
     let now = time.elapsed_secs_f64();
+    // A press off what was copied dismisses the notice at once (it never takes the press:
+    // the click goes on to whatever is behind it). A press on that element keeps it, for
+    // the click to re-arm.
+    let presses = super::hints::presses(
+        super::hints::pointer_position(&pointers),
+        &mut buttons,
+        &mut touches,
+    );
+    let mut dismissed = None;
+    if let Ok((entity, notice, _)) = notices.single()
+        && presses
+            .iter()
+            .any(|at| at.is_none_or(|at| !notice.by.contains(at)))
+    {
+        dismissed = Some(entity);
+    }
     let mut clipboard = clipboard;
     let mut created: Option<Clipboard> = None;
     // One copy a frame: two clicks landing together copy the last.
@@ -262,6 +286,9 @@ fn copy_on_click(
         }
     }
     let Some((text, block, by)) = copied else {
+        if let Some(entity) = dismissed {
+            commands.entity(entity).despawn();
+        }
         return;
     };
     let outcome = if let Some(memory) = target.memory.as_mut() {
@@ -320,7 +347,8 @@ fn copy_on_click(
         })
         .unwrap_or(Rect::from_center_size(Vec2::ZERO, Vec2::ZERO));
     let until = now + NOTICE_SECS;
-    if let Ok((mut notice, mut context)) = notices.single_mut() {
+    // A copy the same frame as the press off: the notice moves to the new element.
+    if let Ok((_, mut notice, mut context)) = notices.single_mut() {
         notice.until = until;
         notice.by = by;
         if context.get("text").and_then(|t| t.as_str()) != Some(line.as_str()) {
