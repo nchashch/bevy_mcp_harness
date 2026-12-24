@@ -4,43 +4,18 @@
 </div>
 <div class="row">
   {% if paused %}
-  <button id="resume" data-hint="Resume the game. Closing the overlay resumes it too, if the overlay paused it." data-on-click="harness:resume">Resume</button>
+  <button id="resume" data-hint="Resume the game{% if key.pause_resume %} ({{ key.pause_resume }}){% endif %}. Closing the overlay resumes it too, if the overlay paused it." data-on-click="harness:resume">Resume</button>
   {% else %}
-  <button id="pause" data-hint="Pause the game; Step then runs it a frame at a time." data-on-click="harness:pause">Pause</button>
+  <button id="pause" data-hint="Pause the game{% if key.pause_resume %} ({{ key.pause_resume }}){% endif %}; Step then runs it a frame at a time." data-on-click="harness:pause">Pause</button>
   {% endif %}
-  <button id="step" data-hint="Run the paused game one frame." data-on-click="harness:step">Step</button>
+  <button id="step" data-hint="Run the paused game one frame{% if key.step %} ({{ key.step }}; hold to keep stepping){% endif %}." data-on-click="harness:step">Step</button>
   <button id="capture" data-hint="Capture this frame in every view (plain, ids, depth, …) to note on later.{% if keys.quick %} {{ keys.quick }} does it while you play, without this panel.{% endif %}" data-on-click="harness:capture">Capture</button>
   <button id="runs" data-hint="Every run, with its notes and captures: note on them, pack or replay one." data-on-click="harness:runs">Runs</button>
-  <button id="keys" data-hint="Rebind the overlay's keys: {% if keys.toggle %}{{ keys.toggle }}{% else %}none{% endif %} opens this panel, {% if keys.quick %}{{ keys.quick }}{% else %}none{% endif %} captures while you play." class="{% if keys.open %}on{% endif %}" data-on-click="harness:keys">Keys</button>
+  <button id="keys" data-hint="Rebind every key of the overlay, to taste: what opens it, quick capture, and the keys in it." class="{% if keys.open %}on{% endif %}" data-on-click="harness:keys">Keys…</button>
   <button id="display" data-hint="The overlay's UI size and text size, kept for the next start." class="{% if display.open %}on{% endif %}" data-on-click="harness:display">Display</button>
   <button id="close" data-hint="Close the overlay{% if keys.toggle %} ({{ keys.toggle }}){% endif %}; the game resumes if the overlay paused it." data-on-click="harness:close">Close</button>
 </div>
 <p class="hint">{% if keys.quick %}{{ keys.quick }} captures while you play.{% else %}Quick capture has no key: Keys binds one.{% endif %} Notes go on a capture or a run: Runs.</p>
-{% if keys.open %}
-<div class="keys">
-  {% for row in keys.rows %}
-  <p class="key-name">{{ row.name }}</p>
-  <div class="row">
-    {% for slot in row.slots %}
-    <button id="key-{{ row.id }}-{{ slot.slot }}" data-hint="Click, then press what “{{ row.name }}” should be bound to." class="key{% if slot.capturing %} on{% endif %}" data-on-click="harness:keys-set" data-with="{{ json(action=row.id, slot=slot.slot) }}">{{ slot.label }}</button>
-    {% endfor %}
-  </div>
-  {% endfor %}
-  {% if keys.capturing %}
-  <p class="hint">Press the input for “{{ keys.capturing }}”: a key (Ctrl, Shift, Alt held if you like, or one of them alone), a mouse button, the wheel or a gamepad button. Esc cancels.</p>
-  <div class="row">
-    <button id="keys-unbind" data-hint="Leave this slot without an input." data-on-click="harness:keys-unbind">Unbind</button>
-    <button id="keys-cancel" data-hint="Keep the binding as it was (Esc)." data-on-click="harness:keys-cancel">Cancel</button>
-  </div>
-  {% else %}
-  <p class="hint">Click a slot, then press what you want.</p>
-  {% endif %}
-  <div class="row">
-    <button id="keys-reset" data-hint="Back to the default keys (F4 opens the panel, F5 captures)." data-on-click="harness:keys-reset">Reset to defaults</button>
-  </div>
-  {% if keys.message %}<p class="hint">{{ keys.message }}</p>{% endif %}
-</div>
-{% endif %}
 {% if display.open %}
 <div class="display">
   <p class="key-name">UI size</p>

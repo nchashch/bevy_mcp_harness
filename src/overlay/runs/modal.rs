@@ -151,25 +151,67 @@ pub(super) fn step_view(world: &mut World, step: i32) {
     switch_view(world, next);
 }
 
-/// The gesture help behind the side panel's `?` (review U8: one line was too long for the panel).
-fn help_lines(exact: bool) -> Vec<&'static str> {
-    vec![
+/// The gesture help behind the side panel's `?` (review U8: one line was too long for the
+/// panel), with the person's keys (`key`: `Bindings::labels`); a line about an action without
+/// a key is left out.
+fn help_lines(exact: bool, key: &Value) -> Vec<String> {
+    let k = |id: &str| key[id].as_str().unwrap_or_default().to_owned();
+    let both = |a: &str, b: &str| match (k(a), k(b)) {
+        (a, b) if a.is_empty() && b.is_empty() => None,
+        (a, b) if b.is_empty() => Some(a),
+        (a, b) if a.is_empty() => Some(b),
+        (a, b) => Some(format!("{a} / {b}")),
+    };
+    let mut lines = vec![
         if exact {
             "Click picks exactly what is drawn; again at the same spot: what is behind it."
         } else {
             "Click picks what is there; again at the same spot: the one behind it."
+        }
+        .to_owned(),
+        "Shift+click adds or removes a pick. Right-click clears the picks.".to_owned(),
+        match k("fit").as_str() {
+            "" => "Ctrl+wheel zooms at the pointer.".to_owned(),
+            fit => format!("Ctrl+wheel zooms at the pointer; {fit} fits the capture again."),
         },
-        "Shift+click adds or removes a pick. Right-click clears the picks.",
-        "Ctrl+wheel zooms at the pointer; Ctrl+0 fits the capture again.",
-        "Zoomed: the wheel, or a right or middle drag, moves the capture (Shift+wheel: across).",
-        "A / D: the previous or next Capture, in the view shown. C captions it.",
-        "Tab / Shift+Tab: the Capture's next or previous view (plain, ids, depth, …).",
-        "Depth is shown with its contrast stretched (nearer is still brighter; the file is \
-         unchanged); R shows it raw.",
-        "↑ ↓ walk the hierarchy (while searching, its matches). Shift+click a row adds it.",
-        "/ searches; Enter picks the best match, Esc leaves the search.",
-        "Esc closes this help, then the capture.",
-    ]
+        "Zoomed: the wheel, or a right or middle drag, moves the capture (Shift+wheel: across)."
+            .to_owned(),
+    ];
+    if let Some(keys) = both("previous_capture", "next_capture") {
+        lines.push(format!(
+            "{keys}: the previous or next Capture, in the view shown."
+        ));
+    }
+    if !k("caption").is_empty() {
+        lines.push(format!("{} captions the Capture.", k("caption")));
+    }
+    if let Some(keys) = both("next_view", "previous_view") {
+        lines.push(format!(
+            "{keys}: the Capture's next or previous view (plain, ids, depth, …)."
+        ));
+    }
+    lines.push(match k("raw_depth").as_str() {
+        "" => "Depth is shown with its contrast stretched (nearer is still brighter; the file \
+               is unchanged)."
+            .to_owned(),
+        raw => format!(
+            "Depth is shown with its contrast stretched (nearer is still brighter; the file is \
+             unchanged); {raw} shows it raw."
+        ),
+    });
+    if let Some(keys) = both("hierarchy_up", "hierarchy_down") {
+        lines.push(format!(
+            "{keys} walk the hierarchy (while searching, its matches). Shift+click a row adds it."
+        ));
+    }
+    lines.push(match k("search").as_str() {
+        "" => "Enter in the search picks the best match, Esc leaves it.".to_owned(),
+        search => format!("{search} searches; Enter picks the best match, Esc leaves the search."),
+    });
+    lines.push(
+        "Esc closes this help, then the capture. Keys… in the panel rebinds them.".to_owned(),
+    );
+    lines
 }
 
 /// The closest zoom (× the fitted size), and each wheel notch's factor.
@@ -793,7 +835,15 @@ fn escape_closes_the_modal(
     mut view: ResMut<RunsView>,
     dialogs: Res<crate::overlay::dialogs::Dialogs>,
     mut overlay: ResMut<crate::overlay::Overlay>,
+    bindings: Res<crate::overlay::bindings::Bindings>,
+    binding: Res<crate::overlay::bindings::BindState>,
 ) {
+    use crate::overlay::bindings::Bound;
+    // The Keys menu over everything takes every key.
+    if binding.open {
+        keys.clear();
+        return;
+    }
     // The filter field focused before these keys: ← → move its caret, Esc leaves it, Enter
     // picks the best match; ↑ ↓ still walk (the matches).
     let typing = view
@@ -802,37 +852,45 @@ fn escape_closes_the_modal(
         .is_some_and(|enlarged| enlarged.filter_focused);
     let (mut escape, mut fit_key, mut step, mut walk, mut enter) = (false, false, 0, 0, false);
     let mut views = 0;
-    // Letters are the left hand's while the right is on the mouse; never while typing (the
-    // search field; a dialog's keys are its own, below) or with Ctrl (its own shortcuts).
-    let letters = !typing && !held.0.pressed(Key::Control);
-    let (mut caption, mut raw, mut search) = (false, false, false);
+    // The keys are the person's (the Keys menu, `bindings.rs`); by default the left hand's
+    // letters while the right is on the mouse: A / D step through the run's Captures
+    // (review_0003 U6 had ← →), C captions, R shows depth raw, Tab / Shift+Tab step views,
+    // `/` searches (its own press reaches no field: the focus moves after text input read
+    // this frame's keys), ↑ ↓ walk the outliner, Ctrl+0 fits, ? shows the help. A key that
+    // types text is the search field's while it has the focus (`typing`).
+    let (mut caption, mut raw, mut search, mut help) = (false, false, false, false);
+    let pressed = |bound: Bound, key: &bevy::input::keyboard::KeyboardInput| {
+        bindings.pressed(bound, key, &held.0, typing)
+    };
     for key in keys.read() {
         if key.state != bevy::input::ButtonState::Pressed {
             continue;
         }
         escape |= key.key_code == KeyCode::Escape;
-        // `/` searches (by the character, whatever the layout puts it on; its own press
-        // reaches no field: the focus moves after text input read this frame's keys).
-        search |= letters && key.logical_key == Key::Character("/".into());
         enter |= typing && matches!(key.key_code, KeyCode::Enter | KeyCode::NumpadEnter);
-        // A / D step through the run's Captures (review_0003 U6 had ← →), C captions this
-        // one, R shows a depth view raw or with its contrast stretched.
-        match key.key_code {
-            KeyCode::KeyA if letters => step = -1,
-            KeyCode::KeyD if letters => step = 1,
-            KeyCode::KeyC if letters => caption = true,
-            KeyCode::KeyR if letters => raw = true,
-            // Tab / Shift+Tab: the Capture's next / previous view.
-            KeyCode::Tab if !typing => {
-                views = if held.0.pressed(Key::Shift) { -1 } else { 1 };
-            }
-            // ↑ ↓ walk the outliner's rows.
-            KeyCode::ArrowUp => walk = -1,
-            KeyCode::ArrowDown => walk = 1,
-            _ => {}
+        search |= pressed(Bound::Search, key);
+        if pressed(Bound::PreviousCapture, key) {
+            step = -1;
         }
-        fit_key |= held.0.pressed(Key::Control)
-            && (key.key_code == KeyCode::Digit0 || key.key_code == KeyCode::Numpad0);
+        if pressed(Bound::NextCapture, key) {
+            step = 1;
+        }
+        caption |= pressed(Bound::Caption, key);
+        raw |= pressed(Bound::RawDepth, key);
+        help |= pressed(Bound::Help, key);
+        if pressed(Bound::NextView, key) {
+            views = 1;
+        }
+        if pressed(Bound::PreviousView, key) {
+            views = -1;
+        }
+        if pressed(Bound::WalkUp, key) {
+            walk = -1;
+        }
+        if pressed(Bound::WalkDown, key) {
+            walk = 1;
+        }
+        fit_key |= pressed(Bound::Fit, key);
     }
     // Ctrl+0: back to the fitted view.
     // Linking (the editor stepped aside) picks as the modal does: its picking keys work; the
@@ -857,6 +915,11 @@ fn escape_closes_the_modal(
         overlay
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::RenameCapture));
+    }
+    if help && view.enlarged.is_some() && !dialogs.any_open() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::Help));
     }
     if search && view.enlarged.is_some() && picking {
         overlay
@@ -1454,7 +1517,7 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         // A depth view: its contrast is stretched for showing, unless shown raw (R).
         "depth": enlarged.loaded.as_ref().is_some_and(|loaded| loaded.depth),
         "raw_depth": view.raw_depth,
-        "help_lines": help_lines(enlarged.loaded.as_ref().is_some_and(|l| l.ids.is_some())),
+        "exact": enlarged.loaded.as_ref().is_some_and(|l| l.ids.is_some()),
     });
     let notes: Vec<&Value> = notes_on(view, &file).collect();
     let listed: Vec<Value> = notes
@@ -1551,6 +1614,7 @@ fn update_contexts(
     scrollbars: Res<crate::overlay::scroll::Scrollbars>,
     mut bars: Query<&mut TemplateContext, (With<ModalBar>, Without<ModalNote>)>,
     mut notes: Query<&mut TemplateContext, (With<ModalNote>, Without<ModalBar>)>,
+    keys: Res<crate::overlay::bindings::Bindings>,
 ) {
     // While the next capture decodes (a few frames), the bar and the side panel keep showing
     // the last one, then change with the image at once: shown in between, the panel lost its
@@ -1562,9 +1626,15 @@ fn update_contexts(
     if loading && notes.iter().any(|context| !context.0.is_empty()) {
         return;
     }
-    let Some((bar, mut note)) = contexts(&view) else {
+    let Some((mut bar, mut note)) = contexts(&view) else {
         return;
     };
+    bar["key"] = keys.labels().clone();
+    bar["help_lines"] = json!(help_lines(
+        bar["exact"].as_bool().unwrap_or(false),
+        keys.labels()
+    ));
+    note["key"] = keys.labels().clone();
     note["scroll"] = json!({
         "capture-notes": scrollbars.states.get("capture-notes").copied().unwrap_or_default(),
         "capture-outline": scrollbars.states.get("capture-outline").copied().unwrap_or_default(),
@@ -2243,7 +2313,11 @@ fn outliner_selection(enlarged: &Enlarged) -> Option<u64> {
 #[cfg(test)]
 pub(in crate::overlay) fn modal_state(world: &mut World) -> Option<Value> {
     let view = world.resource::<RunsView>();
-    let (bar, note) = contexts(view)?;
+    let (mut bar, note) = contexts(view)?;
+    let labels = world
+        .resource::<crate::overlay::bindings::Bindings>()
+        .labels();
+    bar["help_lines"] = json!(help_lines(bar["exact"].as_bool().unwrap_or(false), labels));
     let picked: Vec<&str> = view
         .enlarged
         .as_ref()?

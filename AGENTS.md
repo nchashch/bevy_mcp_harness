@@ -343,14 +343,19 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   `recording/`), `Replay { dir }`.
 - `overlay_scale: f32` (feature `overlay`, default 1, clamped 0.5–4): the playtest
   overlay's starting size, on top of the window's scale factor; the person's own UI and text
-  size from the overlay's Display section (kept in `overlay_display.json` beside the
-  bindings file) win over it at the next start.
+  size from the overlay's Display section (kept in the settings file's `[display]`,
+  `OverlayBindings::file`) win over it at the next start.
 - `overlay_bindings: OverlayBindings` (feature `overlay`): what opens the overlay (`toggle`,
   default `F4`) and takes a quick capture (`quick_capture`, default `F5`), as strings —
   `"Shift+F5"`, `"Q"`, `"Mouse:Back"`, `"Wheel:Down"`, `"Gamepad:Select"` — two per action;
-  and `file` (default `mcp_harness/overlay_bindings.json` under the working directory),
-  where the person's own bindings are kept, which win over the config at the next start
-  (Reset to defaults deletes it). Test apps set `file: None`.
+  and `file` (default `assets/bevy_mcp_harness.toml` under the working directory): the
+  overlay's settings file (`overlay/settings.rs`), TOML, a table per menu — `[keys]` (every
+  action's inputs, by id) and `[display]` (`ui_scale`, `text_scale`) — each menu rewriting
+  only its own and keeping the rest (hand edits too); what is in it wins over the config at
+  the next start, a menu's Reset removes its table. Files over 256 KiB or not TOML read as
+  empty (warned). The unreleased `mcp_harness/overlay_bindings.json` /
+  `overlay_display.json` are read once while the default file doesn't exist. Test apps set
+  `file: None`.
 - Feature `playtest` = `overlay` (+ `record`) + `render_debug`; not the physics view, which
   builds avian3d into the game at the game's precision — an avian3d game adds
   `physics_debug` (f32) or `physics_debug_f64` alongside.
@@ -827,7 +832,19 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   a modifier alone, a mouse button but `Left` (the overlay's click), a wheel direction (one
   action per turn: events under 0.3 s apart are one), a gamepad button (pressed from 0.75,
   released under 0.65, as `GamepadSettings`' defaults). `Escape` isn't bindable (it cancels
-  and closes dialogs). The Keys section sets them like a game's options: click a slot, and
+  and closes dialogs). Those two are the global actions; the rest of `bindings::Bound` (18 in
+  all: pause/resume, step, note, the capture modal's and the note editor's keys) act only in
+  the open overlay and take keys only (a mouse button or the wheel there is the overlay's own
+  gesture; binding one is refused with a message). `intercept` looks up only the global ones;
+  the others reach their handlers (`overlay_keys` in `mod.rs`, `escape_closes_the_modal`,
+  `dialog_keys`), which ask `Bindings::pressed(bound, key, held, typing)`: exactly the
+  modifiers bound, a repeat only for actions that repeat (step, Capture/view steps, walking),
+  and a text-typing key left to a focused field unless the binding holds Ctrl/Alt/Super.
+  `Bindings::labels()` (cached, `"A"`, `"Ctrl+0 or Ctrl+Numpad0"`) is every overlay
+  template's `key`, which the hints and the capture's help (`help_lines`) read. The Keys
+  menu is a modal (`keys.html`, `update_keys_menu`: a dimmed root over the window, its list
+  scrolling, grouped by where the keys act; Esc closes it, the modal's keys wait while it is
+  open). It sets them like a game's options: click a slot, and
   the next input is bound (a modifier alone on its release; the left button stays a click,
   so Cancel and Unbind work); an input bound elsewhere moves, the overlay's last toggle
   can't be removed (a file without one gets the default back). Modifiers are tracked from the
@@ -1128,9 +1145,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   registry and `AssetServer::reload`s it, so bevy_markup restyles every overlay template in
   place; `place_panels` re-reads the scale each frame (the controls column and the Runs
   view's insets). Dialogs and the capture modal size at spawn — they cover the window, so the
-  controls can't change it under them. Kept in `overlay_display.json` beside
-  `OverlayBindings::file` (none in tests: they set that file to `None`); Reset goes back to
-  the config's UI size and 100 % text and removes the file.
+  controls can't change it under them. Kept in the settings file's `[display]`
+  (`OverlayBindings::file`; none in tests: they set that file to `None`); Reset goes back to
+  the config's UI size and 100 % text and removes the table.
 
 ## Known limitations
 
@@ -1141,7 +1158,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   own bindings, e.g. a gamepad's, which the overlay doesn't empty) on a focused panel element
   can be read before the rename. By default it takes F4 (bevy_dev_tools has F1–F3) and F5 (many games'
   quicksave), which a game that binds them no longer sees — rebind them (`overlay_bindings`,
-  the Keys section) when a game needs them. In a window the overlay vanishes for the frames a capture takes.
+  the Keys… menu) when a game needs them. In a window the overlay vanishes for the frames a capture takes.
   A window the compositor hides (another desktop, minimized, covered) is throttled to about
   one frame a second (seen under XWayland), so an agent driving a hidden window waits. Whether an
   `<img src>` in the panel can show a game asset (the default source) is untested.

@@ -44,7 +44,7 @@
 
     <div class="section-bar">
       <p class="section">Notes on the run ({{ detail.notes_count }})</p>
-      <button id="run-note-write" data-hint="A note on this run, for the agent (N)." data-on-click="harness:runs-write-run-note">Write a note…</button>
+      <button id="run-note-write" data-hint="A note on this run, for the agent{% if key.note %} ({{ key.note }}){% endif %}." data-on-click="harness:runs-write-run-note">Write a note…</button>
     </div>
     {% for note in detail.notes %}
     <div class="note">

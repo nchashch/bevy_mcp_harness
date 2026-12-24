@@ -2,13 +2,13 @@
      one (← →). Three equal slots, so the views stay centred with or without the arrows. -->
 <div class="capture-nav">
   <div class="nav-slot nav-start">
-    {% if more %}<button id="capture-previous" data-hint="The previous Capture, in this view (A)." class="square" data-on-click="harness:runs-previous">&lt;</button>{% endif %}
+    {% if more %}<button id="capture-previous" data-hint="The previous Capture, in this view{% if key.previous_capture %} ({{ key.previous_capture }}){% endif %}." class="square" data-on-click="harness:runs-previous">&lt;</button>{% endif %}
   </div>
   <div class="nav-slot nav-middle">
-    {% for tab in tabs %}<button id="view-{{ tab.view }}" data-hint="This Capture's {{ tab.view }} view (Tab / Shift+Tab step through the views)." class="tab{% if tab.on %} on{% endif %}" data-on-click="harness:runs-view" data-with="{{ json(index=tab.index) }}">{{ tab.view }}</button>{% endfor %}
+    {% for tab in tabs %}<button id="view-{{ tab.view }}" data-hint="This Capture's {{ tab.view }} view {% if key.next_view %}({{ key.next_view }} / {{ key.previous_view }} step through the views){% endif %}." class="tab{% if tab.on %} on{% endif %}" data-on-click="harness:runs-view" data-with="{{ json(index=tab.index) }}">{{ tab.view }}</button>{% endfor %}
   </div>
   <div class="nav-slot nav-end">
-    {% if depth %}<button id="depth-raw" data-hint="Show the depth as captured, not contrast-stretched (R). The file is never changed." class="tab{% if raw_depth %} on{% endif %}" data-on-click="harness:runs-raw-depth">raw depth</button>{% endif %}
-    {% if more %}<button id="capture-next" data-hint="The next Capture, in this view (D)." class="square" data-on-click="harness:runs-next">&gt;</button>{% endif %}
+    {% if depth %}<button id="depth-raw" data-hint="Show the depth as captured, not contrast-stretched{% if key.raw_depth %} ({{ key.raw_depth }}){% endif %}. The file is never changed." class="tab{% if raw_depth %} on{% endif %}" data-on-click="harness:runs-raw-depth">raw depth</button>{% endif %}
+    {% if more %}<button id="capture-next" data-hint="The next Capture, in this view{% if key.next_capture %} ({{ key.next_capture }}){% endif %}." class="square" data-on-click="harness:runs-next">&gt;</button>{% endif %}
   </div>
 </div>

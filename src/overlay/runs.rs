@@ -1129,6 +1129,7 @@ fn update_context(
     view: Res<RunsView>,
     scrollbars: Res<super::scroll::Scrollbars>,
     mut ui: Query<&mut TemplateContext, With<RunsUi>>,
+    keys: Res<super::bindings::Bindings>,
 ) {
     let Ok(mut context) = ui.single_mut() else {
         return;
@@ -1144,6 +1145,7 @@ fn update_context(
     }
     value["scroll"] = scroll;
     value["narrow"] = json!(view.narrow);
+    value["key"] = keys.labels().clone();
     let next = TemplateContext::from_serialize(&value);
     if context.0 != next.0 {
         *context = next;

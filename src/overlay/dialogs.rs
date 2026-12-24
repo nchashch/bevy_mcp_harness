@@ -245,7 +245,12 @@ fn despawn<T: Component>(world: &mut World) {
 }
 
 /// A dialog's root: the whole window, dimmed; `centered` puts its panel in the middle.
-fn spawn_root(world: &mut World, marker: impl Component, z: i32, centered: bool) -> Entity {
+pub(super) fn spawn_root(
+    world: &mut World,
+    marker: impl Component,
+    z: i32,
+    centered: bool,
+) -> Entity {
     let scale = *world.resource::<OverlayScale>();
     world
         .spawn((
@@ -514,34 +519,40 @@ impl DialogFields<'_, '_> {
 /// `ButtonInput<KeyCode>`, not the messages or the logical keys.
 fn dialog_keys(
     mut keys: MessageReader<KeyboardInput>,
-    logical: Res<super::OverlayKeys>,
+    (logical, bindings): (Res<super::OverlayKeys>, Res<super::bindings::Bindings>),
     focus: Option<Res<bevy::input_focus::InputFocus>>,
     dialogs: Res<Dialogs>,
     ui: DialogFields,
     runs: Res<super::runs::RunsView>,
     mut overlay: ResMut<Overlay>,
 ) {
-    let pressed: Vec<(KeyCode, Key)> = keys
+    use super::bindings::Bound;
+    let pressed: Vec<(Key, bool, bool)> = keys
         .read()
         .filter(|key| key.state == ButtonState::Pressed)
-        .map(|key| (key.key_code, key.logical_key.clone()))
+        .map(|key| {
+            // Typing in a field doesn't matter here: the editor's keys hold Ctrl by default,
+            // and one bound to a bare key is still the editor's (it has no other use there).
+            let link = bindings.pressed(Bound::Link, key, &logical.0, false);
+            let add = bindings.pressed(Bound::AddNote, key, &logical.0, false);
+            (key.logical_key.clone(), link, add)
+        })
         .collect();
     if pressed.is_empty() || !dialogs.any_open() {
         return;
     }
     let focused = focus.and_then(|focus| focus.get());
     let field = |id: &str, editor: bool| focused.is_some() && ui.element(id, editor) == focused;
-    let modified = logical.0.pressed(Key::Control) || logical.0.pressed(Key::Super);
     // The capture modal's search has the focus while linking: Esc is the search's.
     let searching = runs.searching();
     let can_link = dialogs
         .editor
         .as_ref()
         .is_some_and(|editor| editor.subject == Subject::Capture);
-    for (code, key) in pressed {
-        // Ctrl+R ("reference": the left hand's, the right picks with the mouse): Link… in the
-        // editor; while linking, Insert. By the key's place, as Ctrl changes the character.
-        if code == KeyCode::KeyR && logical.0.pressed(Key::Control) && can_link {
+    for (key, link, add) in pressed {
+        // Ctrl+R by default ("reference": the left hand's, the right picks with the mouse):
+        // Link… in the editor; while linking, Insert.
+        if link && can_link {
             overlay.actions.push(Action::Dialog(if dialogs.linking() {
                 DialogAction::InsertLinks
             } else {
@@ -554,7 +565,13 @@ fn dialog_keys(
             Key::Escape if dialogs.linking() && searching => continue,
             Key::Escape if dialogs.linking() => DialogAction::StopLinking,
             Key::Escape if dialogs.editor.is_some() => DialogAction::Close,
-            Key::Enter if modified && field("editor-text", true) => DialogAction::Add,
+            _ if add
+                && dialogs.rename.is_none()
+                && dialogs.editor.is_some()
+                && !dialogs.linking() =>
+            {
+                DialogAction::Add
+            }
             Key::Enter if field("rename-field", false) => DialogAction::RenameSave(
                 ui.text(focused)
                     .map(|text| text.trim().to_owned())
@@ -602,6 +619,7 @@ fn update_dialogs(
     viewport: super::OverlayViewport,
     ui: DialogFields,
     mut contexts: Query<(&mut TemplateContext, Has<EditorUi>), DialogRoot>,
+    keys: Res<super::bindings::Bindings>,
 ) {
     let typed = ui.text(ui.element("editor-text", true));
     if let Some(editor) = dialogs.editor.as_mut()
@@ -652,7 +670,9 @@ fn update_dialogs(
         let Some(value) = (if is_editor { &editor } else { &rename }) else {
             continue;
         };
-        let next = TemplateContext::from_serialize(value);
+        let mut value = value.clone();
+        value["key"] = keys.labels().clone();
+        let next = TemplateContext::from_serialize(&value);
         if context.0 != next.0 {
             *context = next;
         }

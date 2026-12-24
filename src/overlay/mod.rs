@@ -46,6 +46,7 @@ mod hints;
 mod markdown;
 mod runs;
 mod scroll;
+mod settings;
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -392,10 +393,11 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     embedded_asset!(app, "capture_note.html");
     embedded_asset!(app, "capture_nav.html");
     embedded_asset!(app, "hint.html");
+    embedded_asset!(app, "keys.html");
     embedded_asset!(app, "overlay.css");
     // The person's sizes (the Display section) if saved, else the config's; the stylesheet at
     // them replaces, at the same embedded path, what `embedded_asset!` put there.
-    let (scale, text, display) = display::load(scale, display::file_beside(keys.file.as_deref()));
+    let (scale, text, display) = display::load(scale, keys.file.clone());
     display::write_stylesheet(app.world(), scale, text);
     app.insert_resource(scale)
         .insert_resource(text)
@@ -437,7 +439,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
                     .after(bevy::picking::PickingSystems::Last),
             ),
         )
-        .add_systems(Update, (read_signals, note_key))
+        .add_systems(Update, (read_signals, overlay_keys))
         .add_systems(
             PostUpdate,
             (
@@ -456,40 +458,58 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     runs::install(app);
     dialogs::install(app);
     hints::install(app);
+    app.add_systems(Update, bindings::escape_closes_the_menu)
+        .add_systems(
+            PostUpdate,
+            bindings::update_keys_menu
+                .after(scroll::ScrollbarsMeasured)
+                .before(bevy_markup::prelude::HtmlUiSystems::Render),
+        );
 }
 
-/// N writes a note on what the open overlay shows (`RunsAction::WriteNote`): in every mode,
-/// never while a text field has the focus, a dialog is open, the Keys section waits for an
-/// input, or Ctrl / Alt / Super is held.
-fn note_key(
+/// The open overlay's own keys that act everywhere in it (`bindings::Bound`, rebindable):
+/// write a note on what it shows (`RunsAction::WriteNote`; N), pause or resume the game
+/// (Space), step a frame (`.`). Never while a text field has the focus (unless the key holds
+/// Ctrl, Alt or Super), a dialog or the Keys menu is open, or the Keys menu waits for an input.
+fn overlay_keys(
     mut keys: MessageReader<KeyboardInput>,
     held: Res<OverlayKeys>,
     mut overlay: ResMut<Overlay>,
     dialogs: Res<dialogs::Dialogs>,
-    binding: Res<bindings::BindState>,
-    focus: Option<Res<bevy::input_focus::InputFocus>>,
-    elements: Query<&bevy_markup::prelude::HtmlElement>,
+    (bindings, binding): (Res<bindings::Bindings>, Res<bindings::BindState>),
+    time: Option<Res<Time<Virtual>>>,
+    (focus, elements): (
+        Option<Res<bevy::input_focus::InputFocus>>,
+        Query<&bevy_markup::prelude::HtmlElement>,
+    ),
 ) {
-    let pressed = keys
-        .read()
-        .any(|key| key.state == ButtonState::Pressed && key.key_code == KeyCode::KeyN);
+    use bindings::Bound;
     let typing = focus
         .and_then(|focus| focus.get())
         .and_then(|entity| elements.get(entity).ok())
         .is_some_and(|element| matches!(element.tag.as_str(), "input" | "textarea"));
-    let modified = [Key::Control, Key::Alt, Key::Super]
-        .iter()
-        .any(|key| held.0.pressed(key.clone()));
-    if pressed
-        && overlay.open
-        && !typing
-        && !modified
-        && !dialogs.any_open()
-        && !binding.capturing()
-    {
-        overlay
-            .actions
-            .push(Action::Runs(runs::RunsAction::WriteNote));
+    let quiet = !overlay.open || dialogs.any_open() || binding.open || binding.capturing();
+    for key in keys.read() {
+        if quiet {
+            continue;
+        }
+        let pressed = |bound| bindings.pressed(bound, key, &held.0, typing);
+        if pressed(Bound::Note) {
+            overlay
+                .actions
+                .push(Action::Runs(runs::RunsAction::WriteNote));
+        }
+        if pressed(Bound::PauseResume) {
+            let paused = time.as_ref().is_some_and(|time| time.is_paused());
+            overlay.actions.push(if paused {
+                Action::Resume
+            } else {
+                Action::Pause
+            });
+        }
+        if pressed(Bound::Step) {
+            overlay.actions.push(Action::Step);
+        }
     }
 }
 
@@ -1036,6 +1056,7 @@ fn update_controls(
         "windowed": offscreen.is_none(),
         "blackout": blackout.is_some_and(|b| b.0),
         "keys": bindings::context(&keys, &key_state),
+        "key": keys.labels(),
         "display": display::context(&sizes.0, *sizes.1, *sizes.2),
     }));
     if context.0 != next.0 {

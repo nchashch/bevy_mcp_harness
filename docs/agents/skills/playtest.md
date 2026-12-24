@@ -874,8 +874,9 @@ reports go in the agent-facing area only. **[p19]** enforces this as
 
 A game built with the `overlay` feature (or `playtest`, which adds the render debug views to
 its Capture) has a playtest overlay a person opens with **F4** (F4 and F5 are defaults the
-person can rebind, in its Keys section, to other keys, mouse buttons, the wheel or a gamepad
-button; the overlay's hints name the current ones):
+person can rebind, in its Keys… menu, to other keys, mouse buttons, the wheel or a gamepad
+button — the menu rebinds every key the overlay has, kept in `assets/bevy_mcp_harness.toml`;
+the overlay's hints name the current ones):
 it pauses the game, and the person can step frames, capture every debug view at once (F5
 does that while they play, without opening it) and, in its Runs view, write you notes on
 the run or on a capture — picking things in the capture (an editor with a Markdown preview;

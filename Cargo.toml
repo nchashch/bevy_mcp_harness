@@ -78,6 +78,7 @@ overlay = [
     "dep:tar",
     "dep:zstd",
     "dep:nucleo-matcher",
+    "dep:toml",
 ]
 # A person's playtest in one flag: the overlay, recording, and the render debug views (depth,
 # normals, wireframe, …) its Capture takes. The physics view stays separate: it builds avian3d
@@ -111,6 +112,8 @@ pulldown-cmark = { version = "0.13.5", default-features = false, features = ["ht
 tar = { version = "0.4", optional = true, default-features = false }
 # The capture modal's fuzzy entity search (Helix's matcher; `overlay/runs/search.rs`).
 nucleo-matcher = { version = "0.3.1", optional = true }
+# The overlay's settings file (keys, sizes): already in the tree through Bevy's shaders.
+toml = { version = "1.2", optional = true }
 zstd = { version = "0.14", optional = true, default-features = false, features = ["zstdmt"] }
 # At least 3.15: older versions' Streamable HTTP server caches tool schemas without a bound
 # (RUSTSEC-2026-0461). 3.15 is what the harness is tested with.

@@ -644,6 +644,96 @@ fn f5_is_a_quick_capture() {
     );
 }
 
+/// Every key is the person's: the Keys menu (a modal) rebinds Step from `.` to E, kept in the
+/// settings file; the hints follow; Esc closes the menu; then E steps the paused game and `.`
+/// does nothing.
+#[test]
+fn every_key_is_rebound_in_the_keys_menu() {
+    let dir = crate::brp::tests::test_run_dir();
+    let file = dir.join("settings.toml");
+    let kept = file.clone();
+    let mut app = crate::brp::tests::no_render_app_with(move |config| {
+        config.overlay_bindings.file = Some(kept);
+    });
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "keys").is_some()
+    });
+    let virtual_time = |app: &mut App| app.world().resource::<Time<Virtual>>().elapsed();
+    let still = virtual_time(&mut app);
+    press_key(&mut app, "Period");
+    frames(&mut app, 3);
+    assert!(virtual_time(&mut app) > still, ". steps by default");
+
+    click(&mut app, "keys");
+    until(&mut app, "the Keys menu", |app| {
+        element_center(app, "key-step-0").is_some() && element_center(app, "keys-close").is_some()
+    });
+    click(&mut app, "key-step-0");
+    until(&mut app, "waiting for a key", |app| {
+        element_center(app, "keys-cancel").is_some()
+    });
+    press_key(&mut app, "KeyE");
+    until(&mut app, "bound", |app| {
+        element_center(app, "keys-cancel").is_none()
+    });
+    let labels = app
+        .world()
+        .resource::<super::bindings::Bindings>()
+        .labels()
+        .clone();
+    assert_eq!(labels["step"], "E");
+    let saved: toml::Table = std::fs::read_to_string(&file).unwrap().parse().unwrap();
+    assert_eq!(
+        saved["keys"]["step"].as_array().map(|list| list.len()),
+        Some(1)
+    );
+    assert_eq!(saved["keys"]["step"][0].as_str(), Some("KeyE"));
+    // The controls' hints read the labels (`key.step`).
+    let controls_key = |app: &mut App| {
+        let world = app.world_mut();
+        let mut q =
+            world.query_filtered::<&bevy_markup::prelude::TemplateContext, With<super::Controls>>();
+        q.iter(world)
+            .next()
+            .and_then(|context| context.get("key"))
+            .and_then(|key| key.get("step").and_then(|s| s.as_str().map(str::to_owned)))
+    };
+    until(&mut app, "the hint's key", |app| {
+        controls_key(app).as_deref() == Some("E")
+    });
+
+    press_key(&mut app, "Escape");
+    until(&mut app, "the menu closed", |app| {
+        element_center(app, "keys-close").is_none()
+    });
+    assert!(
+        app.world().resource::<Overlay>().open,
+        "Esc closed only the menu"
+    );
+    frames(&mut app, 3);
+    let still = virtual_time(&mut app);
+    press_key(&mut app, "Period");
+    frames(&mut app, 3);
+    assert_eq!(virtual_time(&mut app), still, ". no longer steps");
+    press_key(&mut app, "KeyE");
+    frames(&mut app, 3);
+    assert!(virtual_time(&mut app) > still, "E steps");
+    drop(app);
+
+    // The next start reads it back.
+    let kept = file.clone();
+    let app = crate::brp::tests::no_render_app_with(move |config| {
+        config.overlay_bindings.file = Some(kept);
+    });
+    assert_eq!(
+        app.world().resource::<super::bindings::Bindings>().labels()["step"],
+        "E"
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A person rebinds in the overlay: Keys, a slot, then the input — here a gamepad button,
 /// from the agent's virtual pad (the same raw events bevy_gilrs writes). Bound, it takes a
 /// quick capture with the overlay closed, and the game never sees the button.
@@ -655,7 +745,7 @@ fn a_gamepad_button_bound_in_the_overlay_takes_a_quick_capture() {
         element_center(app, "keys").is_some()
     });
     click(&mut app, "keys");
-    until(&mut app, "the Keys section", |app| {
+    until(&mut app, "the Keys menu", |app| {
         element_center(app, "key-quick_capture-1").is_some()
     });
     click(&mut app, "key-quick_capture-1");
@@ -867,8 +957,8 @@ fn scale_css_scales_every_px_length_and_nothing_else() {
 fn the_display_section_sizes_the_overlay_live_and_keeps_it() {
     let dir = crate::brp::tests::test_run_dir();
     std::fs::create_dir_all(&dir).unwrap();
-    let bindings = dir.join("overlay_bindings.json");
-    let saved = dir.join("overlay_display.json");
+    let saved = dir.join("settings.toml");
+    let bindings = saved.clone();
     let app_with_files = || {
         let bindings = bindings.clone();
         crate::brp::tests::no_render_app_with(move |config| {
@@ -938,9 +1028,12 @@ fn the_display_section_sizes_the_overlay_live_and_keeps_it() {
     until(&mut app, "the text at 150 % of that", |app| {
         measure(app).1 == 31.5
     });
-    let file: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(&saved).expect("kept")).unwrap();
-    assert_eq!(file, json!({"ui_scale": 1.5, "text_scale": 1.5}));
+    let file: toml::Table = std::fs::read_to_string(&saved)
+        .expect("kept")
+        .parse()
+        .unwrap();
+    assert_eq!(file["display"]["ui_scale"].as_float(), Some(1.5));
+    assert_eq!(file["display"]["text_scale"].as_float(), Some(1.5));
     drop(app);
 
     // The next start: the kept sizes, over the config's 100 %.
@@ -949,7 +1042,11 @@ fn the_display_section_sizes_the_overlay_live_and_keeps_it() {
     until(&mut app, "the kept sizes", |app| measure(app).1 == 31.5);
     press(&mut app, "display-reset", 1);
     until(&mut app, "back to 100 %", |app| measure(app).1 == 14.0);
-    assert!(!saved.exists(), "Reset removes the file");
+    let file: toml::Table = std::fs::read_to_string(&saved)
+        .unwrap_or_default()
+        .parse()
+        .unwrap();
+    assert!(file.get("display").is_none(), "Reset removes the sizes");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

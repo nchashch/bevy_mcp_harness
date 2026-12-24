@@ -698,16 +698,59 @@ input {
 }
 
 /* The Keys section: each action's name over its two slots. */
-.keys {
-  margin-top: 6px;
+/* The Keys menu: a panel in the middle of the dimmed window, its list scrolling. */
+.keys-panel {
+  background-color: #14161c;
+  border-width: 1px;
+  border-color: #3a3f4b;
+  border-radius: 6px;
+  padding: 12px;
+  gap: 8px;
 }
 
-.key-name {
-  margin-top: 4px;
+.keys-head {
+  flex-direction: row;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.keys-pane {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+}
+
+.keys-list {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: scroll;
+  gap: 4px;
+}
+
+.key-group {
+  color: #f0b429;
+  font-weight: bold;
+  margin-top: 8px;
+}
+
+.key-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.key-row .key-name {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 0;
 }
 
 button.key {
-  min-width: 96px;
+  width: 150px;
 }
 
 /* The Display section: UI and text size, − amount +. */

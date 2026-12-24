@@ -65,8 +65,14 @@ The design history behind these changes lives in
 - **Rebindable overlay keys**: what opens the overlay and takes a quick capture (F4 and F5
   by default) is `McpHarnessConfig::overlay_bindings` (`OverlayBindings`, `--overlay-key`,
   `--quick-capture-key`) — keys with modifiers, mouse buttons, wheel directions, gamepad
-  buttons, two per action — and the person rebinds them in the overlay's Keys section; what
-  they set is kept in `mcp_harness/overlay_bindings.json`.
+  buttons, two per action. The overlay's **Keys…** menu (a modal over the window) rebinds
+  every key the overlay has, to taste: these two, and the keys in it — Space pauses or
+  resumes, `.` steps a frame (held, it keeps stepping), N writes a note, and in a capture
+  A / D, Tab / Shift+Tab, C, R, `/`, ↑ ↓, Ctrl+0 and `?`; in the note editor Ctrl+Enter and
+  Ctrl+R. The hints and the capture's help name the keys as bound.
+- **Overlay settings file**: what the person sets in the Keys and Display menus is kept in
+  `assets/bevy_mcp_harness.toml` (`OverlayBindings::file`), one table each (`[keys]`,
+  `[display]`), readable and editable by hand; it wins over the config at the next start.
 - **Black screen during captures** (accessibility), on by default:
   `McpHarnessConfig::capture_blackout`, or the overlay's toggle in a window. While a debug
   view (ids, depth, normals, wireframe, colliders) is captured, the game draws into an image
@@ -89,8 +95,8 @@ The design history behind these changes lives in
   scrollbar; Enter starts a new line, Ctrl+Enter (Cmd+Enter) or Add note adds it, Esc puts
   it away and keeps the draft. `overlay_scale` (`--overlay-scale <factor>`) sizes the
   overlay, for high-DPI monitors; the overlay's **Display** section changes the UI size and
-  the text size (on top of it) while the game runs, kept for the next start
-  (`mcp_harness/overlay_display.json`) — Reset goes back to the configured size. While the
+  the text size (on top of it) while the game runs, kept for the next start (the settings
+  file's `[display]`) — Reset goes back to the configured size. While the
   overlay is open the game reads none of what the person types or presses — key codes,
   logical keys, mouse buttons, gamepad buttons and sticks — and the overlay leaves the game's
   `RemSize` (its `rem` units) as the game set it. `wait_for_human` reports progress every

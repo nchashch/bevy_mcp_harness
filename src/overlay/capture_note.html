@@ -6,14 +6,14 @@
 <p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
 <p class="label">{% if links %}{{ links }}{% else %}&nbsp;{% endif %}</p>
 <div class="row">
-  <button id="link-insert" data-hint="Insert a link for each pick, in order (Ctrl+R)." data-on-click="harness:link-insert">Insert {% if links %}the links{% else %}links{% endif %} (Ctrl+R)</button>
+  <button id="link-insert" data-hint="Insert a link for each pick, in order{% if key.link %} ({{ key.link }}){% endif %}." data-on-click="harness:link-insert">Insert {% if links %}the links{% else %}links{% endif %} (Ctrl+R)</button>
   <button id="link-back" data-hint="Back to the note without linking (Esc)." data-on-click="harness:link-back">Back to the note</button>
 </div>
 {% else %}
 <p class="section">{{ about }}</p>
 <p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
 <div class="row">
-  <button id="capture-write" data-hint="A note on this capture, or on what is picked in it (N)." data-on-click="harness:runs-write-capture-note">Write a note…</button>
+  <button id="capture-write" data-hint="A note on this capture, or on what is picked in it{% if key.note %} ({{ key.note }}){% endif %}." data-on-click="harness:runs-write-capture-note">Write a note…</button>
   {% if picked %}<button id="capture-unpick" data-hint="Clear the picks (right-click on the capture)." data-on-click="harness:runs-unpick">Clear picks</button>{% endif %}
 </div>
 {% endif %}
@@ -68,6 +68,6 @@
 <!-- Out of the crowded bar: the caption (left, C), far from Close, and the gesture help
      (right; a popup over the capture). -->
 <div class="note-foot">
-  <button id="capture-rename" data-hint="Caption this capture: a name shown on its thumbnail and here (C)." data-on-click="harness:runs-rename-capture">{% if named %}Edit caption…{% else %}Caption…{% endif %}</button>
-  <button id="capture-help" data-hint="Every gesture and key of this view." class="square{% if help %} on{% endif %}" data-on-click="harness:runs-help">?</button>
+  <button id="capture-rename" data-hint="Caption this capture: a name shown on its thumbnail and here{% if key.caption %} ({{ key.caption }}){% endif %}." data-on-click="harness:runs-rename-capture">{% if named %}Edit caption…{% else %}Caption…{% endif %}</button>
+  <button id="capture-help" data-hint="Every gesture and key of this view{% if key.help %} ({{ key.help }}){% endif %}." class="square{% if help %} on{% endif %}" data-on-click="harness:runs-help">?</button>
 </div>

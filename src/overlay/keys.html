@@ -1,0 +1,31 @@
+{% from "scrollbar.html" import scrollbar %}
+<div class="keys-head">
+  <p class="dialog-title">Keys</p>
+  <button id="keys-close" data-hint="Close the Keys menu (Esc). What you set is saved as you set it." data-on-click="harness:keys">Close</button>
+</div>
+<p class="hint">Click a slot, then press what it should be. Each action takes two. Saved in {{ keys.file }}{% if not keys.file %}nowhere: this run only{% endif %}.</p>
+<div class="scroll-pane keys-pane">
+<div id="keys-list" class="keys-list" is="harness-scroll">
+  {% for row in keys.rows %}
+  {% if row.first %}<p class="key-group">{{ row.group }}</p>{% endif %}
+  <div class="key-row">
+    <p class="key-name">{{ row.name }}</p>
+    {% for slot in row.slots %}
+    <button id="key-{{ row.id }}-{{ slot.slot }}" data-hint="Click, then press what “{{ row.name }}” should be. {{ row.takes }}" class="key{% if slot.capturing %} on{% endif %}" data-on-click="harness:keys-set" data-with="{{ json(action=row.id, slot=slot.slot) }}">{{ slot.label }}</button>
+    {% endfor %}
+  </div>
+  {% endfor %}
+</div>
+{{ scrollbar("keys-list", scroll["keys-list"]) }}
+</div>
+{% if keys.capturing %}
+<p class="hint">Press the input for “{{ keys.capturing }}”: {{ keys.takes }} Esc cancels.</p>
+<div class="row">
+  <button id="keys-unbind" data-hint="Leave this slot without an input." data-on-click="harness:keys-unbind">Unbind</button>
+  <button id="keys-cancel" data-hint="Keep the binding as it was (Esc)." data-on-click="harness:keys-cancel">Cancel</button>
+</div>
+{% endif %}
+{% if keys.message %}<p class="hint">{{ keys.message }}</p>{% endif %}
+<div class="row">
+  <button id="keys-reset" data-hint="Every action back to its default key." data-on-click="harness:keys-reset">Reset to defaults</button>
+</div>

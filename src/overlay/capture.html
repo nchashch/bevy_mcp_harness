@@ -12,7 +12,7 @@
   <p class="section">Picking and moving</p>
   {% for line in help_lines %}<p class="help-line">{{ line }}</p>{% endfor %}
   <div class="row">
-    <button id="capture-help-close" data-hint="Close the help (? or Esc)." data-on-click="harness:runs-help">Close</button>
+    <button id="capture-help-close" data-hint="Close the help ({% if key.help %}{{ key.help }} or {% endif %}Esc)." data-on-click="harness:runs-help">Close</button>
   </div>
 </div>
 {% endif %}

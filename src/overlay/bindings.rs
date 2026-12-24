@@ -1,10 +1,19 @@
-//! The overlay's key bindings: which input opens and closes it, and which takes a quick
-//! capture. Any key (with Ctrl, Shift, Alt or Super held, or a modifier alone), a mouse button
-//! but the left one (the overlay's own click), a wheel direction or a gamepad button; two
-//! slots per action. Set in the config (`McpHarnessConfig::overlay_bindings`, `--overlay-key`,
-//! `--quick-capture-key`), and by the person in the overlay's Keys section: click a slot,
-//! press the input. What they set is kept in a file (default `mcp_harness/overlay_bindings.json`)
-//! and wins over the config at the next start; Reset to defaults goes back to the config's.
+//! The overlay's key bindings, every one rebindable in its Keys menu (a modal over the
+//! window: click a slot, press the input). Two slots per action ([`Bound`]):
+//!
+//! - The global two, which act while the game runs too — open / close the overlay, quick
+//!   capture — take any key (with Ctrl, Shift, Alt or Super held, or a modifier alone), a mouse
+//!   button but the left one (the overlay's own click), a wheel direction or a gamepad button.
+//!   Their defaults come from the config (`McpHarnessConfig::overlay_bindings`,
+//!   `--overlay-key`, `--quick-capture-key`).
+//! - The rest act only in the open overlay (pause, step, note, the capture modal's keys, the
+//!   note editor's) and take keys: the mouse and gamepad are the overlay's own there. Their
+//!   handlers read them with [`Bindings::pressed`]; the hints and the help show them
+//!   ([`Bindings::labels`], every template's `key`).
+//!
+//! What the person sets is kept in the settings file's `[keys]` table (`settings.rs`; default
+//! `assets/bevy_mcp_harness.toml`) and wins over the config at the next start; Reset to
+//! defaults removes the table.
 //!
 //! A bound input is the overlay's, never the game's: its press and its release are rewritten
 //! (`super::intercept` for keys, buttons and the wheel in `First`; [`intercept_gamepad`] for
@@ -41,8 +50,8 @@ pub(crate) const SLOTS: usize = 2;
 /// written like `"F4"`, `"Shift+F5"`, `"Ctrl+KeyQ"`, `"Q"`, `"Mouse:Back"`, `"Mouse:Right"`,
 /// `"Wheel:Down"`, `"Gamepad:Select"` (a [`KeyCode`], [`MouseButton`] or [`GamepadButton`]
 /// variant name; modifiers `Ctrl`, `Shift`, `Alt`, `Super`). At most two per action are used.
-/// A person rebinds them in the overlay; what they set is kept in [`file`](Self::file) and
-/// wins over these at the next start.
+/// A person rebinds them, and every key the overlay has, in its Keys menu; what they set is
+/// kept in [`file`](Self::file) and wins over these at the next start.
 ///
 /// ```
 /// let mut bindings = bevy_mcp_harness::OverlayBindings::default();
@@ -56,8 +65,11 @@ pub struct OverlayBindings {
     pub toggle: Vec<String>,
     /// Pauses, captures every view, resumes (default `F5`).
     pub quick_capture: Vec<String>,
-    /// Where the person's own bindings are kept (default `mcp_harness/overlay_bindings.json`,
-    /// under the working directory); `None` keeps them for this run only.
+    /// The overlay's settings file: where the person's keys (`[keys]`) and the overlay's UI
+    /// and text sizes (`[display]`) are kept, as TOML (default `assets/bevy_mcp_harness.toml`,
+    /// under the working directory, beside the game's assets); `None` keeps them for this run
+    /// only. Before it existed they were kept in `mcp_harness/overlay_bindings.json` and
+    /// `overlay_display.json`, read once while the default file doesn't exist yet.
     pub file: Option<PathBuf>,
 }
 
@@ -66,7 +78,7 @@ impl Default for OverlayBindings {
         Self {
             toggle: vec!["F4".to_owned()],
             quick_capture: vec!["F5".to_owned()],
-            file: Some(PathBuf::from("mcp_harness").join("overlay_bindings.json")),
+            file: Some(super::settings::default_file()),
         }
     }
 }
@@ -234,20 +246,101 @@ impl std::fmt::Display for Binding {
     }
 }
 
-/// What a binding does.
+/// A binding as a person reads it in a hint: `A`, `0`, `/`, `↑`, `Ctrl+R`, `F5`.
+fn short_label(binding: &Binding) -> String {
+    let full = binding.to_string();
+    let (mods, last) = full
+        .rsplit_once('+')
+        .map_or(("", full.as_str()), |(m, l)| (m, l));
+    let short = match last {
+        "Slash" => "/".to_owned(),
+        "Period" => ".".to_owned(),
+        "Comma" => ",".to_owned(),
+        "ArrowUp" => "↑".to_owned(),
+        "ArrowDown" => "↓".to_owned(),
+        "ArrowLeft" => "←".to_owned(),
+        "ArrowRight" => "→".to_owned(),
+        other => other
+            .strip_prefix("Key")
+            .or_else(|| other.strip_prefix("Digit"))
+            .unwrap_or(other)
+            .to_owned(),
+    };
+    if mods.is_empty() {
+        short
+    } else {
+        format!("{mods}+{short}")
+    }
+}
+
+/// What a binding does. The first two act while the game runs too (their inputs are then the
+/// overlay's, never the game's); the rest only while the overlay is open, where every input
+/// is the overlay's anyway — the game keeps all its keys while the overlay is closed.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Bound {
     Toggle,
     QuickCapture,
+    PauseResume,
+    Step,
+    Note,
+    PreviousCapture,
+    NextCapture,
+    NextView,
+    PreviousView,
+    Caption,
+    RawDepth,
+    Search,
+    WalkUp,
+    WalkDown,
+    Fit,
+    Help,
+    AddNote,
+    Link,
 }
 
 impl Bound {
-    const ALL: [Bound; 2] = [Bound::Toggle, Bound::QuickCapture];
+    pub(crate) const ALL: [Bound; 18] = [
+        Bound::Toggle,
+        Bound::QuickCapture,
+        Bound::PauseResume,
+        Bound::Step,
+        Bound::Note,
+        Bound::PreviousCapture,
+        Bound::NextCapture,
+        Bound::NextView,
+        Bound::PreviousView,
+        Bound::Caption,
+        Bound::RawDepth,
+        Bound::Search,
+        Bound::WalkUp,
+        Bound::WalkDown,
+        Bound::Fit,
+        Bound::Help,
+        Bound::AddNote,
+        Bound::Link,
+    ];
 
+    /// Its key in the settings file and in signals.
     fn id(self) -> &'static str {
         match self {
             Bound::Toggle => "toggle",
             Bound::QuickCapture => "quick_capture",
+            Bound::PauseResume => "pause_resume",
+            Bound::Step => "step",
+            Bound::Note => "note",
+            Bound::PreviousCapture => "previous_capture",
+            Bound::NextCapture => "next_capture",
+            Bound::NextView => "next_view",
+            Bound::PreviousView => "previous_view",
+            Bound::Caption => "caption",
+            Bound::RawDepth => "raw_depth",
+            Bound::Search => "search",
+            Bound::WalkUp => "hierarchy_up",
+            Bound::WalkDown => "hierarchy_down",
+            Bound::Fit => "fit",
+            Bound::Help => "help",
+            Bound::AddNote => "add_note",
+            Bound::Link => "link",
         }
     }
 
@@ -255,6 +348,78 @@ impl Bound {
         match self {
             Bound::Toggle => "Open / close the overlay",
             Bound::QuickCapture => "Quick capture",
+            Bound::PauseResume => "Pause / resume the game",
+            Bound::Step => "Step one frame",
+            Bound::Note => "Write a note",
+            Bound::PreviousCapture => "Previous Capture",
+            Bound::NextCapture => "Next Capture",
+            Bound::NextView => "Next view",
+            Bound::PreviousView => "Previous view",
+            Bound::Caption => "Caption the capture",
+            Bound::RawDepth => "Depth raw / stretched",
+            Bound::Search => "Search the hierarchy",
+            Bound::WalkUp => "Hierarchy: row above",
+            Bound::WalkDown => "Hierarchy: row below",
+            Bound::Fit => "Fit the capture",
+            Bound::Help => "Gesture help",
+            Bound::AddNote => "Add the note",
+            Bound::Link => "Link… / insert the links",
+        }
+    }
+
+    /// Where it acts, as the Keys menu groups them.
+    fn group(self) -> &'static str {
+        match self {
+            Bound::Toggle | Bound::QuickCapture => "While playing",
+            Bound::PauseResume | Bound::Step | Bound::Note => "In the overlay",
+            Bound::AddNote | Bound::Link => "In the note editor",
+            _ => "In a capture",
+        }
+    }
+
+    /// Acts while the overlay is closed too.
+    fn global(self) -> bool {
+        matches!(self, Bound::Toggle | Bound::QuickCapture)
+    }
+
+    /// A held key repeats it (stepping and walking), where the others act once per press.
+    fn repeats(self) -> bool {
+        matches!(
+            self,
+            Bound::Step
+                | Bound::PreviousCapture
+                | Bound::NextCapture
+                | Bound::NextView
+                | Bound::PreviousView
+                | Bound::WalkUp
+                | Bound::WalkDown
+        )
+    }
+
+    /// Its inputs unless the config or the person says otherwise (the first two come from the
+    /// config, [`OverlayBindings`]).
+    fn defaults(self) -> &'static [&'static str] {
+        match self {
+            Bound::Toggle => &["F4"],
+            Bound::QuickCapture => &["F5"],
+            Bound::PauseResume => &["Space"],
+            Bound::Step => &["Period"],
+            Bound::Note => &["KeyN"],
+            // The left hand's, the right on the mouse.
+            Bound::PreviousCapture => &["KeyA"],
+            Bound::NextCapture => &["KeyD"],
+            Bound::NextView => &["Tab"],
+            Bound::PreviousView => &["Shift+Tab"],
+            Bound::Caption => &["KeyC"],
+            Bound::RawDepth => &["KeyR"],
+            Bound::Search => &["Slash"],
+            Bound::WalkUp => &["ArrowUp"],
+            Bound::WalkDown => &["ArrowDown"],
+            Bound::Fit => &["Ctrl+Digit0", "Ctrl+Numpad0"],
+            Bound::Help => &["Shift+Slash"],
+            Bound::AddNote => &["Ctrl+Enter"],
+            // "Reference": R, which the left hand reaches.
+            Bound::Link => &["Ctrl+KeyR"],
         }
     }
 
@@ -263,21 +428,20 @@ impl Bound {
     }
 }
 
-type Slots = [[Option<Binding>; SLOTS]; 2];
+type Slots = Vec<[Option<Binding>; SLOTS]>;
 
-fn slots_of(lists: [&[String]; 2], from: &str) -> Slots {
-    let mut slots = [[None; SLOTS]; 2];
-    for (row, list) in slots.iter_mut().zip(lists) {
-        let parsed = list.iter().filter_map(|text| {
-            text.parse::<Binding>()
-                .map_err(|err| warn!("playtest overlay: {from}: binding `{text}`: {err}"))
-                .ok()
-        });
-        for (slot, binding) in row.iter_mut().zip(parsed) {
-            *slot = Some(binding);
-        }
+/// One action's slots from a list of inputs (bad ones warned and skipped).
+fn row_of(list: &[String], from: &str) -> [Option<Binding>; SLOTS] {
+    let mut row = [None; SLOTS];
+    let parsed = list.iter().filter_map(|text| {
+        text.parse::<Binding>()
+            .map_err(|err| warn!("playtest overlay: {from}: binding `{text}`: {err}"))
+            .ok()
+    });
+    for (slot, binding) in row.iter_mut().zip(parsed) {
+        *slot = Some(binding);
     }
-    slots
+    row
 }
 
 /// The bindings in force.
@@ -286,49 +450,148 @@ pub(crate) struct Bindings {
     slots: Slots,
     defaults: Slots,
     file: Option<PathBuf>,
+    /// [`Self::labels`], kept so the templates' contexts compare equal frame to frame.
+    labels: Value,
 }
 
 impl Bindings {
     pub(crate) fn load(config: &OverlayBindings) -> Self {
-        let defaults = slots_of([&config.toggle, &config.quick_capture], "config");
-        let mut slots = defaults;
-        if let Some(file) = &config.file
-            && let Ok(text) = std::fs::read_to_string(file)
-        {
-            match serde_json::from_str::<Value>(&text) {
-                Ok(saved) => {
-                    let from = file.display().to_string();
-                    for (i, bound) in Bound::ALL.into_iter().enumerate() {
-                        if let Some(list) = saved.get(bound.id()).and_then(Value::as_array) {
-                            let list: Vec<String> = list
-                                .iter()
-                                .filter_map(|v| v.as_str().map(str::to_owned))
-                                .collect();
-                            slots[i] = slots_of([&list, &[]], &from)[0];
-                        }
-                    }
-                    // Without a way to open the overlay, there is no way to fix that in it.
-                    if slots[0].iter().all(Option::is_none) {
-                        slots[0] = defaults[0];
-                    }
+        let defaults: Slots = Bound::ALL
+            .into_iter()
+            .map(|bound| match bound {
+                Bound::Toggle => row_of(&config.toggle, "config"),
+                Bound::QuickCapture => row_of(&config.quick_capture, "config"),
+                _ => {
+                    let list: Vec<String> =
+                        bound.defaults().iter().map(|s| (*s).to_owned()).collect();
+                    row_of(&list, "defaults")
                 }
-                Err(err) => warn!("playtest overlay: {}: {err}", file.display()),
+            })
+            .collect();
+        let mut slots = defaults.clone();
+        if let Some(file) = &config.file {
+            let from = file.display().to_string();
+            // The `[keys]` table, else (once, before there was a settings file) the old JSON.
+            let saved: Option<Vec<(String, Vec<String>)>> = super::settings::read(file)
+                .get("keys")
+                .and_then(toml::Value::as_table)
+                .map(|table| {
+                    table
+                        .iter()
+                        .map(|(id, list)| {
+                            let list = list
+                                .as_array()
+                                .map(|list| {
+                                    list.iter()
+                                        .filter_map(|v| v.as_str().map(str::to_owned))
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            (id.clone(), list)
+                        })
+                        .collect()
+                })
+                .or_else(|| {
+                    let old = super::settings::legacy(file, "overlay_bindings.json")?;
+                    Some(
+                        old.as_object()?
+                            .iter()
+                            .map(|(id, list)| {
+                                let list = list
+                                    .as_array()
+                                    .map(|list| {
+                                        list.iter()
+                                            .filter_map(|v| v.as_str().map(str::to_owned))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                (id.clone(), list)
+                            })
+                            .collect(),
+                    )
+                });
+            for (id, list) in saved.unwrap_or_default() {
+                match Bound::from_id(&id) {
+                    Some(bound) => slots[bound as usize] = row_of(&list, &from),
+                    None => warn!("playtest overlay: {from}: `{id}` is no action"),
+                }
+            }
+            // Without a way to open the overlay, there is no way to fix that in it.
+            if slots[Bound::Toggle as usize].iter().all(Option::is_none) {
+                slots[Bound::Toggle as usize] = defaults[Bound::Toggle as usize];
             }
         }
-        Self {
+        let mut bindings = Self {
             slots,
             defaults,
             file: config.file.clone(),
-        }
+            labels: Value::Null,
+        };
+        bindings.refresh();
+        bindings
     }
 
+    fn refresh(&mut self) {
+        let mut map = serde_json::Map::new();
+        for (bound, row) in Bound::ALL.into_iter().zip(&self.slots) {
+            let list: Vec<String> = row.iter().flatten().map(short_label).collect();
+            map.insert(bound.id().to_owned(), json!(list.join(" or ")));
+        }
+        self.labels = Value::Object(map);
+    }
+
+    /// The global action `mods` + `input` does (the in-overlay ones are read by their
+    /// handlers, [`Self::pressed`], from keys that reach them).
     fn lookup(&self, mods: u8, input: Input) -> Option<Bound> {
         let wanted = Binding { mods, input };
         Bound::ALL
             .into_iter()
             .zip(&self.slots)
-            .find(|(_, row)| row.contains(&Some(wanted)))
+            .find(|(bound, row)| bound.global() && row.contains(&Some(wanted)))
             .map(|(bound, _)| bound)
+    }
+
+    /// Whether `key` presses `bound`: one of its keys, with exactly the modifiers bound held
+    /// (`held`: the logical keys, [`super::OverlayKeys`]). A held key repeats only an action
+    /// that [repeats](Bound::repeats). `typing`: a text field has the focus; a key that types
+    /// text is then the field's, unless the binding holds Ctrl, Alt or Super.
+    pub(crate) fn pressed(
+        &self,
+        bound: Bound,
+        key: &bevy::input::keyboard::KeyboardInput,
+        held: &ButtonInput<bevy::input::keyboard::Key>,
+        typing: bool,
+    ) -> bool {
+        use bevy::input::keyboard::Key;
+        if key.state != ButtonState::Pressed || (key.repeat && !bound.repeats()) {
+            return false;
+        }
+        let mut mods = 0;
+        for (logical, bit) in [
+            (Key::Control, CTRL),
+            (Key::Shift, SHIFT),
+            (Key::Alt, ALT),
+            (Key::Super, SUPER),
+        ] {
+            if held.pressed(logical) {
+                mods |= bit;
+            }
+        }
+        let mods = mods & !modifier_bit(key.key_code);
+        let wanted = Binding {
+            mods,
+            input: Input::Key(key.key_code),
+        };
+        if typing && key.text.is_some() && mods & (CTRL | ALT | SUPER) == 0 {
+            return false;
+        }
+        self.slots[bound as usize].contains(&Some(wanted))
+    }
+
+    /// Every action's inputs as the hints write them (`"A"`, `"Ctrl+0 or Ctrl+Numpad0"`; `""`
+    /// for none), by id: every overlay template's `key` (`{{ key.next_capture }}`).
+    pub(crate) fn labels(&self) -> &Value {
+        &self.labels
     }
 
     /// The first binding of `bound`, for hints ("F5 captures…").
@@ -363,6 +626,7 @@ impl Bindings {
             self.slots[0] = self.defaults[0];
             message.push_str(" The overlay key went back to its default.");
         }
+        self.refresh();
         message
     }
 
@@ -376,43 +640,33 @@ impl Bindings {
             return Err("The overlay needs a key to open it: bind another first.".to_owned());
         }
         self.slots[bound as usize][slot] = None;
+        self.refresh();
         Ok(())
     }
 
-    fn to_json(&self) -> Value {
-        let mut map = serde_json::Map::new();
+    /// Every action's inputs, as the settings file's `[keys]` table.
+    fn to_table(&self) -> toml::Table {
+        let mut table = toml::Table::new();
         for (bound, row) in Bound::ALL.into_iter().zip(&self.slots) {
-            let list: Vec<String> = row.iter().flatten().map(ToString::to_string).collect();
-            map.insert(bound.id().to_owned(), json!(list));
+            let list: Vec<toml::Value> = row
+                .iter()
+                .flatten()
+                .map(|binding| toml::Value::String(binding.to_string()))
+                .collect();
+            table.insert(bound.id().to_owned(), toml::Value::Array(list));
         }
-        Value::Object(map)
+        table
     }
 
-    /// Writes the bindings to the file (`.tmp`, then renamed); `Some(error)` when it failed.
+    /// Writes the bindings into the settings file's `[keys]`; `Some(error)` when it failed.
     fn save(&self) -> Option<String> {
-        let file = self.file.as_ref()?;
-        let write = || -> std::io::Result<()> {
-            if let Some(dir) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-                std::fs::create_dir_all(dir)?;
-            }
-            let tmp = file.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&self.to_json())?)?;
-            std::fs::rename(&tmp, file)
-        };
-        write()
-            .err()
-            .map(|err| format!("couldn't save the bindings to {}: {err}", file.display()))
+        super::settings::write(self.file.as_ref()?, "keys", Some(self.to_table()))
     }
 
     fn reset(&mut self) -> Option<String> {
-        self.slots = self.defaults;
-        let file = self.file.as_ref()?;
-        match std::fs::remove_file(file) {
-            Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-                Some(format!("couldn't remove {}: {err}", file.display()))
-            }
-            _ => None,
-        }
+        self.slots = self.defaults.clone();
+        self.refresh();
+        super::settings::write(self.file.as_ref()?, "keys", None)
     }
 }
 
@@ -443,13 +697,13 @@ pub(crate) struct BindState {
     keys_taken: Vec<(KeyCode, ButtonState)>,
     buttons_taken: Vec<(MouseButton, ButtonState)>,
     wheel_taken: bool,
-    /// The Keys section is open.
+    /// The Keys menu is open.
     pub(crate) open: bool,
     message: Option<String>,
 }
 
 impl BindState {
-    /// The Keys section is waiting for an input to bind: every key is that input's.
+    /// The Keys menu is waiting for an input to bind: every key is that input's.
     pub(crate) fn capturing(&self) -> bool {
         self.capturing.is_some()
     }
@@ -669,12 +923,24 @@ pub(crate) fn apply(
     match hit {
         Hit::Action(Bound::Toggle) => overlay.actions.push(Action::Toggle),
         Hit::Action(Bound::QuickCapture) => overlay.actions.push(Action::QuickCapture),
+        // `lookup` finds only the global actions; the others are their handlers'.
+        Hit::Action(_) => {}
         Hit::Cancel => {
             state.capturing = None;
             state.message = None;
         }
         Hit::Captured(binding) => {
             if let Some((bound, slot)) = state.capturing.take() {
+                if !bound.global() && !matches!(binding.input, Input::Key(_)) {
+                    // Over the overlay, buttons and the wheel are its own gestures.
+                    state.message = Some(format!(
+                        "“{}” acts in the overlay, where the mouse and gamepad are its own: \
+                         bind a key.",
+                        bound.name()
+                    ));
+                    state.capturing = Some((bound, slot));
+                    return;
+                }
                 let mut message = bindings.set(bound, slot, binding);
                 if let Some(err) = bindings.save() {
                     message = err;
@@ -716,7 +982,7 @@ pub(crate) fn intercept_gamepad(
     }
 }
 
-/// The Keys section's buttons.
+/// The Keys menu's buttons.
 #[derive(Debug, Clone)]
 pub(crate) enum KeysAction {
     Toggle,
@@ -780,11 +1046,114 @@ pub(crate) fn run(world: &mut World, action: KeysAction) {
     });
 }
 
-/// The Keys section, for the controls' template.
+/// The Keys menu's root (the dimmed window) and its template.
+#[derive(Component)]
+struct KeysRoot;
+
+#[derive(Component)]
+pub(crate) struct KeysUi;
+
+/// The Keys menu's width, before the overlay's scale.
+const MENU_WIDTH: f32 = 640.0;
+
+/// `PostUpdate`, before bevy_markup renders: the Keys menu is there while it is open and the
+/// overlay is (closing the overlay closes it), its context written when it changes.
+pub(crate) fn update_keys_menu(world: &mut World) {
+    let overlay_open = world.resource::<Overlay>().open;
+    if !overlay_open {
+        world.resource_mut::<BindState>().open = false;
+    }
+    let open = world.resource::<BindState>().open;
+    let roots: Vec<Entity> = world
+        .query_filtered::<Entity, With<KeysRoot>>()
+        .iter(world)
+        .collect();
+    if !open {
+        for root in roots {
+            world.entity_mut(root).despawn();
+        }
+        return;
+    }
+    if roots.is_empty() {
+        let root = super::dialogs::spawn_root(world, KeysRoot, i32::MAX - 2, true);
+        let assets = world.resource::<AssetServer>().clone();
+        let scale = *world.resource::<super::OverlayScale>();
+        let template = world
+            .spawn((
+                KeysUi,
+                super::HarnessUi,
+                bevy_markup::prelude::HtmlUi::new(
+                    assets.load("embedded://bevy_mcp_harness/overlay/keys.html"),
+                ),
+                bevy_markup::prelude::HtmlStylesheet(assets.load(super::STYLESHEET)),
+                bevy_markup::prelude::TemplateContext::new(),
+                Node {
+                    flex_direction: FlexDirection::Column,
+                    width: scale.px(MENU_WIDTH),
+                    max_width: Val::Percent(100.0),
+                    height: Val::Percent(100.0),
+                    ..default()
+                },
+            ))
+            .id();
+        world.entity_mut(root).add_child(template);
+    }
+    let bar = world
+        .resource::<super::scroll::Scrollbars>()
+        .states
+        .get("keys-list")
+        .copied()
+        .unwrap_or_default();
+    let bindings = world.resource::<Bindings>();
+    let value = json!({
+        "keys": context(bindings, world.resource::<BindState>()),
+        "key": bindings.labels(),
+        "scroll": {"keys-list": bar},
+    });
+    let next = bevy_markup::prelude::TemplateContext::from_serialize(&value);
+    let mut contexts =
+        world.query_filtered::<&mut bevy_markup::prelude::TemplateContext, With<KeysUi>>();
+    for mut context in contexts.iter_mut(world) {
+        if context.0 != next.0 {
+            *context = next.clone();
+        }
+    }
+}
+
+/// Esc closes the Keys menu (while it waits for an input, Esc cancels that instead and is
+/// taken before this reads it).
+pub(crate) fn escape_closes_the_menu(
+    mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
+    mut state: ResMut<BindState>,
+) {
+    let escape = keys
+        .read()
+        .any(|key| key.state == ButtonState::Pressed && key.key_code == KeyCode::Escape);
+    if escape && state.open && state.capturing.is_none() {
+        state.open = false;
+        state.message = None;
+    }
+}
+
+/// What a slot of `bound` takes, for the menu's words.
+fn takes(bound: Bound) -> &'static str {
+    if bound.global() {
+        "A key (Ctrl, Shift, Alt held if you like, or one of them alone), a mouse button but \
+         the left, the wheel or a gamepad button."
+    } else {
+        "A key, Ctrl, Shift, Alt held if you like (in the overlay, the mouse and gamepad are \
+         its own)."
+    }
+}
+
+/// The Keys menu and the controls' key labels.
 pub(crate) fn context(bindings: &Bindings, state: &BindState) -> Value {
+    let mut group = "";
     let rows: Vec<Value> = Bound::ALL
         .into_iter()
         .map(|bound| {
+            let first = bound.group() != group;
+            group = bound.group();
             let slots: Vec<Value> = (0..SLOTS)
                 .map(|slot| {
                     let capturing = state.capturing == Some((bound, slot));
@@ -797,13 +1166,22 @@ pub(crate) fn context(bindings: &Bindings, state: &BindState) -> Value {
                     json!({"slot": slot, "label": label, "capturing": capturing})
                 })
                 .collect();
-            json!({"id": bound.id(), "name": bound.name(), "slots": slots})
+            json!({
+                "id": bound.id(),
+                "name": bound.name(),
+                "group": bound.group(),
+                "first": first,
+                "takes": takes(bound),
+                "slots": slots,
+            })
         })
         .collect();
     json!({
         "open": state.open,
         "rows": rows,
         "capturing": state.capturing.map(|(bound, _)| bound.name()),
+        "takes": state.capturing.map(|(bound, _)| takes(bound)),
+        "file": bindings.file.as_ref().map(|file| file.display().to_string()),
         "message": state.message,
         "toggle": bindings.label(Bound::Toggle),
         "quick": bindings.label(Bound::QuickCapture),
@@ -992,7 +1370,7 @@ mod tests {
     #[test]
     fn the_persons_bindings_are_kept_in_the_file() {
         let dir = crate::brp::tests::test_run_dir();
-        let file = dir.join("bindings.json");
+        let file = dir.join("settings.toml");
         let config = OverlayBindings {
             file: Some(file.clone()),
             ..OverlayBindings::default()
@@ -1010,7 +1388,17 @@ mod tests {
             Some(Bound::QuickCapture)
         );
         // A file that leaves the overlay without a key is overruled for that key.
-        std::fs::write(&file, r#"{"toggle": [], "quick_capture": ["F6"]}"#).unwrap();
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            text.contains("quick_capture = [\n    \"F5\",\n    \"Gamepad:North\",\n]")
+                || text.contains(r#"quick_capture = ["F5", "Gamepad:North"]"#),
+            "{text}"
+        );
+        std::fs::write(
+            &file,
+            "[keys]\ntoggle = []\nquick_capture = [\"F6\"]\nnext_capture = [\"Ctrl+KeyE\"]\n",
+        )
+        .unwrap();
         let fixed = Bindings::load(&config);
         assert_eq!(
             fixed.lookup(0, Input::Key(KeyCode::F4)),
@@ -1020,7 +1408,72 @@ mod tests {
             fixed.lookup(0, Input::Key(KeyCode::F6)),
             Some(Bound::QuickCapture)
         );
+        assert_eq!(fixed.labels()["next_capture"], "Ctrl+E");
+        assert_eq!(
+            fixed.labels()["previous_capture"],
+            "A",
+            "the rest keep their defaults"
+        );
+        assert_eq!(fixed.labels()["fit"], "Ctrl+0 or Ctrl+Numpad0");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An action of the open overlay takes keys: a mouse button there is the overlay's own
+    /// gesture. The slot keeps waiting, and says why.
+    #[test]
+    fn in_overlay_actions_take_keys_only() {
+        let mut b = Bindings::load(&OverlayBindings {
+            file: None,
+            ..OverlayBindings::default()
+        });
+        let mut state = BindState {
+            capturing: Some((Bound::Step, 0)),
+            ..BindState::default()
+        };
+        let mut overlay = Overlay::default();
+        apply(
+            Hit::Captured(parse("Mouse:Back")),
+            &mut b,
+            &mut state,
+            &mut overlay,
+        );
+        assert_eq!(b.labels()["step"], ".", "unchanged");
+        assert_eq!(state.capturing, Some((Bound::Step, 0)), "still waiting");
+        assert!(state.message.as_deref().unwrap().contains("bind a key"));
+        apply(
+            Hit::Captured(parse("Shift+KeyE")),
+            &mut b,
+            &mut state,
+            &mut overlay,
+        );
+        assert_eq!(b.labels()["step"], "Shift+E");
+        // The global ones still take any input.
+        state.capturing = Some((Bound::QuickCapture, 1));
+        apply(
+            Hit::Captured(parse("Mouse:Back")),
+            &mut b,
+            &mut state,
+            &mut overlay,
+        );
+        assert_eq!(b.labels()["quick_capture"], "F5 or Mouse:Back");
+    }
+
+    /// Every action has a default, no two share one, and each prints back as it is written.
+    #[test]
+    fn defaults_are_distinct_and_parse() {
+        let b = Bindings::load(&OverlayBindings {
+            file: None,
+            ..OverlayBindings::default()
+        });
+        let mut seen = Vec::new();
+        for (bound, row) in Bound::ALL.into_iter().zip(&b.slots) {
+            assert!(row[0].is_some(), "{bound:?} has a default");
+            for binding in row.iter().flatten() {
+                assert!(!seen.contains(binding), "{binding} twice");
+                seen.push(*binding);
+            }
+            assert_eq!(Bound::from_id(bound.id()), Some(bound));
+        }
     }
 
     fn any_binding() -> impl Strategy<Value = Binding> {

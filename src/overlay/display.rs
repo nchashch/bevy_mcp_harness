@@ -10,10 +10,10 @@
 //! harness places each frame follow the same frame. A dialog or the capture modal (which cover
 //! the window, so nothing can be changed under them) takes the size when it next opens.
 //!
-//! What the person sets is kept in `overlay_display.json` beside the bindings file
-//! ([`OverlayBindings::file`](crate::OverlayBindings), default `mcp_harness/`) and wins over the
-//! config at the next start, as the bindings do; Reset goes back to the config's and removes
-//! the file. Without a bindings file nothing is kept.
+//! What the person sets is kept in the settings file's `[display]` table (`settings.rs`;
+//! [`OverlayBindings::file`](crate::OverlayBindings), default `assets/bevy_mcp_harness.toml`)
+//! and wins over the config at the next start, as the keys do; Reset goes back to the config's
+//! and removes the table. Without a settings file nothing is kept.
 
 use std::path::{Path, PathBuf};
 
@@ -63,11 +63,6 @@ fn clamp(value: f32, min: f32, max: f32) -> f32 {
     }
 }
 
-/// `overlay_display.json` beside the bindings file.
-pub(crate) fn file_beside(bindings: Option<&Path>) -> Option<PathBuf> {
-    bindings.map(|file| file.with_file_name("overlay_display.json"))
-}
-
 /// The starting sizes: the saved ones if there are, else the config's UI size and 100 % text.
 pub(crate) fn load(
     config_ui: f32,
@@ -75,19 +70,32 @@ pub(crate) fn load(
 ) -> (OverlayScale, OverlayTextScale, DisplayState) {
     let mut ui = OverlayScale::new(config_ui);
     let mut text = OverlayTextScale::new(1.0);
-    if let Some(path) = &file
-        && let Ok(bytes) = std::fs::read(path)
-    {
-        match serde_json::from_slice::<Value>(&bytes) {
-            Ok(saved) => {
-                if let Some(value) = saved["ui_scale"].as_f64() {
-                    ui = OverlayScale::new(clamp(value as f32, UI_MIN, UI_MAX));
-                }
-                if let Some(value) = saved["text_scale"].as_f64() {
-                    text = OverlayTextScale::new(value as f32);
-                }
+    if let Some(path) = &file {
+        // The `[display]` table, else (once, before there was a settings file) the old JSON.
+        let saved: Option<(Option<f64>, Option<f64>)> = super::settings::read(path)
+            .get("display")
+            .and_then(toml::Value::as_table)
+            .map(|table| {
+                let number = |key: &str| {
+                    table.get(key).and_then(|value| {
+                        value
+                            .as_float()
+                            .or_else(|| value.as_integer().map(|n| n as f64))
+                    })
+                };
+                (number("ui_scale"), number("text_scale"))
+            })
+            .or_else(|| {
+                super::settings::legacy(path, "overlay_display.json")
+                    .map(|saved| (saved["ui_scale"].as_f64(), saved["text_scale"].as_f64()))
+            });
+        if let Some((saved_ui, saved_text)) = saved {
+            if let Some(value) = saved_ui {
+                ui = OverlayScale::new(clamp(value as f32, UI_MIN, UI_MAX));
             }
-            Err(err) => warn!("playtest overlay: {}: {err}", path.display()),
+            if let Some(value) = saved_text {
+                text = OverlayTextScale::new(value as f32);
+            }
         }
     }
     let display = DisplayState {
@@ -200,33 +208,18 @@ pub(crate) fn run(world: &mut World, action: DisplayAction) {
     );
 }
 
-/// Writes the sizes (`.tmp`, then renamed); `Some(error)` when it failed.
+/// Writes the sizes into the settings file's `[display]`; `Some(error)` when it failed.
 fn save(file: Option<&Path>, ui: OverlayScale, text: OverlayTextScale) -> Option<String> {
-    let file = file?;
-    let write = || -> std::io::Result<()> {
-        if let Some(dir) = file.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            std::fs::create_dir_all(dir)?;
-        }
-        let tmp = file.with_extension("json.tmp");
-        let body = json!({"ui_scale": ui.0, "text_scale": text.0});
-        std::fs::write(&tmp, serde_json::to_vec_pretty(&body)?)?;
-        std::fs::rename(&tmp, file)
-    };
-    write()
-        .err()
-        .map(|err| format!("couldn't save the sizes to {}: {err}", file.display()))
+    let mut table = toml::Table::new();
+    // Rounded to the step: 1.2, not 1.2000000476837158.
+    let round = |value: f32| (f64::from(value) * 100.0).round() / 100.0;
+    table.insert("ui_scale".into(), toml::Value::from(round(ui.0)));
+    table.insert("text_scale".into(), toml::Value::from(round(text.0)));
+    super::settings::write(file?, "display", Some(table))
 }
 
 fn remove(file: Option<&Path>) -> Option<String> {
-    match std::fs::remove_file(file?) {
-        Err(err) if err.kind() != std::io::ErrorKind::NotFound => Some(format!(
-            "couldn't remove {}: {err}",
-            file.map(Path::display)
-                .map(|d| d.to_string())
-                .unwrap_or_default()
-        )),
-        _ => None,
-    }
+    super::settings::write(file?, "display", None)
 }
 
 /// The Display section, for the controls' template.
