@@ -449,6 +449,13 @@ pub(crate) struct BindState {
 }
 
 impl BindState {
+    /// The Keys section is waiting for an input to bind: every key is that input's.
+    pub(crate) fn capturing(&self) -> bool {
+        self.capturing.is_some()
+    }
+}
+
+impl BindState {
     pub(crate) fn begin_frame(&mut self) {
         self.keys_taken.clear();
         self.buttons_taken.clear();

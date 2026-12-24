@@ -435,7 +435,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
                     .after(bevy::picking::PickingSystems::Last),
             ),
         )
-        .add_systems(Update, read_signals)
+        .add_systems(Update, (read_signals, note_key))
         .add_systems(
             PostUpdate,
             (
@@ -453,6 +453,41 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     scroll::install(app);
     runs::install(app);
     dialogs::install(app);
+}
+
+/// N writes a note on what the open overlay shows (`RunsAction::WriteNote`): in every mode,
+/// never while a text field has the focus, a dialog is open, the Keys section waits for an
+/// input, or Ctrl / Alt / Super is held.
+fn note_key(
+    mut keys: MessageReader<KeyboardInput>,
+    held: Res<OverlayKeys>,
+    mut overlay: ResMut<Overlay>,
+    dialogs: Res<dialogs::Dialogs>,
+    binding: Res<bindings::BindState>,
+    focus: Option<Res<bevy::input_focus::InputFocus>>,
+    elements: Query<&bevy_markup::prelude::HtmlElement>,
+) {
+    let pressed = keys
+        .read()
+        .any(|key| key.state == ButtonState::Pressed && key.key_code == KeyCode::KeyN);
+    let typing = focus
+        .and_then(|focus| focus.get())
+        .and_then(|entity| elements.get(entity).ok())
+        .is_some_and(|element| matches!(element.tag.as_str(), "input" | "textarea"));
+    let modified = [Key::Control, Key::Alt, Key::Super]
+        .iter()
+        .any(|key| held.0.pressed(key.clone()));
+    if pressed
+        && overlay.open
+        && !typing
+        && !modified
+        && !dialogs.any_open()
+        && !binding.capturing()
+    {
+        overlay
+            .actions
+            .push(Action::Runs(runs::RunsAction::WriteNote));
+    }
 }
 
 /// The overlay's font family: the bundled Iosevka Slab Mono Fixed that annotations use

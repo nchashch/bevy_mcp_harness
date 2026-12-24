@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+use bevy::input::keyboard::Key;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy_markup::prelude::{HtmlStylesheet, HtmlUi, TemplateContext};
@@ -89,6 +90,11 @@ pub(super) enum RunsAction {
     OutlineBest,
     /// Esc in the filter field, or a press on the capture: the field lets go of the focus.
     OutlineBlur,
+    /// `/` in the capture modal: the filter field takes the focus.
+    OutlineFocus,
+    /// N: a note on what the overlay shows — the capture in the modal, else the run selected
+    /// in the Runs view, else the run being played.
+    WriteNote,
 }
 
 impl RunsAction {
@@ -332,13 +338,37 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
             }
         }
         RunsAction::ShowEntity(entity) => modal::show_entity(world, entity),
-        RunsAction::OutlinePick(entity) => modal::pick_entity(world, entity),
+        RunsAction::OutlinePick(entity) => {
+            // Shift+click on a row adds to the picks, as on the capture.
+            let add = world
+                .get_resource::<crate::overlay::OverlayKeys>()
+                .is_some_and(|keys| keys.0.pressed(Key::Shift));
+            modal::pick_entity(world, entity, add);
+        }
         RunsAction::OutlineHover(entity) => modal::hover_entity(world, entity, None),
         RunsAction::OutlineUnhover(entity) => modal::hover_entity(world, None, Some(entity)),
         RunsAction::OutlineFold(entity) => modal::fold_entity(world, entity),
         RunsAction::OutlineStep(step) => modal::step_outliner(world, step),
         RunsAction::OutlineBest => modal::pick_best_match(world),
         RunsAction::OutlineBlur => modal::blur_filter(world),
+        RunsAction::OutlineFocus => modal::focus_filter(world),
+        RunsAction::WriteNote => {
+            let (modal, runs) = {
+                let view = world.resource::<RunsView>();
+                (view.enlarged.is_some(), view.open)
+            };
+            if modal {
+                act(world, RunsAction::WriteCaptureNote);
+            } else if runs && selected_entry(world).is_some() {
+                act(world, RunsAction::WriteRunNote);
+            } else {
+                super::dialogs::open_editor(
+                    world,
+                    super::dialogs::Subject::Live,
+                    "this run, being played".to_owned(),
+                );
+            }
+        }
         RunsAction::Previous | RunsAction::Next => {
             // By Capture: its first file (the plain view); the tabs switch views.
             let view = world.resource::<RunsView>();
@@ -416,6 +446,13 @@ pub(super) fn run_note(world: &mut World, text: String) -> Result<(), String> {
         json!({"text": text, "run": run, "client": "human"}),
     )?;
     noted(world, "Note added to the run.");
+    Ok(())
+}
+
+/// A note on the run being played (N in the main panel), from the note editor.
+pub(super) fn live_note(world: &mut World, text: String) -> Result<(), String> {
+    call(world, "game/note", json!({"text": text, "client": "human"}))?;
+    noted(world, "Note added to this run.");
     Ok(())
 }
 

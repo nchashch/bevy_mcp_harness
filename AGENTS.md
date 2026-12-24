@@ -1049,7 +1049,14 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `<` (previous Capture), the view tabs centred, and `>` (next). Tab / Shift+Tab step through
   the views round (`RunsAction::ViewStep`, `step_view`; not while the filter is focused). Keys
   for the left hand (the right on the mouse), none while typing or with Ctrl: A / D the
-  previous / next Capture (were ← →), C the caption box, R depth raw. The side panel's foot
+  previous / next Capture (were ← →), C the caption box, R depth raw, `/` the search field
+  (`OutlineFocus`, `focus_filter`; matched by the logical key, so any layout). Every pick is
+  marked in the outliner (`Tree::rows`'s `picked`, each opened the way to; `selected` is the
+  active one ↑ ↓ walk from), and Shift+click on a row adds or removes one (`pick_entity`'s
+  `add`, read from `OverlayKeys`). N, in every mode (`note_key`, `RunsAction::WriteNote`): a
+  note on the capture in the modal, else on the run selected in the Runs view, else on the
+  run being played (`Subject::Live`, `game/note` without `run`); not while a text field has
+  the focus, a dialog is open, Keys waits for an input, or Ctrl / Alt / Super is held. The side panel's foot
   has Caption… on the left — far from Close, which it sat next to — and `?` on the right
   (`button.square`: 1.2em wide, centred; also `<` `>`; `RunsAction::Help`, `Enlarged::help`): the gesture help
   (`help_lines`) as a popup under the top bar (`.help-pop`, absolute; the bar's root is

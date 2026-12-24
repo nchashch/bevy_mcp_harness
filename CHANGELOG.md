@@ -163,7 +163,9 @@ The design history behind these changes lives in
   has no zoom buttons: Ctrl+wheel zooms at the pointer, Ctrl+0 fits, and the bar shows the
   zoom while zoomed. Under the capture: `<` and `>` for the previous and next Capture, its
   views between them; Tab / Shift+Tab step through the views. Caption… moved to the foot of
-  the side panel, away from Close; C opens it. A depth view is shown with its contrast
+  the side panel, away from Close; C opens it. `/` focuses the search. Every pick shows in the
+  outliner, and Shift+click on a row adds or removes one. N writes a note anywhere in the
+  overlay: on the capture, on the run selected in the Runs view, or on the run being played. A depth view is shown with its contrast
   stretched (nearer is still brighter, nothing drawn stays black; the file is unchanged), in
   the modal and on thumbnails; R or "raw depth" shows it as captured. Links in notes are blue and underlined, apart from code.
   A mouse button bound to an overlay action no longer takes the modal's drag.

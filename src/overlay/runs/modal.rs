@@ -166,7 +166,8 @@ fn help_lines(exact: bool) -> Vec<&'static str> {
         "Tab / Shift+Tab: the Capture's next or previous view (plain, ids, depth, …).",
         "Depth is shown with its contrast stretched (nearer is still brighter; the file is \
          unchanged); R shows it raw.",
-        "↑ ↓ walk the hierarchy (while searching, its matches); Enter in the search picks the best.",
+        "↑ ↓ walk the hierarchy (while searching, its matches). Shift+click a row adds it.",
+        "/ searches; Enter picks the best match, Esc leaves the search.",
         "Esc closes this help, then the capture.",
     ]
 }
@@ -804,12 +805,15 @@ fn escape_closes_the_modal(
     // Letters are the left hand's while the right is on the mouse; never while typing (the
     // search field; a dialog's keys are its own, below) or with Ctrl (its own shortcuts).
     let letters = !typing && !held.0.pressed(Key::Control);
-    let (mut caption, mut raw) = (false, false);
+    let (mut caption, mut raw, mut search) = (false, false, false);
     for key in keys.read() {
         if key.state != bevy::input::ButtonState::Pressed {
             continue;
         }
         escape |= key.key_code == KeyCode::Escape;
+        // `/` searches (by the character, whatever the layout puts it on; its own press
+        // reaches no field: the focus moves after text input read this frame's keys).
+        search |= letters && key.logical_key == Key::Character("/".into());
         enter |= typing && matches!(key.key_code, KeyCode::Enter | KeyCode::NumpadEnter);
         // A / D step through the run's Captures (review_0003 U6 had ← →), C captions this
         // one, R shows a depth view raw or with its contrast stretched.
@@ -850,6 +854,11 @@ fn escape_closes_the_modal(
         overlay
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::RenameCapture));
+    }
+    if search && view.enlarged.is_some() && !dialogs.any_open() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::OutlineFocus));
     }
     if raw && view.enlarged.is_some() && !dialogs.any_open() {
         overlay
@@ -1937,7 +1946,9 @@ pub(super) fn show_entity(world: &mut World, entity: u64) {
 /// An outliner row clicked: its entity picked (in link mode, added to the links), whether or
 /// not the capture has a row for it — the named root of a model usually has no box of its
 /// own; its parts do.
-pub(super) fn pick_entity(world: &mut World, entity: u64) {
+/// Picks `entity` from the outliner: alone, or with `add` (Shift+click) added to the picks —
+/// removed if it is one already, as Shift+click on the capture does.
+pub(super) fn pick_entity(world: &mut World, entity: u64, add: bool) {
     let mut view = world.resource_mut::<RunsView>();
     let Some(enlarged) = view.enlarged.as_mut() else {
         return;
@@ -1968,6 +1979,13 @@ pub(super) fn pick_entity(world: &mut World, entity: u64) {
     if enlarged.linking {
         if !enlarged.links.iter().any(|link| link.entity == entity) {
             enlarged.links.push(pick);
+        }
+    } else if add {
+        match enlarged.picked.iter().position(|p| p.entity == entity) {
+            Some(i) => {
+                enlarged.picked.remove(i);
+            }
+            None => enlarged.picked.push(pick),
         }
     } else {
         enlarged.picked = vec![pick];
@@ -2047,8 +2065,15 @@ fn outliner_rows(
     selected: Option<u64>,
     on_screen: &dyn Fn(u64) -> bool,
 ) -> (Vec<Value>, usize) {
+    let picks = if enlarged.linking {
+        &enlarged.links
+    } else {
+        &enlarged.picked
+    };
+    let picked: BTreeSet<u64> = picks.iter().map(|pick| pick.entity).collect();
     loaded.tree.rows(
         selected,
+        &picked,
         &enlarged.open,
         &enlarged.closed,
         None,
@@ -2126,12 +2151,24 @@ pub(super) fn pick_best_match(world: &mut World) {
             .and_then(|row| row["entity"].as_u64())
     };
     if let Some(best) = best {
-        pick_entity(world, best);
+        pick_entity(world, best, false);
     }
 }
 
 /// Esc in the filter field, or a press on the capture: the field lets go of the focus, so
 /// ← → step through Captures again.
+/// `/`: the filter field takes the focus (shown, as a keyboard focus is), to type a search.
+pub(super) fn focus_filter(world: &mut World) {
+    let field = {
+        let mut fields = world.query::<(Entity, &HtmlElement)>();
+        filter_field(fields.iter(world))
+    };
+    if let Some(field) = field {
+        world.insert_resource(bevy::input_focus::InputFocus::from_entity(field));
+        world.insert_resource(bevy::input_focus::InputFocusVisible(true));
+    }
+}
+
 pub(super) fn blur_filter(world: &mut World) {
     let field = {
         let mut fields = world.query::<(Entity, &HtmlElement)>();
@@ -2177,7 +2214,7 @@ pub(super) fn step_outliner(world: &mut World, step: i32) {
         };
         entities[index]
     };
-    pick_entity(world, next);
+    pick_entity(world, next, false);
 }
 
 /// The entity the outliner is about: the last pick (in link mode, the last link).

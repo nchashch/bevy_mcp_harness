@@ -44,6 +44,8 @@ pub(super) enum Subject {
     Run,
     /// The capture open in the modal, or what is picked in it.
     Capture,
+    /// The run being played (N in the overlay's main panel).
+    Live,
 }
 
 #[derive(Debug, Clone)]
@@ -380,6 +382,7 @@ fn add(world: &mut World) {
     }
     let result = match subject {
         Subject::Run => super::runs::run_note(world, text),
+        Subject::Live => super::runs::live_note(world, text),
         Subject::Capture => super::runs::annotate(world, text),
     };
     match result {
@@ -420,7 +423,7 @@ fn link(world: &mut World) {
             super::runs::start_linking(world);
             show_editor(world, false);
         }
-        Subject::Run => {}
+        Subject::Run | Subject::Live => {}
     }
 }
 
@@ -598,7 +601,7 @@ fn update_dialogs(
     let editor = dialogs.editor.as_ref().map(|editor| {
         let can_link = match editor.subject {
             Subject::Capture => true,
-            Subject::Run => false,
+            Subject::Run | Subject::Live => false,
         };
         json!({
             "about": super::runs::breakable(&editor.about),
@@ -608,7 +611,7 @@ fn update_dialogs(
             "can_link": can_link,
             "link_hint": match editor.subject {
                 Subject::Capture => "Link… lets you click things in the capture to link them.",
-                Subject::Run => "",
+                Subject::Run | Subject::Live => "",
             },
             "narrow": narrow,
             "scroll": {"editor-text": bar("editor-text"), "editor-preview": bar("editor-preview")},

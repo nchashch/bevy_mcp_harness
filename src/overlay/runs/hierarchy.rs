@@ -223,9 +223,13 @@ impl Tree {
     /// something can be found and picked here rather than in the image; with a `selected`
     /// entity, each entity on the path to it expanded, and it; and whatever is in `open`;
     /// every other entity with children folded. At most [`MAX_ROWS`].
+    /// `selected` is the active pick (the last, which ↑ ↓ walk from); `picked` every pick
+    /// (Shift+click adds), each marked and opened the way to.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn rows(
         &self,
         selected: Option<u64>,
+        picked: &BTreeSet<u64>,
         open: &BTreeSet<u64>,
         closed: &BTreeSet<u64>,
         hovered: Option<u64>,
@@ -259,10 +263,11 @@ impl Tree {
             }
         };
         let mut path: BTreeSet<u64> = BTreeSet::new();
-        if let Some(selected) = selected {
-            path.extend(self.ancestors(selected));
-            path.insert(selected);
+        for &pick in picked.iter().chain(selected.iter()) {
+            path.extend(self.ancestors(pick));
+            path.insert(pick);
         }
+        let is_picked = |entity: u64| Some(entity) == selected || picked.contains(&entity);
         let mut rows = Vec::new();
         let mut hidden = 0usize;
         let mut seen = BTreeSet::new();
@@ -299,8 +304,8 @@ impl Tree {
                 "indent": depth * 14,
                 "children": children.len() as u64 + more,
                 "expanded": expanded,
-                "selected": Some(entity) == selected,
-                "on_path": path.contains(&entity) && Some(entity) != selected,
+                "selected": is_picked(entity),
+                "on_path": path.contains(&entity) && !is_picked(entity),
                 "hovered": Some(entity) == hovered,
                 "on_screen": on_screen(entity),
                 "match": matches.is_some_and(|matches| matches.contains_key(&entity)),
@@ -372,14 +377,22 @@ mod tests {
         let none = BTreeSet::new();
         let visible = |_: u64| true;
         // Nothing picked: every tree, folded, named roots first.
-        let (rows, _) = tree.rows(None, &none, &none, None, &visible, None);
+        let (rows, _) = tree.rows(None, &BTreeSet::new(), &none, &none, None, &visible, None);
         let labels: Vec<&str> = rows
             .iter()
             .map(|row| row["label"].as_str().unwrap())
             .collect();
         assert_eq!(labels, ["goblin_1", "light 9v0"]);
         assert_eq!(rows[0]["expanded"], json!(false));
-        let (rows, hidden) = tree.rows(Some(bits(7)), &none, &none, None, &visible, None);
+        let (rows, hidden) = tree.rows(
+            Some(bits(7)),
+            &BTreeSet::new(),
+            &none,
+            &none,
+            None,
+            &visible,
+            None,
+        );
         let labels: Vec<&str> = rows
             .iter()
             .map(|row| row["label"].as_str().unwrap())
@@ -394,12 +407,28 @@ mod tests {
         assert_eq!(rows[2]["selected"], json!(true));
         assert_eq!(rows[0]["on_path"], json!(true));
         let open: BTreeSet<u64> = [bits(6)].into();
-        let (rows, _) = tree.rows(Some(bits(7)), &open, &none, Some(bits(8)), &visible, None);
+        let (rows, _) = tree.rows(
+            Some(bits(7)),
+            &BTreeSet::new(),
+            &open,
+            &none,
+            Some(bits(8)),
+            &visible,
+            None,
+        );
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[2]["hovered"], json!(true));
         assert_eq!(rows[2]["indent"], json!(28));
         let closed: BTreeSet<u64> = [bits(5)].into();
-        let (rows, _) = tree.rows(Some(bits(7)), &none, &closed, None, &visible, None);
+        let (rows, _) = tree.rows(
+            Some(bits(7)),
+            &BTreeSet::new(),
+            &none,
+            &closed,
+            None,
+            &visible,
+            None,
+        );
         assert_eq!(rows.len(), 2, "the root closed by hand");
     }
 
@@ -427,13 +456,21 @@ mod tests {
         assert_eq!(tree.subtree(1, 100), [1, 2]);
         let none = BTreeSet::new();
         assert!(
-            tree.rows(Some(1), &none, &none, None, &|_| true, None)
-                .0
-                .len()
+            tree.rows(
+                Some(1),
+                &BTreeSet::new(),
+                &none,
+                &none,
+                None,
+                &|_| true,
+                None
+            )
+            .0
+            .len()
                 <= 2
         );
         assert!(
-            tree.rows(None, &none, &none, None, &|_| true, None)
+            tree.rows(None, &BTreeSet::new(), &none, &none, None, &|_| true, None)
                 .0
                 .is_empty(),
             "no root"
@@ -449,7 +486,15 @@ mod tests {
         let visible = |_: u64| true;
         // The light and the sword match, the sword better.
         let matches = BTreeMap::from([(bits(9), 50), (bits(7), 90)]);
-        let (rows, _) = tree.rows(None, &none, &none, None, &visible, Some(&matches));
+        let (rows, _) = tree.rows(
+            None,
+            &BTreeSet::new(),
+            &none,
+            &none,
+            None,
+            &visible,
+            Some(&matches),
+        );
         let labels: Vec<&str> = rows
             .iter()
             .map(|row| row["label"].as_str().unwrap())
@@ -459,9 +504,25 @@ mod tests {
         assert_eq!(rows[0]["expanded"], json!(true));
         assert_eq!(rows[1]["match"], json!(true));
         let closed = BTreeSet::from([bits(5)]);
-        let (rows, _) = tree.rows(None, &none, &closed, None, &visible, Some(&matches));
+        let (rows, _) = tree.rows(
+            None,
+            &BTreeSet::new(),
+            &none,
+            &closed,
+            None,
+            &visible,
+            Some(&matches),
+        );
         assert_eq!(rows.len(), 2, "a match's way can still be folded by hand");
-        let (rows, _) = tree.rows(None, &none, &none, None, &visible, Some(&BTreeMap::new()));
+        let (rows, _) = tree.rows(
+            None,
+            &BTreeSet::new(),
+            &none,
+            &none,
+            None,
+            &visible,
+            Some(&BTreeMap::new()),
+        );
         assert!(rows.is_empty(), "nothing found");
     }
 }

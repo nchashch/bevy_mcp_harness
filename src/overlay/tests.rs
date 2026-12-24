@@ -265,6 +265,34 @@ fn a_typed_note_reaches_the_agent() {
     assert_eq!(again["notes"], json!([]), "read once: {again}");
 }
 
+/// N writes a note on what the overlay shows: on the main panel, the run being played (no
+/// run picked in the Runs view). The N typed in the note is text, not a second editor.
+#[test]
+fn n_writes_a_note_on_the_run_being_played() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "capture").is_some()
+    });
+    press_key(&mut app, "KeyN");
+    until(&mut app, "the editor", |app| !editor(app).is_null());
+    assert!(
+        plain(&editor(&app)["about"]).contains("being played"),
+        "{}",
+        editor(&app)
+    );
+    frames(&mut app, 3);
+    call(&mut app, "game/type", json!({"text": "no wall"}));
+    frames(&mut app, 3);
+    assert_eq!(fields(&mut app), [("no wall".to_owned(), true)]);
+    click(&mut app, "editor-add");
+    until(&mut app, "Add closes the editor", |app| {
+        editor(app).is_null()
+    });
+    let notes = call(&mut app, "game/notes", json!({"client": "agent"}));
+    assert_eq!(notes["notes"][0]["text"], json!("no wall"), "{notes}");
+}
+
 #[test]
 fn the_agent_panel_shows_presses_go_to_the_agent_not_the_game() {
     let mut app = app();
@@ -2964,7 +2992,72 @@ fn the_outliner_searches_names_components_and_values() {
         element_center(app, "outline-filter").is_some()
     });
     assert_eq!(rows(&mut app).len(), 4, "every tree: {:?}", rows(&mut app));
-    click(&mut app, "outline-filter");
+    // Several picks show in the outliner, and Shift+click on a row adds (or removes) one.
+    let selected = |app: &mut App| -> Vec<String> {
+        state(app)["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["selected"] == json!(true))
+            .map(|row| plain(&row["label"]))
+            .collect()
+    };
+    let row_ids = |app: &mut App| -> Vec<String> {
+        state(app)["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| format!("outline-{}", row["id"].as_str().unwrap_or("")))
+            .collect()
+    };
+    let ids = row_ids(&mut app);
+    let labels = rows(&mut app);
+    click(&mut app, &ids[0]);
+    frames(&mut app, 2);
+    assert_eq!(selected(&mut app), [labels[0].clone()]);
+    let shift = |app: &mut App, held: bool| {
+        call(
+            app,
+            "game/keyboard",
+            json!({"key": "ShiftLeft", "pressed": held}),
+        );
+        frames(app, 1);
+    };
+    // The rows may have moved (the pick's tree opened): found again by label.
+    let id_of = |app: &mut App, label: &str| {
+        let at = rows(app).iter().position(|l| l == label).unwrap();
+        row_ids(app)[at].clone()
+    };
+    let second = id_of(&mut app, &labels[3]);
+    shift(&mut app, true);
+    click(&mut app, &second);
+    shift(&mut app, false);
+    frames(&mut app, 2);
+    assert_eq!(
+        selected(&mut app),
+        [labels[0].clone(), labels[3].clone()],
+        "Shift+click adds"
+    );
+    assert_eq!(state(&mut app)["picked"].as_array().unwrap().len(), 2);
+    let first = id_of(&mut app, &labels[0]);
+    shift(&mut app, true);
+    click(&mut app, &first);
+    shift(&mut app, false);
+    frames(&mut app, 2);
+    assert_eq!(selected(&mut app), [labels[3].clone()], "and removes");
+    // / focuses the search field.
+    press_key(&mut app, "Slash");
+    frames(&mut app, 2);
+    assert_eq!(
+        app.world()
+            .resource::<bevy::input_focus::InputFocus>()
+            .get()
+            .and_then(|entity| app.world().get::<HtmlElement>(entity))
+            .and_then(|element| element.id.clone())
+            .as_deref(),
+        Some("outline-filter"),
+        "/ focuses the search"
+    );
     let search = |app: &mut App, text: &str| {
         for _ in 0..12 {
             press_key(app, "Backspace");
