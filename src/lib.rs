@@ -295,8 +295,9 @@ pub struct McpHarnessConfig {
     /// `from_env` reads `--no-capture-blackout` (and the old `--capture-blackout`, now the
     /// default).
     pub capture_blackout: bool,
-    /// Record this run's session, replay one, or neither (feature `record`; default
-    /// [`RecordMode::Off`]). `from_env` reads `--record` and `--replay <dir>`.
+    /// Record this run's session, replay one, or neither (feature `record`; default:
+    /// record, into the run folder's `recording/`). `from_env` reads `--no-record` and
+    /// `--replay <dir>`.
     #[cfg(feature = "record")]
     pub record: RecordMode,
     /// The playtest overlay's size (feature `overlay`; default 1): every length in its
@@ -375,7 +376,7 @@ impl Default for McpHarnessConfig {
             capture_components: CaptureComponents::default(),
             capture_blackout: true,
             #[cfg(feature = "record")]
-            record: RecordMode::Off,
+            record: RecordMode::default(),
             #[cfg(feature = "overlay")]
             overlay_scale: 1.0,
             #[cfg(feature = "overlay")]

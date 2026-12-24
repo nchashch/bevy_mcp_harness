@@ -8,7 +8,7 @@
 //!     ├── log.txt               the whole log (with `log_capture_layer`)
 //!     ├── captures/             screenshots, sidecars, annotated copies
 //!     ├── notes.jsonl           every note, at the first one
-//!     └── recording/            with `--record`
+//!     └── recording/            unless `--no-record`
 //! ```
 //!
 //! Everything is written uncompressed while the game plays; `scripts/pack-run.sh`, or the
@@ -57,7 +57,7 @@ impl RunPaths {
         self.dir.parent()
     }
 
-    /// The recording's directory (`--record`).
+    /// The recording's directory (recorded unless `--no-record`).
     #[cfg_attr(not(feature = "record"), allow(dead_code))]
     pub(crate) fn recording(&self) -> PathBuf {
         self.dir.join("recording")

@@ -973,7 +973,7 @@ fn pack(world: &mut World) {
 /// Why the selected run can't be replayed now, or `None` when it can.
 fn replay_blocker(view: &RunsView, entry: &RunEntry) -> Option<String> {
     let Some(recording) = entry.recording() else {
-        return Some("Not recorded: start the game with --record to replay a run.".to_owned());
+        return Some("Not recorded: this run was started with --no-record.".to_owned());
     };
     if entry.current {
         return Some("This run is still recording.".to_owned());
@@ -1035,7 +1035,7 @@ fn replay(world: &mut World) {
 }
 
 /// This process's arguments for the game started again to replay `recording`: the same
-/// flags (port, rendering, scale), without `--record` and any `--replay <dir>`, plus
+/// flags (port, rendering, scale), without `--record`/`--no-record` and any `--replay <dir>`, plus
 /// `--replay <recording>`. A host whose config doesn't read the flags (`from_env`) won't
 /// replay.
 pub(super) fn relaunch_args(
@@ -1046,7 +1046,7 @@ pub(super) fn relaunch_args(
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--record" => {}
+            "--record" | "--no-record" => {}
             "--replay" => {
                 args.next();
             }

@@ -56,6 +56,7 @@ jobs:
       - name: Clippy (lib)
         run: |
           cargo clippy --lib -- -D warnings
+          cargo clippy --lib --no-default-features -- -D warnings
           cargo clippy --lib --features fuzzing -- -D warnings
           cargo clippy --lib --features physics_debug -- -D warnings
           cargo clippy --lib --features physics_debug_f64 -- -D warnings

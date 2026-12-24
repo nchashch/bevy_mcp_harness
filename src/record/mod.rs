@@ -14,7 +14,7 @@
 //! `read_notes`) whether or not a session is being recorded, and written to the session when
 //! one is. Every note is also appended, as one JSON line, to the run folder's `notes.jsonl`
 //! (`crate::run`; created at the first note, beside the run's captures): a person's notes
-//! outlive the game without `--record`.
+//! outlive the game in a run without a recording (`--no-record`).
 //!
 //! Frame order while recording:
 //! - `First`: the overlay rewrites its own keys (feature `overlay`), then
@@ -49,15 +49,16 @@ use crate::brp::{EntityParam, PerClient, client_key, invalid_params, parse_param
 use crate::dispatch::MethodResult;
 
 /// Whether this run records a session, replays one, or neither — see
-/// [`crate::McpHarnessConfig::record`]. `from_env` reads `--record` (into the run folder's
-/// `recording/`) and `--replay <dir>`.
-#[derive(Clone, Debug, Default)]
+/// [`crate::McpHarnessConfig::record`]. Every run records by default (into the run folder's
+/// `recording/`): forgetting to turn it on loses a run that can't be played again, and it
+/// costs well under a microsecond a frame. `from_env` reads `--no-record` and
+/// `--replay <dir>` (`--record`, the default, is still accepted).
+#[derive(Clone, Debug)]
 pub enum RecordMode {
     /// Neither (notes are still kept for `read_notes`).
-    #[default]
     Off,
     /// Record a session into this directory (created), or, with `None`, into the run
-    /// folder's `recording/`.
+    /// folder's `recording/` (the default).
     Record {
         /// The session directory; `None` = `<run folder>/recording`.
         dir: Option<PathBuf>,
@@ -69,8 +70,14 @@ pub enum RecordMode {
     },
 }
 
+impl Default for RecordMode {
+    fn default() -> Self {
+        Self::Record { dir: None }
+    }
+}
+
 impl RecordMode {
-    /// The mode `--record` / `--replay <dir>` in `args` ask for.
+    /// The mode `--no-record` / `--replay <dir>` in `args` ask for: recording otherwise.
     pub(crate) fn from_args(args: &[String]) -> Self {
         if let Some(dir) = args
             .iter()
@@ -81,10 +88,10 @@ impl RecordMode {
                 dir: PathBuf::from(dir),
             };
         }
-        if args.iter().any(|arg| arg == "--record") {
-            return Self::Record { dir: None };
+        if args.iter().any(|arg| arg == "--no-record") {
+            return Self::Off;
         }
-        Self::Off
+        Self::default()
     }
 }
 

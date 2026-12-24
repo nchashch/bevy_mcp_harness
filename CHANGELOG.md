@@ -13,6 +13,11 @@ The design history behind these changes lives in
 
 ### Breaking
 
+- **Every run is recorded by default** ([ADR 0022](docs/agents/adr/0022-one-input-path-recordings-as-the-agents-input.md)):
+  `record` is a default feature and recording the default mode, into the run folder's
+  `recording/`; forgetting to turn it on lost runs that couldn't be played again, and it
+  costs under a microsecond a frame. `--no-record` (or `RecordMode::Off`, or
+  `default-features = false`) turns it off; `--record` is still accepted.
 - **Frame numbers are the game's**: a note's, a capture's and a log line's `frame`,
   `run.json`'s `frames` and `game/time`'s `frame` count the updates in which the game's clock
   ran (see Game frames under Added), not every app update; `updates` has the old count.

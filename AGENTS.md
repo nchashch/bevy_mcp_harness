@@ -197,7 +197,7 @@ cargo run -q --example menu_ui -- --offscreen # no window (GPU into an image); -
 cargo run -q --example physics_3d --features physics_debug -- --offscreen   # the physics view's fixture
 cargo test --all-targets --features fuzzing && cargo test --doc   # what CI runs
 cargo test --lib --features overlay,render_debug   # the overlay and record/replay tests (src/overlay/tests.rs, src/record/tests.rs)
-cargo run -q --release --example quest_3d --features playtest -- --record   # F4: the playtest overlay, every view; the run under mcp_harness/runs/latest/
+cargo run -q --release --example quest_3d --features playtest   # recorded by default; F4: the playtest overlay, every view; the run under mcp_harness/runs/latest/
 cargo run -q --example menu_ui --features overlay -- --replay mcp_harness/runs/<run>/recording   # same build only
 VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json \
   cargo test --features render_debug,physics_debug --test render -- --ignored   # captures, lavapipe
@@ -308,8 +308,8 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
 - `auth: McpAuth`: `Token` (default: `BEVY_MCP_HARNESS_TOKEN`, else a random token in
   `mcp_harness/mcp_token`, 0600), `Fixed(String)`, `None` (no token — loopback only, any
   local page can call it).
-- `--mcp-port` / `--no-render` / `--no-listener` (and, with `record`, `--record` /
-  `--replay <dir>`; with `overlay`, `--overlay-scale <factor>`, `--overlay-key <inputs>`,
+- `--mcp-port` / `--no-render` / `--no-listener` (and, with `record` — a default feature — `--no-record` /
+  `--replay <dir>`; every run records unless `--no-record`, ADR 0022; with `overlay`, `--overlay-scale <factor>`, `--overlay-key <inputs>`,
   `--quick-capture-key <inputs>`) are read by `McpHarnessConfig::from_env` /
   `from_env_with_default_port(mcp)` (servers with their own conventions).
 - **`run_dir: Option<PathBuf>`: one folder per run** (`src/run.rs`; a run is one start of
@@ -813,7 +813,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
 - **Notes** (`game/note`, `game/notes`) are kept in a ring of 256 with a per-client read
   cursor, recorded or not, and each is appended as a JSON line to
   the run folder's `notes.jsonl` (created at the first note; both methods answer its path
-  as `file`) — without `--record` a person's notes were lost when the
+  as `file`) — without a recording a person's notes were lost when the
   game exited; a note snapshots its entities (reflected components, the game's
   `describe_entity`). The overlay's are author `human`, presses on the agent's panel
   `kind: press` with the button's `data-with` — clicks and submits only; the panel's

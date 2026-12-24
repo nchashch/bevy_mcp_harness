@@ -569,6 +569,9 @@ pub(crate) fn no_render_app_with(edit: impl FnOnce(&mut crate::McpHarnessConfig)
         // a shared one listed every run any test left in the temp directory (thousands:
         // half a second a frame with the view open).
         run_dir: Some(test_run_dir().join("run")),
+        // Parallel tests share the run folder: a test that records says where.
+        #[cfg(feature = "record")]
+        record: crate::RecordMode::Off,
         ..Default::default()
     };
     // The person's saved bindings live in the working directory: not a test's to read.
@@ -905,6 +908,8 @@ fn dump_serves_the_clickable_hook() {
                 // In-process only: no port to fight over between parallel tests.
                 mcp_listener: false,
                 run_dir: Some(test_run_dir().join("run")),
+                #[cfg(feature = "record")]
+                record: crate::RecordMode::Off,
                 // A host convention without `Interaction`: the widget button.
                 clickable: Some(std::sync::Arc::new(|world, entity| {
                     world.get::<bevy::ui_widgets::Button>(entity).is_some()

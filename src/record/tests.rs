@@ -808,3 +808,28 @@ fn every_kind_of_input_replays() {
     assert_eq!(replayed, recorded);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn runs_record_unless_told_not_to() {
+    let args = |list: &[&str]| list.iter().map(|arg| arg.to_string()).collect::<Vec<_>>();
+    assert!(matches!(
+        RecordMode::from_args(&args(&["game"])),
+        RecordMode::Record { dir: None }
+    ));
+    assert!(matches!(
+        RecordMode::from_args(&args(&["game", "--record"])),
+        RecordMode::Record { dir: None }
+    ));
+    assert!(matches!(
+        RecordMode::from_args(&args(&["game", "--no-record"])),
+        RecordMode::Off
+    ));
+    assert!(matches!(
+        RecordMode::from_args(&args(&["game", "--no-record", "--replay", "x"])),
+        RecordMode::Replay { .. }
+    ));
+    assert!(matches!(
+        crate::McpHarnessConfig::default().record,
+        RecordMode::Record { dir: None }
+    ));
+}

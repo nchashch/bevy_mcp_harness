@@ -64,8 +64,9 @@ here, without trusting whatever launch line someone else used.
 
 Particularities worth remembering:
 
-- CLI flags `--mcp-port N` / `--no-render` / `--no-listener` (and `--record` /
-  `--replay <dir>` with the `record` feature) are read by
+- CLI flags `--mcp-port N` / `--no-render` / `--no-listener` (and `--no-record` /
+  `--replay <dir>` with the `record` feature, on by default: every run records unless
+  `--no-record`) are read by
   `McpHarnessConfig::from_env` if the host opts into it. Reported flags in
   `game/client_info` are the **effective** ones — trust them over the launch
   line.
@@ -919,7 +920,7 @@ your captures are the same either way. `enable_tools {"groups":["human"]}`:
 - Everything a run produced is in its folder, `run_dir` in `client_info`
   (`mcp_harness/runs/<ms>-<port>/`, `runs/latest` is the newest): `run.json` (what ran and
   how it ended), `log.txt` (the whole log, uncut — `logs` serves only the last 2000 lines
-  and skips the harness's network lines), `captures/`, `notes.jsonl`. With `--record`, the
+  and skips the harness's network lines), `captures/`, `notes.jsonl`. Unless the game ran with `--no-record`, the
   whole session — their input, yours, every tool call and note — is in its `recording/`;
   `--replay <dir>` plays it back in the same build. Cite the run folder and frame in a
   report. Everything is uncompressed while the game runs; `scripts/pack-run.sh <run folder>`

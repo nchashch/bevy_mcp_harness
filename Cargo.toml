@@ -43,6 +43,9 @@ include = [
 # bevy_dev_tools) as a screenshot `debug_view` parameter. Off by default: it pulls
 # `bevy_dev_tools` (and its render-pipeline deps) into host builds that enable it.
 [features]
+# Recording is on unless a game opts out (ADR 0022): a run that wasn't recorded can't be
+# played again. `default-features = false` (or `--no-record` at run time) turns it off.
+default = ["record"]
 render_debug = [
     "dep:bevy_dev_tools",
     "bevy/bevy_dev_tools",
