@@ -6,8 +6,9 @@
 //! its own, and its preview on the right, rendered as the note will be shown
 //! ([`super::markdown::note_html`]). It says what the note will be about. **Link…** inserts
 //! `[label](entity:<id>)` at the cursor: in the capture modal the editor steps aside while
-//! the person picks what to link (click, again for the one behind, Shift+click for more,
-//! then Insert); on the game now it links the selection. Ctrl+Enter adds the note, as Add
+//! the person picks what to link exactly as they pick anything there (click, again for the
+//! one behind, Shift+click for more, the outliner and its search), then Insert puts a link
+//! for each pick, in order. Ctrl+R is Link…, and Insert while linking. Ctrl+Enter adds the note, as Add
 //! does; Esc or Close puts the editor away and keeps the text as a draft for the same
 //! subject. The template re-renders as the preview changes; bevy_markup keeps a field's typed
 //! text while its initial value (the draft it opened with) stays the same.
@@ -517,12 +518,13 @@ fn dialog_keys(
     focus: Option<Res<bevy::input_focus::InputFocus>>,
     dialogs: Res<Dialogs>,
     ui: DialogFields,
+    runs: Res<super::runs::RunsView>,
     mut overlay: ResMut<Overlay>,
 ) {
-    let pressed: Vec<Key> = keys
+    let pressed: Vec<(KeyCode, Key)> = keys
         .read()
         .filter(|key| key.state == ButtonState::Pressed)
-        .map(|key| key.logical_key.clone())
+        .map(|key| (key.key_code, key.logical_key.clone()))
         .collect();
     if pressed.is_empty() || !dialogs.any_open() {
         return;
@@ -530,9 +532,26 @@ fn dialog_keys(
     let focused = focus.and_then(|focus| focus.get());
     let field = |id: &str, editor: bool| focused.is_some() && ui.element(id, editor) == focused;
     let modified = logical.0.pressed(Key::Control) || logical.0.pressed(Key::Super);
-    for key in pressed {
+    // The capture modal's search has the focus while linking: Esc is the search's.
+    let searching = runs.searching();
+    let can_link = dialogs
+        .editor
+        .as_ref()
+        .is_some_and(|editor| editor.subject == Subject::Capture);
+    for (code, key) in pressed {
+        // Ctrl+R ("reference": the left hand's, the right picks with the mouse): Link… in the
+        // editor; while linking, Insert. By the key's place, as Ctrl changes the character.
+        if code == KeyCode::KeyR && logical.0.pressed(Key::Control) && can_link {
+            overlay.actions.push(Action::Dialog(if dialogs.linking() {
+                DialogAction::InsertLinks
+            } else {
+                DialogAction::Link
+            }));
+            continue;
+        }
         let action = match key {
             Key::Escape if dialogs.rename.is_some() => DialogAction::RenameCancel,
+            Key::Escape if dialogs.linking() && searching => continue,
             Key::Escape if dialogs.linking() => DialogAction::StopLinking,
             Key::Escape if dialogs.editor.is_some() => DialogAction::Close,
             Key::Enter if modified && field("editor-text", true) => DialogAction::Add,

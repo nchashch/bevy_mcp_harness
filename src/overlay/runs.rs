@@ -238,6 +238,14 @@ pub(super) struct RunsView {
 }
 
 impl RunsView {
+    /// The capture modal's search had the focus at the last frame's end (Bevy's text input may
+    /// drop it on this frame's Esc before anyone reads it).
+    pub(super) fn searching(&self) -> bool {
+        self.enlarged
+            .as_ref()
+            .is_some_and(|enlarged| enlarged.filter_focused)
+    }
+
     /// What the template is shown (tests read the view through it).
     #[cfg(test)]
     pub(super) fn context(&self) -> Value {

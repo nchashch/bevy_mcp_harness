@@ -1,12 +1,12 @@
 {% from "scrollbar.html" import scrollbar %}
 {% if linking %}
 <p class="section">Link to…</p>
-<p class="state">Click what to link; again at the same spot for the one behind, Shift+click for more.</p>
+<p class="state">Pick what to link as you pick anything: click (again for the one behind), Shift+click for more, or in the hierarchy (/ searches). Each gets its link, in order.</p>
 <!-- Always one line: picking must not move the capture under the pointer. -->
 <p class="state">{% if here %}{{ here }}{% else %}&nbsp;{% endif %}</p>
 <p class="label">{% if links %}{{ links }}{% else %}&nbsp;{% endif %}</p>
 <div class="row">
-  <button id="link-insert" data-on-click="harness:link-insert">Insert {% if links %}the links{% else %}links{% endif %}</button>
+  <button id="link-insert" data-on-click="harness:link-insert">Insert {% if links %}the links{% else %}links{% endif %} (Ctrl+R)</button>
   <button id="link-back" data-on-click="harness:link-back">Back to the note</button>
 </div>
 {% else %}

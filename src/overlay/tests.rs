@@ -1175,7 +1175,18 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         json!({"text": "the barrel floats over "}),
     );
     frames(&mut app, 3);
-    click(&mut app, "editor-link");
+    // Ctrl+R: Link… (the left hand's; the right picks).
+    let ctrl = |app: &mut App, held: bool| {
+        call(
+            app,
+            "game/keyboard",
+            json!({"key": "ControlLeft", "pressed": held}),
+        );
+        frames(app, 1);
+    };
+    ctrl(&mut app, true);
+    press_key(&mut app, "KeyR");
+    ctrl(&mut app, false);
     until(&mut app, "link mode", |app| {
         element_center(app, "link-insert").is_some()
     });
@@ -1183,14 +1194,84 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
         element_center(&mut app, "editor-text").is_none(),
         "the editor stepped aside"
     );
+    // Picked as anything is: the wall on the capture, then Shift+click on the barrel's row
+    // in the outliner adds it; both are marked there.
     let wall = on_capture(60.0, 60.0);
     press_at(&mut app, wall.x, wall.y);
     frames(&mut app, 2);
-    click(&mut app, "link-insert");
-    until(&mut app, "the link in the note", |app| {
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ShiftLeft", "pressed": true}),
+    );
+    frames(&mut app, 1);
+    click(&mut app, "outline-42");
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ShiftLeft", "pressed": false}),
+    );
+    frames(&mut app, 2);
+    let marked: Vec<u64> =
+        super::runs::modal_state(app.world_mut()).unwrap()["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["selected"] == json!(true))
+            .filter_map(|row| row["entity"].as_u64())
+            .collect();
+    assert_eq!(marked.len(), 2, "both links marked in the outliner");
+    // Shift+click again takes it off, as in picking, and once more puts it back.
+    let links = |app: &mut App| {
+        super::runs::modal_state(app.world_mut()).unwrap()["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| row["selected"] == json!(true))
+            .count()
+    };
+    for expected in [1, 2] {
+        call(
+            &mut app,
+            "game/keyboard",
+            json!({"key": "ShiftLeft", "pressed": true}),
+        );
+        frames(&mut app, 1);
+        click(&mut app, "outline-42");
+        call(
+            &mut app,
+            "game/keyboard",
+            json!({"key": "ShiftLeft", "pressed": false}),
+        );
+        frames(&mut app, 2);
+        assert_eq!(links(&mut app), expected);
+    }
+    // The search works while linking: / focuses it, Esc leaves it and stays linking.
+    press_key(&mut app, "Slash");
+    frames(&mut app, 2);
+    let focused = |app: &mut App| {
+        app.world()
+            .resource::<bevy::input_focus::InputFocus>()
+            .get()
+            .and_then(|entity| app.world().get::<HtmlElement>(entity))
+            .and_then(|element| element.id.clone())
+    };
+    assert_eq!(focused(&mut app).as_deref(), Some("outline-filter"));
+    press_key(&mut app, "Escape");
+    frames(&mut app, 2);
+    assert_ne!(focused(&mut app).as_deref(), Some("outline-filter"));
+    assert!(
+        element_center(&mut app, "link-insert").is_some(),
+        "still linking"
+    );
+    // Ctrl+R again inserts a link for each, in order.
+    ctrl(&mut app, true);
+    press_key(&mut app, "KeyR");
+    ctrl(&mut app, false);
+    until(&mut app, "the links in the note", |app| {
         fields(app)
             .first()
-            .is_some_and(|(text, _)| text.ends_with("[wall](entity:43)"))
+            .is_some_and(|(text, _)| text.ends_with("[wall](entity:43) [barrel](entity:42)"))
     });
     frames(&mut app, 2);
     assert!(
@@ -1213,7 +1294,7 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     let about = &lines[1]["about"];
     assert_eq!(
         lines[1]["text"],
-        json!("the barrel floats over [wall](entity:43)"),
+        json!("the barrel floats over [wall](entity:43) [barrel](entity:42)"),
         "{lines:?}"
     );
     assert_eq!(about["capture"], json!("1500-human-plain.png"));

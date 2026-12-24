@@ -1056,7 +1056,15 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `add`, read from `OverlayKeys`). N, in every mode (`note_key`, `RunsAction::WriteNote`): a
   note on the capture in the modal, else on the run selected in the Runs view, else on the
   run being played (`Subject::Live`, `game/note` without `run`); not while a text field has
-  the focus, a dialog is open, Keys waits for an input, or Ctrl / Alt / Super is held. The side panel's foot
+  the focus, a dialog is open, Keys waits for an input, or Ctrl / Alt / Super is held.
+  Linking (the editor's Link…, Ctrl+R — "reference", the left hand's while the right picks;
+  Ctrl+R again inserts) picks exactly as picking does, into `Enlarged::links`: a click
+  replaces, Shift+click adds or removes, on the capture and in the outliner, which marks the
+  links; the modal's picking keys (`/`, ↑ ↓, Enter, Tab, Ctrl+0) work while linking
+  (`picking` in `escape_closes_the_modal`; the rest waits for the editor), and Esc in the
+  search leaves the search, not link mode (`dialog_keys` reads `RunsView::searching`, the
+  frame-end record: Bevy's field may drop the focus on that Esc first). Insert writes a
+  link per pick, in order. The side panel's foot
   has Caption… on the left — far from Close, which it sat next to — and `?` on the right
   (`button.square`: 1.2em wide, centred; also `<` `>`; `RunsAction::Help`, `Enlarged::help`): the gesture help
   (`help_lines`) as a popup under the top bar (`.help-pop`, absolute; the bar's root is

@@ -113,7 +113,7 @@ pub(super) struct Enlarged {
     filter: String,
     matches: Option<BTreeMap<u64, u32>>,
     searched: bool,
-    filter_focused: bool,
+    pub(super) filter_focused: bool,
     /// The gesture help is open (the bar's `?`).
     pub(super) help: bool,
     /// How far the pointer moved since the last right or middle press on the capture: a right
@@ -835,8 +835,11 @@ fn escape_closes_the_modal(
             && (key.key_code == KeyCode::Digit0 || key.key_code == KeyCode::Numpad0);
     }
     // Ctrl+0: back to the fitted view.
+    // Linking (the editor stepped aside) picks as the modal does: its picking keys work; the
+    // rest (another Capture, the caption, raw depth, closing) waits for the editor.
+    let picking = !dialogs.any_open() || dialogs.linking();
     if fit_key
-        && !dialogs.any_open()
+        && picking
         && let Some(enlarged) = view.enlarged.as_mut()
     {
         (enlarged.zoom, enlarged.pan) = (1.0, Vec2::ZERO);
@@ -855,7 +858,7 @@ fn escape_closes_the_modal(
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::RenameCapture));
     }
-    if search && view.enlarged.is_some() && !dialogs.any_open() {
+    if search && view.enlarged.is_some() && picking {
         overlay
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::OutlineFocus));
@@ -865,20 +868,26 @@ fn escape_closes_the_modal(
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::RawDepth));
     }
-    if views != 0 && view.enlarged.is_some() && !dialogs.any_open() {
+    if views != 0 && view.enlarged.is_some() && picking {
         overlay
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::ViewStep(views)));
     }
-    if walk != 0 && view.enlarged.is_some() && !dialogs.any_open() {
+    if walk != 0 && view.enlarged.is_some() && picking {
         overlay
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::OutlineStep(walk)));
     }
-    if enter && view.enlarged.is_some() && !dialogs.any_open() {
+    if enter && view.enlarged.is_some() && picking {
         overlay
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::OutlineBest));
+    }
+    // Esc in the search while linking leaves the search (the dialog leaves it alone).
+    if escape && typing && dialogs.linking() && view.enlarged.is_some() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::OutlineBlur));
     }
     if escape && view.enlarged.is_some() && !dialogs.any_open() {
         let help = view.enlarged.as_ref().is_some_and(|enlarged| enlarged.help);
@@ -1947,7 +1956,8 @@ pub(super) fn show_entity(world: &mut World, entity: u64) {
 /// not the capture has a row for it — the named root of a model usually has no box of its
 /// own; its parts do.
 /// Picks `entity` from the outliner: alone, or with `add` (Shift+click) added to the picks —
-/// removed if it is one already, as Shift+click on the capture does.
+/// removed if it is one already, as Shift+click on the capture does. Linking, the same into
+/// what to link.
 pub(super) fn pick_entity(world: &mut World, entity: u64, add: bool) {
     let mut view = world.resource_mut::<RunsView>();
     let Some(enlarged) = view.enlarged.as_mut() else {
@@ -1976,19 +1986,21 @@ pub(super) fn pick_entity(world: &mut World, entity: u64, add: bool) {
         rect,
     };
     enlarged.open.extend(opened);
-    if enlarged.linking {
-        if !enlarged.links.iter().any(|link| link.entity == entity) {
-            enlarged.links.push(pick);
-        }
-    } else if add {
-        match enlarged.picked.iter().position(|p| p.entity == entity) {
+    // Linking picks exactly as picking does, into its own list.
+    let list = if enlarged.linking {
+        &mut enlarged.links
+    } else {
+        &mut enlarged.picked
+    };
+    if add {
+        match list.iter().position(|p| p.entity == entity) {
             Some(i) => {
-                enlarged.picked.remove(i);
+                list.remove(i);
             }
-            None => enlarged.picked.push(pick),
+            None => list.push(pick),
         }
     } else {
-        enlarged.picked = vec![pick];
+        *list = vec![pick];
     }
     enlarged.here = 0;
     enlarged.at = None;
