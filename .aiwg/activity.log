@@ -14,3 +14,4 @@
 ## [2026-12-24 03:45] update | bevy_mcp_harness: hotpath profiling features + profile_the_overlay; overlay no longer rebuilds templates on idle frames (Runs view 2.8→0.6 ms); note-field clicks fixed (0fdb226)
 ## [2026-12-24 04:12] update | bevy_mcp_harness: Enter/Shift+Enter pick from the hierarchy cursor; GameFrame numbers frames by the game's clock
 ## [2026-12-24 04:30] update | bevy_mcp_harness: record/replay every input kind (gamepads, touch, cursor, gestures, IME, file drops); overlay lets go of fingers and pads
+## [2026-12-24 05:40] update | bevy_mcp_harness: overlay Tools menu (MCP client of the game's listener), identify required per session, every MCP call recorded with its origin, run.json kind/display/participants (ADR 0023)

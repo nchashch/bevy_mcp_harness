@@ -267,6 +267,11 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- **The overlay's tooltips are readable wherever their button is**: the text wraps inside
+  the panel (a long one ran over the panel's edge and off the screen) at any UI and text
+  size, and the panel follows the pointer: below and right of it, left of it at the
+  window's right edge, above it at the foot, never off the window.
+
 - **A replayed click reaches the UI**: replay now also writes the input as the window events
   picking reads, so clicks and hovers on UI and picked meshes happen in the replay too.
 - **Opening the overlay lets go of fingers and gamepads**, as it did of keys and mouse

@@ -797,13 +797,13 @@ button.off {
 /* A button's hint (hints.rs): what it does and its key, beside it; never takes the pointer. */
 .hint-root {
   pointer-events: none;
-  max-width: 340px;
   padding: 5px 8px;
   background-color: #0d1117;
   border: 1px solid #3a4a5a;
   border-radius: 4px;
 }
 
+/* Its width comes from the template (`hints.rs`): the window's, at most 322px × scale. */
 .hint-text {
   color: #c9d1d9;
 }

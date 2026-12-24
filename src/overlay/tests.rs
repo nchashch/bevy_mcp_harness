@@ -348,7 +348,7 @@ fn a_typed_note_reaches_the_agent() {
     assert_eq!(again["notes"], json!([]), "read once: {again}");
 }
 
-/// A button's hint shows after the pointer rests on it, below it, and goes when the pointer
+/// A button's hint shows after the pointer rests on it, below the pointer, and goes when the pointer
 /// leaves; it never takes the pointer, and a game's tooltips (bevy_markup's resource) are
 /// left alone.
 #[test]
@@ -3899,4 +3899,137 @@ fn the_tools_menu_calls_what_an_agent_calls_and_the_run_says_a_person_did() {
     assert_eq!(slowed.arguments["speed"], json!(0.25));
     assert!(slowed.ok);
     let _ = std::fs::remove_dir_all(&run_dir);
+}
+
+fn hint_text(app: &mut App) -> Option<Value> {
+    let world = app.world_mut();
+    let mut hints =
+        world.query_filtered::<&bevy_markup::prelude::TemplateContext, With<super::hints::Hint>>();
+    hints
+        .iter(world)
+        .next()
+        .map(|context| serde_json::to_value(&context.0).unwrap_or_default())
+}
+
+/// The hint's panel and its text, as laid out: the panel's rect, the text block's rect and
+/// the laid-out text's size.
+fn hint_layout(app: &mut App) -> Option<(Rect, Rect, Vec2)> {
+    let world = app.world_mut();
+    let mut hints = world.query_filtered::<(
+        Entity,
+        &ComputedNode,
+        &bevy::ui::UiGlobalTransform,
+        &InheritedVisibility,
+    ), With<super::hints::Hint>>();
+    let (root, node, at, visible) = hints.iter(world).next()?;
+    if !visible.get() || node.size() == Vec2::ZERO {
+        return None;
+    }
+    let scale = node.inverse_scale_factor();
+    let panel = Rect::from_center_size(at.translation * scale, node.size() * scale);
+    let mut texts = world.query::<(
+        &bevy::text::TextLayoutInfo,
+        &ComputedNode,
+        &bevy::ui::UiGlobalTransform,
+    )>();
+    let mut descendants = world.query::<&Children>();
+    let mut stack = vec![root];
+    while let Some(entity) = stack.pop() {
+        if let Ok((layout, node, at)) = texts.get(world, entity) {
+            let rect = Rect::from_center_size(at.translation * scale, node.size() * scale);
+            // The glyphs' extent: what is drawn (the layout's own size counts a wrapped
+            // line's trailing space, which draws nothing).
+            let ink = layout
+                .glyphs
+                .iter()
+                .map(|glyph| glyph.position + glyph.atlas_info.rect.size() / 2.0)
+                .fold(Vec2::ZERO, Vec2::max);
+            return Some((panel, rect, ink * scale));
+        }
+        if let Ok(children) = descendants.get(world, entity) {
+            stack.extend(children.iter());
+        }
+    }
+    None
+}
+
+/// A hint is readable wherever its button is: in a narrow window, on a button near the right
+/// edge, the panel stays on screen (left of the pointer, above it near the foot), its long
+/// text wraps, and the text stays on the panel.
+#[test]
+fn hints_stay_on_screen_and_their_text_on_the_panel() {
+    let size = UVec2::new(420, 300);
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.offscreen = crate::OffscreenMode::Owned(size);
+    });
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "close").is_some()
+    });
+    let viewport = Rect::new(0.0, 0.0, size.x as f32, size.y as f32);
+    for sizes in [
+        &[][..],
+        // Larger UI and text: more lines, still on the panel and the screen.
+        &[
+            crate::overlay::display::DisplayAction::Ui(2),
+            crate::overlay::display::DisplayAction::Text(4),
+        ][..],
+    ] {
+        for action in sizes {
+            crate::overlay::display::run(app.world_mut(), action.clone());
+        }
+        frames(&mut app, 10);
+        check_hints(&mut app, viewport);
+    }
+}
+
+fn check_hints(app: &mut App, viewport: Rect) {
+    // The buttons farthest right and lowest: each one's hint is long.
+    let mut buttons = ["close", "display", "keys", "tools", "blackout", "capture"]
+        .into_iter()
+        .filter_map(|id| element_center(app, id).map(|at| (id, at)))
+        .collect::<Vec<_>>();
+    buttons.sort_by(|a, b| (b.1.x + b.1.y).total_cmp(&(a.1.x + a.1.y)));
+    assert!(!buttons.is_empty());
+    for (id, at) in buttons.into_iter().take(3) {
+        call(
+            app,
+            "game/mouse",
+            json!({"input": "move_to", "x": 2.0, "y": 2.0}),
+        );
+        frames(app, 3);
+        call(
+            app,
+            "game/mouse",
+            json!({"input": "move_to", "x": at.x, "y": at.y}),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        until(app, "the hint", |app| hint_layout(app).is_some());
+        frames(app, 3);
+        let (panel, text, laid_out) = hint_layout(app).unwrap();
+        let inside = |outer: Rect, inner: Rect| {
+            inner.min.x >= outer.min.x - 1.0
+                && inner.min.y >= outer.min.y - 1.0
+                && inner.max.x <= outer.max.x + 1.0
+                && inner.max.y <= outer.max.y + 1.0
+        };
+        assert!(
+            inside(viewport, panel),
+            "#{id}: the panel {panel:?} on screen"
+        );
+        assert!(
+            inside(panel, text),
+            "#{id}: the text {text:?} on the panel {panel:?}"
+        );
+        assert!(
+            laid_out.x <= text.width() + 1.0 && laid_out.y <= text.height() + 1.0,
+            "#{id}: the text {laid_out} fits its block {text:?}: {:?}",
+            hint_text(app)
+        );
+        assert!(
+            !panel.contains(at + Vec2::new(1.0, 1.0)),
+            "#{id}: the panel {panel:?} leaves the pointer {at} free"
+        );
+    }
 }

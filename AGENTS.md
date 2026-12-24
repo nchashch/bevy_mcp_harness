@@ -1140,8 +1140,15 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   run being played (`Subject::Live`, `game/note` without `run`); not while a text field has
   the focus, a dialog is open, Keys waits for an input, or Ctrl / Alt / Super is held.
   Every overlay button has a `data-hint` (what it does, its key; rebindable keys from the
-  context): `hints.rs` shows it after a 0.45 s rest (real time), anchored below by
-  `HtmlAnchor`, `hint.html`, an `OverlayRoot` (hidden in captures) that takes no pointer. Not
+  context): `hints.rs` shows it after a 0.45 s rest (real time) by the pointer
+  (`hints::place`: below-right of it, left of it at the right edge, above it at the foot,
+  clamped into the window), `hint.html`, an `OverlayRoot` (hidden in captures) that takes
+  no pointer. It is laid out at the window's corner and moved by its `UiTransform`
+  (`place_hints`, before layout, at last frame's size; hidden until it has one), so its
+  size never depends on where it is; its text wraps at a `max-width` the template is given
+  (`text_width`: 322 px × scale, or what a narrow window leaves). A width the panel only
+  clamped (CSS `max-width` on the root) left the text measured one line long: over the
+  panel's edge and off the screen. Not
   bevy_markup's `data-tooltip`: `HtmlTooltips` is one global resource, the game's.
   Clicks in the overlay's text fields (`text_clicks.rs`): bevy_picking counts every press on
   an entity within 500 ms as the next of a multi-click wherever it lands, and Bevy's text
