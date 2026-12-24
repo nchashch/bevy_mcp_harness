@@ -2598,7 +2598,7 @@ fn arrows_step_through_captures_keeping_the_view() {
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
 
-/// The outliner scrolls in a pane of its own, a third of the side panel at most, so the
+/// The outliner scrolls in a pane of its own, 30% of the side panel at most, so the
 /// notes below stay in reach; a new selection's row scrolls into view.
 #[test]
 fn a_long_hierarchy_scrolls_in_its_own_pane() {
@@ -2692,5 +2692,147 @@ fn a_long_hierarchy_scrolls_in_its_own_pane() {
         };
         row.min.y >= outline.min.y - 0.5 && row.max.y <= outline.max.y + 0.5
     });
+    let _ = std::fs::remove_dir_all(runs.parent().unwrap());
+}
+
+/// The outliner's search: typed loosely, it finds by name, component type and value; the
+/// matches list best first in their trees; ↑ ↓ walk only the matches, Enter picks the best,
+/// ← → stay in the field, Esc leaves the field (a second Esc closes the modal).
+#[test]
+fn the_outliner_searches_names_components_and_values() {
+    let runs = crate::brp::tests::test_run_dir().join("runs");
+    let old = runs.join("1000-15710");
+    std::fs::create_dir_all(old.join("captures")).unwrap();
+    std::fs::write(
+        old.join("run.json"),
+        json!({"app_name": "quest", "started_unix_ms": 1000, "ended_unix_ms": 61_000,
+               "frames": 3600, "exit": "success"})
+        .to_string(),
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(640, 360, image::Rgba([10, 200, 10, 255]))
+        .save(old.join("captures/1500-gate.png"))
+        .unwrap();
+    let bits = |index: u32| Entity::from_raw_u32(index).unwrap().to_bits();
+    let (camera, goblin, mesh, goblin2, chest) = (bits(1), bits(2), bits(3), bits(4), bits(5));
+    std::fs::write(
+        old.join("captures/1500-gate.json"),
+        json!({
+            "hierarchy": {
+                camera.to_string(): {"children": [], "kind": "camera",
+                    "components": ["Camera", "Camera3d", "Transform"]},
+                goblin.to_string(): {"children": [mesh], "name": "goblin_1",
+                    "components": ["Goblin", "Name"]},
+                mesh.to_string(): {"parent": goblin, "children": [], "kind": "mesh",
+                    "components": ["Mesh3d"]},
+                goblin2.to_string(): {"children": [], "name": "goblin_2",
+                    "components": ["Goblin", "Name"]},
+                chest.to_string(): {"children": [], "name": "chest",
+                    "components": ["Chest", "Name"]},
+            },
+            "components": {
+                goblin.to_string(): {"ancestors": [], "values": {"Goblin":
+                    {"chasing": false, "speed": 1.2000000476837158}}},
+                goblin2.to_string(): {"ancestors": [], "values": {"Goblin":
+                    {"chasing": true, "speed": 2.5}}},
+            },
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(runs.join("9999999999999-1"));
+    });
+    app.register_asset_loader(bevy::image::ImageLoader::new(
+        bevy::image::CompressedImageFormats::NONE,
+    ));
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the Runs button", |app| {
+        element_center(app, "runs").is_some()
+    });
+    click(&mut app, "runs");
+    until(&mut app, "the run's row", |app| {
+        element_center(app, "run-1").is_some()
+    });
+    click(&mut app, "run-1");
+    until(&mut app, "the thumbnail", |app| {
+        element_center(app, "thumb-0").is_some()
+    });
+    click(&mut app, "thumb-0");
+    let state = |app: &mut App| super::runs::modal_state(app.world_mut()).unwrap();
+    let rows = |app: &mut App| -> Vec<String> {
+        state(app)["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| plain(&row["label"]))
+            .collect()
+    };
+    until(&mut app, "the filter field", |app| {
+        element_center(app, "outline-filter").is_some()
+    });
+    assert_eq!(rows(&mut app).len(), 4, "every tree: {:?}", rows(&mut app));
+    click(&mut app, "outline-filter");
+    let search = |app: &mut App, text: &str| {
+        for _ in 0..12 {
+            press_key(app, "Backspace");
+        }
+        call(app, "game/type", json!({"text": text}));
+        frames(app, 3);
+    };
+    // Loosely spelled: goblin_2 first.
+    search(&mut app, "gob2");
+    assert_eq!(rows(&mut app).first().map(String::as_str), Some("goblin_2"));
+    assert_eq!(
+        state(&mut app)["note"]["outliner"]["filtering"],
+        json!(true)
+    );
+    // By component type, case ignored.
+    search(&mut app, "Camera3D");
+    assert_eq!(rows(&mut app), ["camera 1v0"]);
+    press_key(&mut app, "Enter");
+    frames(&mut app, 2);
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!(["camera 1v0"]),
+        "Enter picks it"
+    );
+    // By value; ↑ ↓ walk the matches only, not the ancestors around them.
+    search(&mut app, "chasing=true");
+    assert_eq!(rows(&mut app), ["goblin_2"]);
+    search(&mut app, "goblin");
+    assert_eq!(rows(&mut app).len(), 3, "{:?}", rows(&mut app));
+    let picked = |app: &mut App| state(app)["picked"][0].as_str().unwrap_or("").to_owned();
+    press_key(&mut app, "ArrowDown");
+    frames(&mut app, 2);
+    let first = picked(&mut app);
+    press_key(&mut app, "ArrowDown");
+    frames(&mut app, 2);
+    assert_ne!(picked(&mut app), first, "↓ to the next match");
+    // ← → stay in the field: the capture shown doesn't change, the modal stays.
+    press_key(&mut app, "ArrowLeft");
+    frames(&mut app, 2);
+    assert_eq!(
+        state(&mut app)["note"]["outliner"]["filtering"],
+        json!(true)
+    );
+    // Nothing found: the field stays to edit.
+    search(&mut app, "zzqx");
+    assert!(rows(&mut app).is_empty());
+    assert!(element_center(&mut app, "outline-filter").is_some());
+    // Esc leaves the field and keeps the modal; a second one closes it.
+    press_key(&mut app, "Escape");
+    frames(&mut app, 3);
+    assert!(
+        super::runs::modal_state(app.world_mut()).is_some(),
+        "Esc left the field only"
+    );
+    press_key(&mut app, "Escape");
+    frames(&mut app, 3);
+    assert!(
+        super::runs::modal_state(app.world_mut()).is_none(),
+        "the second Esc closes"
+    );
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }

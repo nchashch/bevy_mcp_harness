@@ -3,7 +3,7 @@
 //! pieced together from what older sidecars have — each `components` entry's `ancestors` and
 //! the tables' names.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::{Value, json};
 
@@ -16,6 +16,8 @@ pub(super) struct TreeNode {
     pub(super) more: u64,
     pub(super) name: Option<String>,
     pub(super) kind: Option<String>,
+    /// Its components' short type names (captures since 0.10), for the search.
+    pub(super) components: Vec<String>,
 }
 
 /// The entities a capture knows the place of.
@@ -23,6 +25,11 @@ pub(super) struct TreeNode {
 pub(super) struct Tree {
     nodes: HashMap<u64, TreeNode>,
 }
+
+/// The most component names kept of an entity, and the longest field kept (in chars): a
+/// sidecar is untrusted, and every field is matched on each keystroke of a search.
+pub(super) const MAX_COMPONENTS: usize = 64;
+pub(super) const MAX_FIELD_CHARS: usize = 160;
 
 /// The most rows the outliner shows (the rest are counted).
 pub(super) const MAX_ROWS: usize = 200;
@@ -56,6 +63,14 @@ impl Tree {
                         more: entry["more"].as_u64().unwrap_or(0),
                         name: text(&entry["name"]),
                         kind: text(&entry["kind"]),
+                        components: entry["components"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .take(MAX_COMPONENTS)
+                            .map(|name| name.chars().take(MAX_FIELD_CHARS).collect())
+                            .collect(),
                     },
                 );
             }
@@ -104,6 +119,11 @@ impl Tree {
         if !parent.children.contains(&child) {
             parent.children.push(child);
         }
+    }
+
+    /// Every entity the tree knows.
+    pub(super) fn entities(&self) -> impl Iterator<Item = u64> + '_ {
+        self.nodes.keys().copied()
     }
 
     pub(super) fn get(&self, entity: u64) -> Option<&TreeNode> {
@@ -210,7 +230,34 @@ impl Tree {
         closed: &BTreeSet<u64>,
         hovered: Option<u64>,
         on_screen: &dyn Fn(u64) -> bool,
+        matches: Option<&BTreeMap<u64, u32>>,
     ) -> (Vec<Value>, usize) {
+        // A search on: only the matches and the way to each, opened, siblings best first (the
+        // best score in each subtree), as Blender's outliner filters.
+        let best_in: Option<HashMap<u64, u32>> = matches.map(|matches| {
+            let mut best_in = HashMap::new();
+            for (&entity, &score) in matches {
+                for at in std::iter::once(entity).chain(self.ancestors(entity)) {
+                    let best = best_in.entry(at).or_insert(score);
+                    *best = (*best).max(score);
+                }
+            }
+            best_in
+        });
+        let shown = |entities: &[u64]| -> Vec<u64> {
+            match &best_in {
+                None => entities.to_vec(),
+                Some(best_in) => {
+                    let mut shown: Vec<u64> = entities
+                        .iter()
+                        .copied()
+                        .filter(|entity| best_in.contains_key(entity))
+                        .collect();
+                    shown.sort_by_key(|entity| std::cmp::Reverse(best_in[entity]));
+                    shown
+                }
+            }
+        };
         let mut path: BTreeSet<u64> = BTreeSet::new();
         if let Some(selected) = selected {
             path.extend(self.ancestors(selected));
@@ -219,8 +266,7 @@ impl Tree {
         let mut rows = Vec::new();
         let mut hidden = 0usize;
         let mut seen = BTreeSet::new();
-        let mut stack: Vec<(u64, usize)> = self
-            .roots()
+        let mut stack: Vec<(u64, usize)> = shown(&self.roots())
             .into_iter()
             .rev()
             .map(|root| (root, 0))
@@ -241,9 +287,10 @@ impl Tree {
             let node = self.get(entity);
             let children = node.map_or(&[][..], |node| &node.children[..]);
             let more = node.map_or(0, |node| node.more);
-            let expanded = !children.is_empty()
+            let listed = shown(children);
+            let expanded = !listed.is_empty()
                 && !closed.contains(&entity)
-                && (path.contains(&entity) || open.contains(&entity));
+                && (best_in.is_some() || path.contains(&entity) || open.contains(&entity));
             rows.push(json!({
                 "entity": entity,
                 "label": self.label(entity, None),
@@ -256,9 +303,11 @@ impl Tree {
                 "on_path": path.contains(&entity) && Some(entity) != selected,
                 "hovered": Some(entity) == hovered,
                 "on_screen": on_screen(entity),
+                "match": matches.is_some_and(|matches| matches.contains_key(&entity)),
+                "context": matches.is_some_and(|matches| !matches.contains_key(&entity)),
             }));
             if expanded {
-                stack.extend(children.iter().rev().map(|&child| (child, depth + 1)));
+                stack.extend(listed.iter().rev().map(|&child| (child, depth + 1)));
             }
         }
         (rows, hidden)
@@ -323,14 +372,14 @@ mod tests {
         let none = BTreeSet::new();
         let visible = |_: u64| true;
         // Nothing picked: every tree, folded, named roots first.
-        let (rows, _) = tree.rows(None, &none, &none, None, &visible);
+        let (rows, _) = tree.rows(None, &none, &none, None, &visible, None);
         let labels: Vec<&str> = rows
             .iter()
             .map(|row| row["label"].as_str().unwrap())
             .collect();
         assert_eq!(labels, ["goblin_1", "light 9v0"]);
         assert_eq!(rows[0]["expanded"], json!(false));
-        let (rows, hidden) = tree.rows(Some(bits(7)), &none, &none, None, &visible);
+        let (rows, hidden) = tree.rows(Some(bits(7)), &none, &none, None, &visible, None);
         let labels: Vec<&str> = rows
             .iter()
             .map(|row| row["label"].as_str().unwrap())
@@ -345,12 +394,12 @@ mod tests {
         assert_eq!(rows[2]["selected"], json!(true));
         assert_eq!(rows[0]["on_path"], json!(true));
         let open: BTreeSet<u64> = [bits(6)].into();
-        let (rows, _) = tree.rows(Some(bits(7)), &open, &none, Some(bits(8)), &visible);
+        let (rows, _) = tree.rows(Some(bits(7)), &open, &none, Some(bits(8)), &visible, None);
         assert_eq!(rows.len(), 5);
         assert_eq!(rows[2]["hovered"], json!(true));
         assert_eq!(rows[2]["indent"], json!(28));
         let closed: BTreeSet<u64> = [bits(5)].into();
-        let (rows, _) = tree.rows(Some(bits(7)), &none, &closed, None, &visible);
+        let (rows, _) = tree.rows(Some(bits(7)), &none, &closed, None, &visible, None);
         assert_eq!(rows.len(), 2, "the root closed by hand");
     }
 
@@ -377,10 +426,42 @@ mod tests {
         assert!(tree.ancestors(1).len() <= 2);
         assert_eq!(tree.subtree(1, 100), [1, 2]);
         let none = BTreeSet::new();
-        assert!(tree.rows(Some(1), &none, &none, None, &|_| true).0.len() <= 2);
         assert!(
-            tree.rows(None, &none, &none, None, &|_| true).0.is_empty(),
+            tree.rows(Some(1), &none, &none, None, &|_| true, None)
+                .0
+                .len()
+                <= 2
+        );
+        assert!(
+            tree.rows(None, &none, &none, None, &|_| true, None)
+                .0
+                .is_empty(),
             "no root"
         );
+    }
+
+    /// A search shows only the matches and the way to each, opened, siblings best first; the
+    /// ancestors are context, not matches.
+    #[test]
+    fn a_search_shows_the_matches_in_their_trees_best_first() {
+        let tree = Tree::from_sidecar(&sample());
+        let none = BTreeSet::new();
+        let visible = |_: u64| true;
+        // The light and the sword match, the sword better.
+        let matches = BTreeMap::from([(bits(9), 50), (bits(7), 90)]);
+        let (rows, _) = tree.rows(None, &none, &none, None, &visible, Some(&matches));
+        let labels: Vec<&str> = rows
+            .iter()
+            .map(|row| row["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, ["goblin_1", "sword", "light 9v0"]);
+        assert_eq!(rows[0]["context"], json!(true));
+        assert_eq!(rows[0]["expanded"], json!(true));
+        assert_eq!(rows[1]["match"], json!(true));
+        let closed = BTreeSet::from([bits(5)]);
+        let (rows, _) = tree.rows(None, &none, &closed, None, &visible, Some(&matches));
+        assert_eq!(rows.len(), 2, "a match's way can still be folded by hand");
+        let (rows, _) = tree.rows(None, &none, &none, None, &visible, Some(&BTreeMap::new()));
+        assert!(rows.is_empty(), "nothing found");
     }
 }

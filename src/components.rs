@@ -236,13 +236,18 @@ pub(crate) fn capture_components(world: &World, entities: &[Entity]) -> Value {
 /// one (the rest are counted in its `more`).
 pub(crate) const MAX_HIERARCHY: usize = 4096;
 const MAX_CHILDREN_LISTED: usize = 256;
+/// The most component type names an entry lists, and the longest kept (in chars): what the
+/// capture modal's search finds an entity by (`Camera3d`, `Goblin`).
+const MAX_COMPONENT_NAMES: usize = 64;
+const MAX_COMPONENT_NAME_CHARS: usize = 96;
 
 /// The entity trees `entities` belong to, for the capture modal's outliner and its tree
 /// outline (review_0003 F01): each listed entity's topmost ancestor and everything under it,
 /// breadth first, at most [`MAX_HIERARCHY`] entities in all. `{"<id>": {"parent"?: id,
-/// "children": [ids], "more"?: n, "name"?: text, "kind"?: "camera"|"light"|"mesh"|"ui"|"text"}}`
-/// — what a person needs to tell the rows apart, not the components (`components` has the
-/// kept values).
+/// "children": [ids], "more"?: n, "name"?: text, "kind"?: "camera"|"light"|"mesh"|"ui"|"text",
+/// "components": [short type names]}}` — what a person needs to tell the rows apart and find
+/// them by (each entity's component types, Bevy's included, at most [`MAX_COMPONENT_NAMES`]),
+/// not the values (`components` has the kept ones).
 pub(crate) fn capture_hierarchy(world: &World, entities: &[Entity]) -> Value {
     let mut roots: Vec<Entity> = Vec::new();
     for &entity in entities {
@@ -286,8 +291,21 @@ pub(crate) fn capture_hierarchy(world: &World, entities: &[Entity]) -> Value {
         if let Some(name) = world.get::<Name>(entity) {
             entry["name"] = json!(name.as_str());
         }
-        if let Some(kind) = kind_of(world, entity) {
+        let names = component_names(world, entity);
+        if let Some(kind) = kind_of(&names) {
             entry["kind"] = json!(kind);
+        }
+        if !names.is_empty() {
+            entry["components"] = json!(
+                names
+                    .iter()
+                    .take(MAX_COMPONENT_NAMES)
+                    .map(|name| name
+                        .chars()
+                        .take(MAX_COMPONENT_NAME_CHARS)
+                        .collect::<String>())
+                    .collect::<Vec<_>>()
+            );
         }
         out.insert(id, entry);
         queue.extend(listed.iter().copied());
@@ -295,13 +313,22 @@ pub(crate) fn capture_hierarchy(world: &World, entities: &[Entity]) -> Value {
     Value::Object(out)
 }
 
-/// What an entity is, by the components it holds, for a row without a name.
-fn kind_of(world: &World, entity: Entity) -> Option<&'static str> {
-    let names: Vec<String> = world
+/// The short type names of an entity's components, sorted.
+fn component_names(world: &World, entity: Entity) -> Vec<String> {
+    let mut names: Vec<String> = world
         .inspect_entity(entity)
-        .ok()?
-        .map(|(_, info)| info.name().shortname().to_string())
-        .collect();
+        .map(|components| {
+            components
+                .map(|(_, info)| info.name().shortname().to_string())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// What an entity is, by the components it holds (`names`), for a row without a name.
+fn kind_of(names: &[String]) -> Option<&'static str> {
     let has = |name: &str| names.iter().any(|have| have == name);
     [
         ("Camera", "camera"),
@@ -382,6 +409,11 @@ mod tests {
         );
         assert_eq!(entry(mesh)["parent"], json!(body.to_bits()));
         assert_eq!(entry(mesh)["kind"], json!("camera"));
+        let names = entry(mesh)["components"].clone();
+        assert!(
+            names.as_array().unwrap().contains(&json!("Camera")),
+            "every component's type name, Bevy's too: {names}"
+        );
         assert!(entry(body)["name"].is_null());
         #[cfg(feature = "record")]
         {

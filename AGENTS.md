@@ -981,8 +981,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   milliseconds. **The hierarchy** (review_0003 C03, F01): every capture's sidecar has
   `hierarchy` (`components::capture_hierarchy`: each listed entity's root and everything under
   it, breadth first, ≤ `MAX_HIERARCHY` 4096 entities, ≤ 256 children listed per entity,
-  `{parent?, children, more?, name?, kind?}` — `kind` from the components held: camera,
-  light, mesh, sprite, text, ui). `runs/hierarchy.rs` `Tree` reads it, or an older sidecar's
+  `{parent?, children, more?, name?, kind?, components?}` — `kind` from the components held:
+  camera, light, mesh, sprite, text, ui; `components` their short type names, Bevy's too,
+  ≤ 64 of ≤ 96 chars, what the search finds an entity by). `runs/hierarchy.rs` `Tree` reads it, or an older sidecar's
   `components` ancestors (depth-capped: a sidecar is untrusted). Unnamed entities are labelled
   after their nearest named ancestor (`goblin_1 › mesh 8v0`) or by index and generation
   (`entity 12v3`, `hierarchy::entity_text`), never their 64 bits. A pick stays what is drawn
@@ -997,9 +998,26 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `step_outliner`; nothing picked: the first or last row); a right click on the capture or beside it clears the picks (or links)
   unless the pointer moved over `CLICK_SLOP` 4 px since the press (`Enlarged::moved`, summed by
   `drag_capture`: that was a pan; `right_click_capture`); the outliner is its own
-  `harness-scroll` pane (`#capture-outline`, `max-height: 33%` of the side panel) above the
+  `harness-scroll` pane (`#capture-outline`, `max-height: 30%` of the side panel) above the
   notes', and `reveal_selection` triggers Bevy's `ScrollIntoView` on a new selection's row
-  once it is laid out, `data-on-enter`/`leave` set
+  once it is laid out. **The search** (`runs/search.rs`): `#outline-filter` above the
+  outliner (its text is the field's own: no `value`, so re-renders keep it, and it stays as
+  the modal steps through Captures). `SearchIndex::build`, on the decode task, gives each
+  tree entity short fields (label, name, kind, `12v3` and its bits, component type names,
+  `component.field=value` per recorded value — `f32`s printed short —, a UI node's text;
+  ≤ 128 value fields, ≤ 160 chars each: a sidecar is untrusted). `search` matches with
+  `nucleo-matcher` (fzf syntax, case ignored), each word against one field at a time (so no
+  word spans two fields); every word must match, a `!word` matching any field drops the
+  entity; scores under half the best are dropped. `read_filter` searches on a change or a new
+  capture (`Enlarged::searched`), `Tree::rows(.., matches)` then shows the matches and the
+  way to each (`context` rows), opened, siblings best first by their subtree's best score
+  (fuzzy scores are too close for a cutoff to separate `gob2`'s goblin_2 from goblin_1's
+  `goblin.speed=1.2`; the order does). `note_filter_focus` records at the frame's end
+  whether the field had the focus, for the next frame's keys (Bevy may already have
+  dropped it on Esc): then ← → are the caret's, ↑ ↓ walk the matches only, Enter picks the
+  best (`OutlineBest`), Esc leaves the field (`OutlineBlur`), and so does a press on the
+  capture. `fold_entity` reads whether a row shows open from the rows themselves.
+  `data-on-enter`/`leave` set
   `Enlarged::hovered`, outlined cyan
   (`Mark::Hovered`). The rest of each pick's tree is `Mark::Tree`: 1 px thinner, the pick's
   hue desaturated (`[196, 182, 128]`), drawn in a first `ids::outlines` pass that the picks'

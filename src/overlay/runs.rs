@@ -31,6 +31,7 @@ use crate::run::pack::PackJob;
 
 mod hierarchy;
 mod modal;
+mod search;
 #[cfg(test)]
 pub(super) use modal::{CaptureImage, CaptureModal, modal_state};
 
@@ -78,6 +79,10 @@ pub(super) enum RunsAction {
     OutlineFold(u64),
     /// ↑ ↓: the pick to the outliner's row above or below.
     OutlineStep(i32),
+    /// Enter in the filter field: the best match picked.
+    OutlineBest,
+    /// Esc in the filter field, or a press on the capture: the field lets go of the focus.
+    OutlineBlur,
 }
 
 impl RunsAction {
@@ -316,6 +321,8 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::OutlineUnhover(entity) => modal::hover_entity(world, None, Some(entity)),
         RunsAction::OutlineFold(entity) => modal::fold_entity(world, entity),
         RunsAction::OutlineStep(step) => modal::step_outliner(world, step),
+        RunsAction::OutlineBest => modal::pick_best_match(world),
+        RunsAction::OutlineBlur => modal::blur_filter(world),
         RunsAction::Previous | RunsAction::Next => {
             // By Capture: its first file (the plain view); the tabs switch views.
             let view = world.resource::<RunsView>();

@@ -134,13 +134,20 @@ The design history behind these changes lives in
   panel lists every entity tree in the capture, with nothing picked too, so you can pick
   from it instead of hunting in the image; ↑ ↓ walk its rows. With a pick, the way from its
   root is opened (the rest folded with +/−; what is open stays open as the pick moves). It
-  scrolls in its own pane, a third of the panel at most, so the values and notes below stay
+  scrolls in its own pane, 30% of the panel at most, so the values and notes below stay
   in reach, and a new pick's row scrolls into view. A click on a row picks that entity, even a model's root that has no box
   of its own; the pointer on a row outlines its entity in the capture. The rest of the
   picked entity's tree is outlined in a thinner, desaturated yellow, so a part shows as part
   of a whole. Captures record that tree in their sidecar (`hierarchy`). Entities without a
   name are labelled after the named entity they belong to (`goblin_1 › mesh 8v0`) or by index
   and generation, not by their 64-bit id.
+- **Search the capture's entities**: a field above the outliner finds entities by name,
+  component type (`Camera3d`, your own `Goblin`), recorded value (`chasing=true`,
+  `speed=1.2`, a string), id (`12v3`) or the text a UI node shows. Matching is fuzzy
+  (`gob2` finds `goblin_2`) and ignores case; every word must match, and fzf's `'exact`,
+  `^prefix`, `suffix$` and `!not` work. The outliner shows the matches in their trees, best
+  first; ↑ ↓ walk the matches, Enter picks the best one, Esc leaves the field. Captures now
+  record each entity's component type names (`components` in the sidecar's `hierarchy`).
 - Zoomed in the capture modal, outlines keep their width, the capture is decoded again at its
   full size, and past 2× its pixels show sharp, not blurred.
 - The Runs view reads the run folders off the main thread and shows what each takes on

@@ -50,9 +50,11 @@
 //! last pick opened, the rest folded (+/−), ↑ ↓ walking the rows; a click on a row picks its
 //! entity (a model's named root has no box of its own: its parts do), the pointer on a row
 //! outlines its entity cyan in the capture. The rest of a pick's tree is outlined thinner in
-//! a desaturated yellow, so a part shows as part of a whole.
+//! a desaturated yellow, so a part shows as part of a whole. The field above the outliner
+//! searches the capture's entities fuzzily (`search.rs`): the outliner then shows the
+//! matches in their trees, best first. A right click on the capture deselects.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use bevy::asset::RenderAssetUsages;
@@ -65,6 +67,7 @@ use bevy_markup::prelude::{HtmlElement, HtmlStylesheet, HtmlUi, TemplateContext}
 use serde_json::{Value, json};
 
 use super::hierarchy::{Tree, entity_text};
+use super::search::SearchIndex;
 use super::{RunsAction, RunsView, breakable};
 use crate::brp::HarnessUi;
 use crate::overlay::{OverlayRoot, OverlayScale, STYLESHEET};
@@ -104,6 +107,13 @@ pub(super) struct Enlarged {
     open: BTreeSet<u64>,
     closed: BTreeSet<u64>,
     hovered: Option<u64>,
+    /// The filter field's text, the entities it finds (`None`: no filter) and whether they
+    /// were found in the capture loaded now; whether the field had the focus before this
+    /// frame's keys ([`filter_keys`]).
+    filter: String,
+    matches: Option<BTreeMap<u64, u32>>,
+    searched: bool,
+    filter_focused: bool,
     /// How far the pointer moved since the last right or middle press on the capture: a right
     /// click that didn't drag (pan) deselects ([`right_click_capture`]).
     moved: f32,
@@ -128,6 +138,7 @@ struct Decoded {
     sidecar: Option<Value>,
     ids: Option<IdsMap>,
     tree: Tree,
+    index: SearchIndex,
 }
 
 struct Loaded {
@@ -139,6 +150,8 @@ struct Loaded {
     ids: Option<IdsMap>,
     /// The entity hierarchy (the sidecar's `hierarchy`, else pieced from older tables).
     tree: Tree,
+    /// What the filter field searches (`search.rs`).
+    index: SearchIndex,
 }
 
 /// The rows of the ids capture taken with the opened one, and its table.
@@ -310,8 +323,10 @@ pub(super) fn install(app: &mut App) {
         (
             poll_modal,
             sharpen,
+            read_filter,
             escape_closes_the_modal,
             reveal_selection,
+            note_filter_focus,
         )
             .chain(),
     )
@@ -359,12 +374,14 @@ fn decode(
         .unwrap_or(own);
     let ids = ids_for(path, sidecar.as_ref(), preceding, following);
     let tree = sidecar.as_ref().map(Tree::from_sidecar).unwrap_or_default();
+    let index = SearchIndex::build(&tree, sidecar.as_ref());
     Some(Decoded {
         image: Image::from_dynamic(scaled, true, RenderAssetUsages::default()),
         capture_size,
         sidecar,
         ids,
         tree,
+        index,
     })
 }
 
@@ -573,6 +590,10 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             hovered: None,
             revealed: None,
             moved: 0.0,
+            filter: String::new(),
+            matches: None,
+            searched: false,
+            filter_focused: false,
             sharp: None,
             sharpened: false,
             nearest: false,
@@ -700,16 +721,23 @@ fn escape_closes_the_modal(
     dialogs: Res<crate::overlay::dialogs::Dialogs>,
     mut overlay: ResMut<crate::overlay::Overlay>,
 ) {
-    let (mut escape, mut fit_key, mut step, mut walk) = (false, false, 0, 0);
+    // The filter field focused before these keys: ← → move its caret, Esc leaves it, Enter
+    // picks the best match; ↑ ↓ still walk (the matches).
+    let typing = view
+        .enlarged
+        .as_ref()
+        .is_some_and(|enlarged| enlarged.filter_focused);
+    let (mut escape, mut fit_key, mut step, mut walk, mut enter) = (false, false, 0, 0, false);
     for key in keys.read() {
         if key.state != bevy::input::ButtonState::Pressed {
             continue;
         }
         escape |= key.key_code == KeyCode::Escape;
+        enter |= typing && matches!(key.key_code, KeyCode::Enter | KeyCode::NumpadEnter);
         // ← → step through the run's Captures (review_0003 U6).
         match key.key_code {
-            KeyCode::ArrowLeft => step = -1,
-            KeyCode::ArrowRight => step = 1,
+            KeyCode::ArrowLeft if !typing => step = -1,
+            KeyCode::ArrowRight if !typing => step = 1,
             // ↑ ↓ walk the outliner's rows.
             KeyCode::ArrowUp => walk = -1,
             KeyCode::ArrowDown => walk = 1,
@@ -739,10 +767,19 @@ fn escape_closes_the_modal(
             .actions
             .push(crate::overlay::Action::Runs(RunsAction::OutlineStep(walk)));
     }
+    if enter && view.enlarged.is_some() && !dialogs.any_open() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::OutlineBest));
+    }
     if escape && view.enlarged.is_some() && !dialogs.any_open() {
         overlay
             .actions
-            .push(crate::overlay::Action::Runs(RunsAction::Shut));
+            .push(crate::overlay::Action::Runs(if typing {
+                RunsAction::OutlineBlur
+            } else {
+                RunsAction::Shut
+            }));
     }
 }
 
@@ -801,7 +838,9 @@ fn poll_modal(
         sidecar: decoded.sidecar,
         ids: decoded.ids,
         tree: decoded.tree,
+        index: decoded.index,
     });
+    enlarged.searched = false;
 }
 
 /// The largest side the modal decodes a capture at when zoomed.
@@ -1128,6 +1167,12 @@ fn press_capture(
     if press.original_event_target() != press.entity {
         return;
     }
+    if images.contains(press.entity) {
+        // Back from the filter field to the capture: ← → step through Captures again.
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::OutlineBlur));
+    }
     if press.button != PointerButton::Primary {
         // A right or middle press starts what may be a pan or a right click.
         if let Some(enlarged) = view.enlarged.as_mut() {
@@ -1367,7 +1412,8 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
                 })
         };
         let (rows, more) = outliner_rows(enlarged, loaded, selected, &on_screen);
-        if rows.is_empty() {
+        // Shown while a search finds nothing, so its field stays to edit.
+        if rows.is_empty() && enlarged.matches.is_none() {
             return None;
         }
         let rows: Vec<Value> = rows
@@ -1381,7 +1427,12 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
                 row
             })
             .collect();
-        Some(json!({"rows": rows, "more": more}))
+        Some(json!({
+            "rows": rows,
+            "more": more,
+            "filtering": enlarged.matches.is_some(),
+            "found": enlarged.matches.as_ref().map_or(0, BTreeMap::len),
+        }))
     });
     let note = json!({
         "outliner": outliner,
@@ -1858,11 +1909,11 @@ pub(super) fn fold_entity(world: &mut World, entity: u64) {
     let Some(loaded) = &enlarged.loaded else {
         return;
     };
-    let on_path = outliner_selection(enlarged).is_some_and(|selected| {
-        entity == selected || loaded.tree.ancestors(selected).contains(&entity)
-    });
-    let expanded =
-        !enlarged.closed.contains(&entity) && (on_path || enlarged.open.contains(&entity));
+    // Whether its row shows open now (a search opens the way to each match by itself).
+    let (rows, _) = outliner_rows(enlarged, loaded, outliner_selection(enlarged), &|_| true);
+    let expanded = rows
+        .iter()
+        .any(|row| row["entity"].as_u64() == Some(entity) && row["expanded"] == json!(true));
     if expanded {
         enlarged.open.remove(&entity);
         enlarged.closed.insert(entity);
@@ -1908,9 +1959,102 @@ fn outliner_rows(
     selected: Option<u64>,
     on_screen: &dyn Fn(u64) -> bool,
 ) -> (Vec<Value>, usize) {
-    loaded
-        .tree
-        .rows(selected, &enlarged.open, &enlarged.closed, None, on_screen)
+    loaded.tree.rows(
+        selected,
+        &enlarged.open,
+        &enlarged.closed,
+        None,
+        on_screen,
+        enlarged.matches.as_ref(),
+    )
+}
+
+/// The filter field's id in `capture_note.html`.
+const FILTER_FIELD: &str = "outline-filter";
+
+/// The filter field's entity, if the note shows it.
+fn filter_field<'a>(fields: impl IntoIterator<Item = (Entity, &'a HtmlElement)>) -> Option<Entity> {
+    fields
+        .into_iter()
+        .find(|(_, element)| element.id.as_deref() == Some(FILTER_FIELD))
+        .map(|(entity, _)| entity)
+}
+
+/// The filter field's text searched in the capture's index when it changes, or when another
+/// capture loads under it (the field stays as the modal steps through Captures).
+fn read_filter(
+    mut view: ResMut<RunsView>,
+    fields: Query<(&HtmlElement, &bevy::text::EditableText)>,
+) {
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    let text = fields
+        .iter()
+        .find(|(element, _)| element.id.as_deref() == Some(FILTER_FIELD))
+        .map(|(_, editable)| editable.value().to_string())
+        .unwrap_or_default();
+    let Some(loaded) = &enlarged.loaded else {
+        return;
+    };
+    if enlarged.searched && text == enlarged.filter {
+        return;
+    }
+    enlarged.matches = loaded.index.search(&text);
+    enlarged.filter = text;
+    enlarged.searched = true;
+}
+
+/// Whether the filter field has the focus, for the next frame's keys: Bevy's text input may
+/// already have let go of it (Esc) by the time this frame's keys are read.
+fn note_filter_focus(
+    mut view: ResMut<RunsView>,
+    focus: Option<Res<bevy::input_focus::InputFocus>>,
+    fields: Query<(Entity, &HtmlElement)>,
+) {
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    let field = filter_field(fields);
+    let focused = field.is_some() && focus.and_then(|focus| focus.get()) == field;
+    if enlarged.filter_focused != focused {
+        enlarged.filter_focused = focused;
+    }
+}
+
+/// Enter in the filter field: the best match (the outliner's first match row) picked.
+pub(super) fn pick_best_match(world: &mut World) {
+    let best = {
+        let view = world.resource::<RunsView>();
+        let Some(enlarged) = view.enlarged.as_ref() else {
+            return;
+        };
+        let Some(loaded) = enlarged.loaded.as_ref() else {
+            return;
+        };
+        let (rows, _) = outliner_rows(enlarged, loaded, None, &|_| true);
+        rows.iter()
+            .find(|row| row["match"] == json!(true))
+            .and_then(|row| row["entity"].as_u64())
+    };
+    if let Some(best) = best {
+        pick_entity(world, best);
+    }
+}
+
+/// Esc in the filter field, or a press on the capture: the field lets go of the focus, so
+/// ← → step through Captures again.
+pub(super) fn blur_filter(world: &mut World) {
+    let field = {
+        let mut fields = world.query::<(Entity, &HtmlElement)>();
+        filter_field(fields.iter(world))
+    };
+    if let Some(mut focus) = world.get_resource_mut::<bevy::input_focus::InputFocus>()
+        && field.is_some()
+        && focus.get() == field
+    {
+        focus.clear();
+    }
 }
 
 /// ↑ ↓ walk the outliner: the pick moves to the row above or below (with nothing picked, to
@@ -1926,8 +2070,11 @@ pub(super) fn step_outliner(world: &mut World, step: i32) {
         };
         let selected = outliner_selection(enlarged);
         let (rows, _) = outliner_rows(enlarged, loaded, selected, &|_| true);
+        // A search on: only its matches, not the ancestors shown around them.
+        let filtering = enlarged.matches.is_some();
         let entities: Vec<u64> = rows
             .iter()
+            .filter(|row| !filtering || row["match"] == json!(true))
             .filter_map(|row| row["entity"].as_u64())
             .collect();
         if entities.is_empty() {
