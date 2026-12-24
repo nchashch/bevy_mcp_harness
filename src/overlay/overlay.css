@@ -334,6 +334,109 @@ textarea:focus-visible {
   text-decoration: underline;
 }
 
+/* The capture modal's outliner (`capture_note.html`, review_0003 F01): the selection's place
+   in its entity tree, as in Blender. The selected row is the pick's yellow; the rows on the
+   way to it take the desaturated yellow the rest of the tree is outlined in on the capture; a
+   row under the pointer is outlined cyan there. */
+.outliner {
+  gap: 0px;
+  padding: 0px 0px 6px 0px;
+}
+
+.outline-row {
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+  padding-top: 1px;
+  padding-bottom: 1px;
+  padding-right: 4px;
+}
+
+.outline-row:hover {
+  background-color: #12333d;
+}
+
+.outline-row.selected {
+  background-color: #3d3410;
+}
+
+.outline-row.selected .outline-label {
+  color: #ffd91a;
+}
+
+.outline-row.path .outline-label {
+  color: #c4b680;
+}
+
+.outline-row.off-screen .outline-label {
+  color: #7d8792;
+}
+
+.outline-count {
+  color: #7d8792;
+}
+
+.fold {
+  padding: 0px 5px;
+}
+
+.fold-space {
+  color: #4a5561;
+  padding: 0px 5px;
+}
+
+.outline-row.d0 {
+  padding-left: 4px;
+}
+
+.outline-row.d1 {
+  padding-left: 18px;
+}
+
+.outline-row.d2 {
+  padding-left: 32px;
+}
+
+.outline-row.d3 {
+  padding-left: 46px;
+}
+
+.outline-row.d4 {
+  padding-left: 60px;
+}
+
+.outline-row.d5 {
+  padding-left: 74px;
+}
+
+.outline-row.d6 {
+  padding-left: 88px;
+}
+
+.outline-row.d7 {
+  padding-left: 102px;
+}
+
+.outline-row.d8 {
+  padding-left: 116px;
+}
+
+.outline-row.d9 {
+  padding-left: 130px;
+}
+
+.outline-row.d10 {
+  padding-left: 144px;
+}
+
+.outline-row.d11 {
+  padding-left: 158px;
+}
+
+.outline-row.d12 {
+  padding-left: 172px;
+}
+
 /* What a capture kept for a pick (`runs/modal.rs`, `value_groups`). */
 .values {
   gap: 2px;

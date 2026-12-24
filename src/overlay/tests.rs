@@ -1708,8 +1708,10 @@ fn an_ids_view_makes_picking_pixel_exact() {
             let i = ((y * shown.0 + x) * 4) as usize;
             outline.data.as_ref().unwrap()[i..i + 4].to_vec()
         };
-        let sx = |x: u32| x * shown.0 / width;
-        let sy = |y: u32| y * shown.1 / height;
+        // The first output pixel at or past capture pixel x (the outline is drawn at the
+        // image's size on screen, no multiple of the capture's).
+        let sx = |x: u32| (x * shown.0).div_ceil(width);
+        let sy = |y: u32| (y * shown.1).div_ceil(height);
         assert_eq!(
             at(sx(100), sy(130)),
             [255, 217, 26, 255],
@@ -1733,6 +1735,64 @@ fn an_ids_view_makes_picking_pixel_exact() {
             .is_some_and(|html| html.contains("<strong>Enemy</strong>")),
         "{groups}"
     );
+    // The outliner (review_0003 F01): the barrel's place in its tree, the way to it opened.
+    let outliner = |app: &mut App| -> Vec<String> {
+        state(app)["note"]["outliner"]["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| plain(&row["label"]))
+            .collect()
+    };
+    assert_eq!(outliner(&mut app), ["goblin", "barrel"]);
+    // The outline image's pixel at the barrel's left edge (capture pixels 100, 130).
+    let edge_colour = |app: &mut App| -> Vec<u8> {
+        let world = app.world_mut();
+        let capture = world
+            .query_filtered::<Entity, With<super::runs::CaptureImage>>()
+            .single(world)
+            .unwrap();
+        let mut outlines =
+            world.query_filtered::<(&ImageNode, &ChildOf), Without<super::runs::CaptureImage>>();
+        let handle = outlines
+            .iter(world)
+            .find(|(_, parent)| parent.parent() == capture)
+            .map(|(node, _)| node.image.clone())
+            .expect("an outline image");
+        let outline = world.resource::<Assets<Image>>().get(&handle).unwrap();
+        let (w, h) = (outline.width(), outline.height());
+        let (x, y) = ((100 * w).div_ceil(width), (130 * h).div_ceil(height));
+        let i = ((y * w + x) * 4) as usize;
+        outline.data.as_ref().unwrap()[i..i + 4].to_vec()
+    };
+    // Its row for the goblin picks the goblin (no box of its own); the barrel, a part of it, is
+    // outlined in the desaturated tree colour.
+    click(&mut app, "outline-50");
+    frames(&mut app, 3);
+    assert_eq!(state(&mut app)["picked"], json!(["goblin"]));
+    assert_eq!(
+        edge_colour(&mut app),
+        [196, 182, 128, 235],
+        "the tree's colour"
+    );
+    // The pointer over the barrel's row outlines it in the hover colour.
+    let row = element_center(&mut app, "outline-42").expect("the barrel's row");
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": row.x, "y": row.y}),
+    );
+    frames(&mut app, 4);
+    assert_eq!(edge_colour(&mut app), [64, 232, 255, 255], "hovered");
+    // Folding the goblin's row hides the barrel's.
+    click(&mut app, "fold-50");
+    frames(&mut app, 2);
+    assert_eq!(outliner(&mut app), ["goblin"]);
+    click(&mut app, "fold-50");
+    frames(&mut app, 2);
+    click(&mut app, "outline-42");
+    frames(&mut app, 3);
+    assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
     // A note on it carries those values and names every view of the Capture.
     click(&mut app, "capture-write");
     focus_editor(&mut app);
@@ -1862,6 +1922,41 @@ fn an_ids_view_makes_picking_pixel_exact() {
     );
     press_at(&mut app, barrel.x, barrel.y);
     assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
+    frames(&mut app, 3);
+    // Zoomed, the outline is drawn at the image's size on screen, so it keeps its width
+    // (review_0003 C04), and the capture's pixels are sampled nearest past 2× (F03).
+    {
+        let world = app.world_mut();
+        let (capture, node, shown) = world
+            .query_filtered::<(Entity, &ImageNode, &ComputedNode), With<super::runs::CaptureImage>>(
+            )
+            .single(world)
+            .map(|(entity, node, computed)| (entity, node.image.clone(), computed.size()))
+            .unwrap();
+        let mut outlines =
+            world.query_filtered::<(&ImageNode, &ChildOf), Without<super::runs::CaptureImage>>();
+        let outline = outlines
+            .iter(world)
+            .find(|(_, parent)| parent.parent() == capture)
+            .map(|(node, _)| node.image.clone())
+            .unwrap();
+        let assets = world.resource::<Assets<Image>>();
+        let outline_width = assets.get(&outline).unwrap().width() as f32;
+        assert!(
+            (outline_width - shown.x).abs() <= 2.0,
+            "{outline_width} for {shown}"
+        );
+        let image = assets.get(&node).unwrap();
+        assert!(
+            shown.x >= 2.0 * image.width() as f32,
+            "{shown} for {}",
+            image.width()
+        );
+        assert!(
+            matches!(image.sampler, bevy::image::ImageSampler::Descriptor(_)),
+            "nearest past 2×"
+        );
+    }
     // Zoomed, the wheel alone moves it.
     wheel(&mut app, -1.0);
     let moved = image_rect(&mut app).unwrap();
@@ -2273,4 +2368,69 @@ fn the_overlay_leaves_the_games_rem_size_and_input_alone() {
     press_key(&mut app, "F4");
     frames(&mut app, 5);
     assert_eq!(app.world().resource::<bevy::text::RemSize>().0, 20.0);
+}
+
+/// review_0003 C05/F03: a capture wider than the window is decoded at the window's width, and
+/// again at its own once zoomed past that.
+#[test]
+fn a_zoomed_capture_is_decoded_at_its_own_size() {
+    let runs = crate::brp::tests::test_run_dir().join("runs");
+    let old = runs.join("1000-15710");
+    std::fs::create_dir_all(old.join("captures")).unwrap();
+    std::fs::write(
+        old.join("run.json"),
+        json!({"app_name": "quest", "started_unix_ms": 1000, "ended_unix_ms": 61_000,
+               "frames": 3600, "exit": "success"})
+        .to_string(),
+    )
+    .unwrap();
+    let (width, height) = (3000u32, 1000u32);
+    image::RgbaImage::from_pixel(width, height, image::Rgba([10, 200, 10, 255]))
+        .save(old.join("captures/1500-gate.png"))
+        .unwrap();
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(runs.join("9999999999999-1"));
+    });
+    app.register_asset_loader(bevy::image::ImageLoader::new(
+        bevy::image::CompressedImageFormats::NONE,
+    ));
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the Runs button", |app| {
+        element_center(app, "runs").is_some()
+    });
+    click(&mut app, "runs");
+    until(&mut app, "the run's row", |app| {
+        element_center(app, "run-1").is_some()
+    });
+    click(&mut app, "run-1");
+    until(&mut app, "the thumbnail", |app| {
+        element_center(app, "thumb-0").is_some()
+    });
+    click(&mut app, "thumb-0");
+    let decoded = |app: &mut App| -> Option<u32> {
+        let world = app.world_mut();
+        let handle = world
+            .query_filtered::<&ImageNode, With<super::runs::CaptureImage>>()
+            .iter(world)
+            .next()?
+            .image
+            .clone();
+        world
+            .resource::<Assets<Image>>()
+            .get(&handle)
+            .map(Image::width)
+    };
+    until(&mut app, "the capture in the modal", |app| {
+        decoded(app).is_some() && element_center(app, "zoom-in").is_some()
+    });
+    let first = decoded(&mut app).unwrap();
+    assert!(first < width, "decoded at the window's width: {first}");
+    for _ in 0..6 {
+        click(&mut app, "zoom-in");
+    }
+    until(&mut app, "decoded at its own size", |app| {
+        decoded(app) == Some(width)
+    });
+    let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }

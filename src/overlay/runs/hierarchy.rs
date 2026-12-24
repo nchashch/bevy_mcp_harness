@@ -1,0 +1,331 @@
+//! The entity hierarchy of a capture, for the modal's outliner and its tree outline
+//! (review_0003 C03, F01): from the sidecar's `hierarchy` table (captures since 0.6), else
+//! pieced together from what older sidecars have — each `components` entry's `ancestors` and
+//! the tables' names.
+
+use std::collections::{BTreeSet, HashMap};
+
+use serde_json::{Value, json};
+
+/// One entity of the tree.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct TreeNode {
+    pub(super) parent: Option<u64>,
+    pub(super) children: Vec<u64>,
+    /// Children the capture didn't list (past its per-entity limit).
+    pub(super) more: u64,
+    pub(super) name: Option<String>,
+    pub(super) kind: Option<String>,
+}
+
+/// The entities a capture knows the place of.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Tree {
+    nodes: HashMap<u64, TreeNode>,
+}
+
+/// The most rows the outliner shows (the rest are counted).
+pub(super) const MAX_ROWS: usize = 200;
+/// The deepest a walk up or down the tree goes: a sidecar is untrusted input, and a cycle in
+/// it must end.
+const MAX_DEPTH: usize = 64;
+
+/// `12v3`: an entity without a name, as Bevy writes it (index, generation), rather than its
+/// 64 bits (`entity 4294966755`, review_0003 C03).
+pub(super) fn entity_text(bits: u64) -> String {
+    bevy::prelude::Entity::try_from_bits(bits)
+        .map_or_else(|| bits.to_string(), |entity| entity.to_string())
+}
+
+impl Tree {
+    pub(super) fn from_sidecar(sidecar: &Value) -> Self {
+        let mut tree = Tree::default();
+        if let Some(table) = sidecar["hierarchy"].as_object() {
+            for (id, entry) in table {
+                let Ok(id) = id.parse::<u64>() else { continue };
+                tree.nodes.insert(
+                    id,
+                    TreeNode {
+                        parent: entry["parent"].as_u64(),
+                        children: entry["children"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_u64)
+                            .collect(),
+                        more: entry["more"].as_u64().unwrap_or(0),
+                        name: text(&entry["name"]),
+                        kind: text(&entry["kind"]),
+                    },
+                );
+            }
+            return tree;
+        }
+        // An older sidecar: parents from each components entry's ancestors.
+        if let Some(components) = sidecar["components"].as_object() {
+            for (id, entry) in components {
+                let Ok(id) = id.parse::<u64>() else { continue };
+                let mut child = id;
+                for ancestor in entry["ancestors"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_u64)
+                    .take(MAX_DEPTH)
+                {
+                    tree.link(child, ancestor);
+                    child = ancestor;
+                }
+                if let Some(name) = text(&entry["name"]) {
+                    tree.nodes.entry(id).or_default().name = Some(name);
+                }
+            }
+        }
+        for table in ["entities", "ui"] {
+            for row in sidecar[table].as_array().into_iter().flatten() {
+                if let (Some(id), Some(name)) = (row["entity"].as_u64(), text(&row["name"])) {
+                    tree.nodes.entry(id).or_default().name.get_or_insert(name);
+                }
+            }
+        }
+        tree
+    }
+
+    fn link(&mut self, child: u64, parent: u64) {
+        if child == parent {
+            return;
+        }
+        let node = self.nodes.entry(child).or_default();
+        if node.parent.is_some() {
+            return;
+        }
+        node.parent = Some(parent);
+        let parent = self.nodes.entry(parent).or_default();
+        if !parent.children.contains(&child) {
+            parent.children.push(child);
+        }
+    }
+
+    pub(super) fn get(&self, entity: u64) -> Option<&TreeNode> {
+        self.nodes.get(&entity)
+    }
+
+    /// `entity`'s ancestors, nearest first.
+    pub(super) fn ancestors(&self, entity: u64) -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut next = self.get(entity).and_then(|node| node.parent);
+        while let Some(parent) = next {
+            if out.len() >= MAX_DEPTH || out.contains(&parent) || parent == entity {
+                break;
+            }
+            out.push(parent);
+            next = self.get(parent).and_then(|node| node.parent);
+        }
+        out
+    }
+
+    pub(super) fn root_of(&self, entity: u64) -> u64 {
+        self.ancestors(entity).last().copied().unwrap_or(entity)
+    }
+
+    /// Every entity under `root` (itself included), at most `limit`.
+    pub(super) fn subtree(&self, root: u64, limit: usize) -> Vec<u64> {
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![(root, 0)];
+        while let Some((entity, depth)) = stack.pop() {
+            if out.len() >= limit || depth > MAX_DEPTH || !seen.insert(entity) {
+                continue;
+            }
+            out.push(entity);
+            if let Some(node) = self.get(entity) {
+                stack.extend(node.children.iter().rev().map(|&child| (child, depth + 1)));
+            }
+        }
+        out
+    }
+
+    /// Its own name, else — for a part of something named — the nearest named ancestor and
+    /// what it is (`goblin_1 › mesh`), else what it is and its id (`mesh 12v3`). `fallback`
+    /// is what the tables call it (a UI node's text), used before the ancestor's name.
+    pub(super) fn label(&self, entity: u64, fallback: Option<String>) -> String {
+        let node = self.get(entity);
+        if let Some(name) = node.and_then(|node| node.name.clone()) {
+            return name;
+        }
+        if let Some(fallback) = fallback {
+            return fallback;
+        }
+        let what = node
+            .and_then(|node| node.kind.clone())
+            .unwrap_or_else(|| "part".to_owned());
+        match self
+            .ancestors(entity)
+            .into_iter()
+            .find_map(|ancestor| self.get(ancestor)?.name.clone())
+        {
+            Some(owner) => format!("{owner} › {what} {}", entity_text(entity)),
+            None if node.and_then(|node| node.kind.as_ref()).is_some() => {
+                format!("{what} {}", entity_text(entity))
+            }
+            None => format!("entity {}", entity_text(entity)),
+        }
+    }
+
+    /// The outliner's rows for `selected`: its tree from the root, each entity on the path to
+    /// it expanded, it expanded, and whatever is in `open`; every other entity with children
+    /// folded. At most [`MAX_ROWS`].
+    pub(super) fn rows(
+        &self,
+        selected: u64,
+        open: &BTreeSet<u64>,
+        closed: &BTreeSet<u64>,
+        hovered: Option<u64>,
+        on_screen: &dyn Fn(u64) -> bool,
+    ) -> (Vec<Value>, usize) {
+        let mut path: BTreeSet<u64> = self.ancestors(selected).into_iter().collect();
+        path.insert(selected);
+        let root = self.root_of(selected);
+        let mut rows = Vec::new();
+        let mut hidden = 0usize;
+        let mut seen = BTreeSet::new();
+        let mut stack = vec![(root, 0usize)];
+        while let Some((entity, depth)) = stack.pop() {
+            if depth > MAX_DEPTH || !seen.insert(entity) {
+                continue;
+            }
+            if rows.len() >= MAX_ROWS {
+                hidden += 1;
+                continue;
+            }
+            let node = self.get(entity);
+            let children = node.map_or(&[][..], |node| &node.children[..]);
+            let more = node.map_or(0, |node| node.more);
+            let expanded = !children.is_empty()
+                && !closed.contains(&entity)
+                && (path.contains(&entity) || open.contains(&entity));
+            rows.push(json!({
+                "entity": entity,
+                "label": self.label(entity, None),
+                "kind": node.and_then(|node| node.kind.clone()),
+                "depth": depth,
+                "indent": depth * 14,
+                "children": children.len() as u64 + more,
+                "expanded": expanded,
+                "selected": entity == selected,
+                "on_path": path.contains(&entity) && entity != selected,
+                "hovered": Some(entity) == hovered,
+                "on_screen": on_screen(entity),
+            }));
+            if expanded {
+                stack.extend(children.iter().rev().map(|&child| (child, depth + 1)));
+            }
+        }
+        (rows, hidden)
+    }
+}
+
+fn text(value: &Value) -> Option<String> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_owned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bits(index: u32) -> u64 {
+        bevy::prelude::Entity::from_raw_u32(index)
+            .unwrap()
+            .to_bits()
+    }
+
+    fn sample() -> Value {
+        let (goblin, body, sword, mesh, lamp) = (bits(5), bits(6), bits(7), bits(8), bits(9));
+        json!({
+            "hierarchy": {
+                goblin.to_string(): {"children": [body, sword], "name": "goblin_1"},
+                body.to_string(): {"parent": goblin, "children": [mesh]},
+                sword.to_string(): {"parent": goblin, "children": [], "name": "sword"},
+                mesh.to_string(): {"parent": body, "children": [], "kind": "mesh"},
+                lamp.to_string(): {"children": [], "kind": "light"},
+            }
+        })
+    }
+
+    /// A part of something named is called after it; an unnamed entity by what it is and its
+    /// index and generation, never its 64 bits.
+    #[test]
+    fn parts_are_named_after_their_owner() {
+        let tree = Tree::from_sidecar(&sample());
+        assert_eq!(tree.label(bits(8), None), "goblin_1 › mesh 8v0");
+        assert_eq!(tree.label(bits(6), None), "goblin_1 › part 6v0");
+        assert_eq!(tree.label(bits(7), None), "sword");
+        assert_eq!(tree.label(bits(9), None), "light 9v0");
+        assert_eq!(tree.label(bits(10), None), "entity 10v0");
+        assert_eq!(tree.label(bits(8), Some("“Gold”".into())), "“Gold”");
+        assert_eq!(tree.root_of(bits(8)), bits(5));
+        assert_eq!(
+            tree.subtree(bits(5), 100),
+            [bits(5), bits(6), bits(8), bits(7)]
+        );
+        assert_eq!(tree.subtree(bits(5), 2).len(), 2);
+    }
+
+    /// The outliner opens the path to the selection and the selection; everything else with
+    /// children is folded unless opened, and a closed row stays closed.
+    #[test]
+    fn the_outliner_opens_the_path_to_the_selection() {
+        let tree = Tree::from_sidecar(&sample());
+        let none = BTreeSet::new();
+        let visible = |_: u64| true;
+        let (rows, hidden) = tree.rows(bits(7), &none, &none, None, &visible);
+        let labels: Vec<&str> = rows
+            .iter()
+            .map(|row| row["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, ["goblin_1", "goblin_1 › part 6v0", "sword"]);
+        assert_eq!(hidden, 0);
+        assert_eq!(rows[1]["expanded"], json!(false), "the body is folded");
+        assert_eq!(rows[1]["children"], json!(1));
+        assert_eq!(rows[2]["selected"], json!(true));
+        assert_eq!(rows[0]["on_path"], json!(true));
+        let open: BTreeSet<u64> = [bits(6)].into();
+        let (rows, _) = tree.rows(bits(7), &open, &none, Some(bits(8)), &visible);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[2]["hovered"], json!(true));
+        assert_eq!(rows[2]["indent"], json!(28));
+        let closed: BTreeSet<u64> = [bits(5)].into();
+        let (rows, _) = tree.rows(bits(7), &none, &closed, None, &visible);
+        assert_eq!(rows.len(), 1, "the root closed by hand");
+    }
+
+    /// An older sidecar: the tree from the components' ancestors and the tables' names; a
+    /// cycle in an untrusted sidecar ends.
+    #[test]
+    fn older_sidecars_give_the_tree_from_ancestors() {
+        let (goblin, mesh) = (bits(5), bits(8));
+        let sidecar = json!({
+            "components": {
+                mesh.to_string(): {"ancestors": [bits(6), goblin], "values": {}},
+                goblin.to_string(): {"values": {}, "name": "goblin_1"},
+            },
+            "entities": [{"entity": mesh, "name": null}],
+        });
+        let tree = Tree::from_sidecar(&sidecar);
+        assert_eq!(tree.label(mesh, None), "goblin_1 › part 8v0");
+        assert_eq!(tree.subtree(goblin, 100), [goblin, bits(6), mesh]);
+        let cyclic = json!({"hierarchy": {
+            "1": {"parent": 2, "children": [2]},
+            "2": {"parent": 1, "children": [1]},
+        }});
+        let tree = Tree::from_sidecar(&cyclic);
+        assert!(tree.ancestors(1).len() <= 2);
+        assert_eq!(tree.subtree(1, 100), [1, 2]);
+        let none = BTreeSet::new();
+        assert!(tree.rows(1, &none, &none, None, &|_| true).0.len() <= 2);
+    }
+}

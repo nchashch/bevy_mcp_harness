@@ -167,6 +167,7 @@ fn record_capture(world: &mut World, path: &Path) {
     let mut listed = crate::components::row_entities(&entities);
     listed.extend(crate::components::row_entities(&ui));
     let components = crate::components::capture_components(world, &listed);
+    let hierarchy = crate::components::capture_hierarchy(world, &listed);
     // When it was taken, in its metadata: a person's name for it replaces the file's name as
     // its label, and the time in the file name (`<unix ms>-<label>`) is no record to rely on.
     let utc_ms = crate::run::unix_ms();
@@ -179,6 +180,7 @@ fn record_capture(world: &mut World, path: &Path) {
         "entities": entities,
         "ui": ui,
         "components": components,
+        "hierarchy": hierarchy,
     });
     let mut records = world.get_resource_or_init::<CaptureRecords>();
     records.0.retain(|(recorded, _)| recorded != path);
@@ -1348,6 +1350,9 @@ fn write_sidecar(
     }
     if frame_record["components"].is_object() {
         record["components"] = frame_record["components"].clone();
+    }
+    if frame_record["hierarchy"].is_object() {
+        record["hierarchy"] = frame_record["hierarchy"].clone();
     }
     if let Ok(text) = serde_json::to_string_pretty(&record) {
         let _ = std::fs::write(&sidecar, text);

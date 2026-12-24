@@ -310,19 +310,33 @@ fn read_sidecar(capture: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// The sidecar row of `entity`: from its `entities` table (3D, 2D), else its `ui` rows,
-/// with `table` saying which, and `components`: the values the capture kept for it and its
+/// The sidecar row of `entity`: from its `entities` table (3D, 2D), else its `ui` rows, else
+/// its place in the `hierarchy` table (name, kind, parent), with `table` saying which, and `components`: the values the capture kept for it and its
 /// ancestors (`crate::components`), `[{entity, name?, values}]`, nearest first.
 pub(crate) fn sidecar_row(sidecar: &Value, entity: u64) -> Option<Value> {
-    let mut row = ["entities", "ui"].into_iter().find_map(|table| {
-        let mut row = sidecar[table]
-            .as_array()?
-            .iter()
-            .find(|row| row["entity"].as_u64() == Some(entity))?
-            .clone();
-        row["table"] = json!(table);
-        Some(row)
-    })?;
+    let mut row = ["entities", "ui"]
+        .into_iter()
+        .find_map(|table| {
+            let mut row = sidecar[table]
+                .as_array()?
+                .iter()
+                .find(|row| row["entity"].as_u64() == Some(entity))?
+                .clone();
+            row["table"] = json!(table);
+            Some(row)
+        })
+        // An entity in the capture's tree without a row of its own (the named root of a
+        // model, whose parts have the boxes): picked from the modal's outliner.
+        .or_else(|| {
+            let node = sidecar["hierarchy"].get(entity.to_string())?;
+            let mut row = json!({"entity": entity, "table": "hierarchy"});
+            for key in ["name", "kind", "parent"] {
+                if !node[key].is_null() {
+                    row[key] = node[key].clone();
+                }
+            }
+            Some(row)
+        })?;
     let components: Vec<Value> = crate::components::values_for(&sidecar["components"], entity)
         .into_iter()
         .filter(|(_, _, values)| values.as_object().is_some_and(|values| !values.is_empty()))

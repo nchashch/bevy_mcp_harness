@@ -232,6 +232,94 @@ pub(crate) fn capture_components(world: &World, entities: &[Entity]) -> Value {
     Value::Object(out)
 }
 
+/// The most entities a capture's `hierarchy` table holds, and the most children it lists of
+/// one (the rest are counted in its `more`).
+pub(crate) const MAX_HIERARCHY: usize = 4096;
+const MAX_CHILDREN_LISTED: usize = 256;
+
+/// The entity trees `entities` belong to, for the capture modal's outliner and its tree
+/// outline (review_0003 F01): each listed entity's topmost ancestor and everything under it,
+/// breadth first, at most [`MAX_HIERARCHY`] entities in all. `{"<id>": {"parent"?: id,
+/// "children": [ids], "more"?: n, "name"?: text, "kind"?: "camera"|"light"|"mesh"|"ui"|"text"}}`
+/// — what a person needs to tell the rows apart, not the components (`components` has the
+/// kept values).
+pub(crate) fn capture_hierarchy(world: &World, entities: &[Entity]) -> Value {
+    let mut roots: Vec<Entity> = Vec::new();
+    for &entity in entities {
+        let mut top = entity;
+        for _ in 0..MAX_ANCESTORS {
+            match world.get::<ChildOf>(top) {
+                Some(child_of) if world.get_entity(child_of.parent()).is_ok() => {
+                    top = child_of.parent();
+                }
+                _ => break,
+            }
+        }
+        if !roots.contains(&top) {
+            roots.push(top);
+        }
+    }
+    let mut out = Map::new();
+    let mut queue: std::collections::VecDeque<Entity> = roots.into_iter().collect();
+    while let Some(entity) = queue.pop_front() {
+        if out.len() >= MAX_HIERARCHY {
+            break;
+        }
+        let id = entity.to_bits().to_string();
+        if out.contains_key(&id) {
+            continue;
+        }
+        let children: Vec<Entity> = world
+            .get::<Children>(entity)
+            .map(|children| children.iter().collect())
+            .unwrap_or_default();
+        let listed = &children[..children.len().min(MAX_CHILDREN_LISTED)];
+        let mut entry = json!({
+            "children": listed.iter().map(|child| child.to_bits()).collect::<Vec<_>>(),
+        });
+        if children.len() > listed.len() {
+            entry["more"] = json!(children.len() - listed.len());
+        }
+        if let Some(parent) = world.get::<ChildOf>(entity) {
+            entry["parent"] = json!(parent.parent().to_bits());
+        }
+        if let Some(name) = world.get::<Name>(entity) {
+            entry["name"] = json!(name.as_str());
+        }
+        if let Some(kind) = kind_of(world, entity) {
+            entry["kind"] = json!(kind);
+        }
+        out.insert(id, entry);
+        queue.extend(listed.iter().copied());
+    }
+    Value::Object(out)
+}
+
+/// What an entity is, by the components it holds, for a row without a name.
+fn kind_of(world: &World, entity: Entity) -> Option<&'static str> {
+    let names: Vec<String> = world
+        .inspect_entity(entity)
+        .ok()?
+        .map(|(_, info)| info.name().shortname().to_string())
+        .collect();
+    let has = |name: &str| names.iter().any(|have| have == name);
+    [
+        ("Camera", "camera"),
+        ("PointLight", "light"),
+        ("DirectionalLight", "light"),
+        ("SpotLight", "light"),
+        ("Mesh3d", "mesh"),
+        ("Mesh2d", "mesh"),
+        ("Sprite", "sprite"),
+        ("Text", "text"),
+        ("TextSpan", "text"),
+        ("Node", "ui"),
+    ]
+    .into_iter()
+    .find(|(component, _)| has(component))
+    .map(|(_, kind)| kind)
+}
+
 /// The entity ids of a capture table's rows (`entity` of each).
 pub(crate) fn row_entities(rows: &Value) -> Vec<Entity> {
     rows.as_array()
@@ -272,6 +360,38 @@ pub(crate) fn values_for(components: &Value, entity: u64) -> Vec<(u64, Option<St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A capture's `hierarchy`: each listed entity's whole tree from its root, named, with
+    /// what unnamed entities are; and `sidecar_row` finds an entity that only it holds.
+    #[test]
+    fn captures_keep_the_trees_of_what_they_show() {
+        let mut world = World::new();
+        let goblin = world.spawn(Name::new("goblin_1")).id();
+        let body = world.spawn(ChildOf(goblin)).id();
+        let mesh = world.spawn((ChildOf(body), Camera::default())).id();
+        let sword = world.spawn((ChildOf(goblin), Name::new("sword"))).id();
+        let other = world.spawn(Name::new("unrelated")).id();
+        let table = capture_hierarchy(&world, &[mesh]);
+        let entry = |entity: Entity| &table[entity.to_bits().to_string()];
+        assert_eq!(table.as_object().unwrap().len(), 4, "{table}");
+        assert!(entry(other).is_null());
+        assert_eq!(entry(goblin)["name"], json!("goblin_1"));
+        assert_eq!(
+            entry(goblin)["children"],
+            json!([body.to_bits(), sword.to_bits()])
+        );
+        assert_eq!(entry(mesh)["parent"], json!(body.to_bits()));
+        assert_eq!(entry(mesh)["kind"], json!("camera"));
+        assert!(entry(body)["name"].is_null());
+        #[cfg(feature = "record")]
+        {
+            let sidecar = json!({"entities": [], "ui": [], "hierarchy": table});
+            let row = crate::record::sidecar_row(&sidecar, goblin.to_bits()).unwrap();
+            assert_eq!(row["table"], json!("hierarchy"));
+            assert_eq!(row["name"], json!("goblin_1"));
+            assert!(crate::record::sidecar_row(&sidecar, other.to_bits()).is_none());
+        }
+    }
 
     #[derive(Component, Reflect)]
     #[reflect(Component, @crate::Salient)]

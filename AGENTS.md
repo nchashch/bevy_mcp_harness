@@ -976,7 +976,29 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   zoom and pan stay — review_0003 U1, F02). A click beside the image, Close or Esc closes
   it. A capture's name (from its sidecar) is its label, on the thumbnail and in the bar;
   without one it is its time of day and what it is (`18:13:20 · ids`), not its stem's Unix
-  milliseconds. A sidecar's `debug_view` is read by the thumbnail task (`SidecarMeta`), not
+  milliseconds. **The hierarchy** (review_0003 C03, F01): every capture's sidecar has
+  `hierarchy` (`components::capture_hierarchy`: each listed entity's root and everything under
+  it, breadth first, ≤ `MAX_HIERARCHY` 4096 entities, ≤ 256 children listed per entity,
+  `{parent?, children, more?, name?, kind?}` — `kind` from the components held: camera,
+  light, mesh, sprite, text, ui). `runs/hierarchy.rs` `Tree` reads it, or an older sidecar's
+  `components` ancestors (depth-capped: a sidecar is untrusted). Unnamed entities are labelled
+  after their nearest named ancestor (`goblin_1 › mesh 8v0`) or by index and generation
+  (`entity 12v3`, `hierarchy::entity_text`), never their 64 bits. A pick stays what is drawn
+  (the mesh): its owner is one click away in the **outliner** (side panel, "Hierarchy"): the
+  last pick's tree from the root, the way to it opened, other rows with children folded
+  (`fold-<id>`, +/−; `Enlarged::open`/`closed`, kept across view tabs), ≤ 200 rows; a row
+  click is `RunsAction::OutlinePick` (`pick_entity`: rows without a box pick too —
+  `record::sidecar_row` falls back to the `hierarchy` table, `table: "hierarchy"`, so notes
+  can be about a model's root), `data-on-enter`/`leave` set `Enlarged::hovered`, outlined cyan
+  (`Mark::Hovered`). The rest of each pick's tree is `Mark::Tree`: 1 px thinner, the pick's
+  hue desaturated (`[196, 182, 128]`), drawn in a first `ids::outlines` pass that the picks'
+  pass is composited over; entity ids reach the template as strings (64-bit ids don't fit
+  the template engine's numbers). Outline images are drawn at the image's **on-screen size**
+  (its `ComputedNode`, ≤ `MAX_OUTLINE_PIXELS` 4096 × 2304, scaled down past it; `Marks`
+  carries the size so a zoom redraws): a zoomed outline keeps its width (C04). **Sharpening**
+  (`sharpen`, C05/F03): shown wider than its decoded width, the capture is decoded again at
+  its own size (≤ 8192 a side) on a task and replaces it; shown at ≥ 2 screen pixels per
+  pixel its `Image::sampler` is nearest. A sidecar's `debug_view` is read by the thumbnail task (`SidecarMeta`), not
   again per modal open (sidecars are up to 16 MiB). The hint is one short line of gestures. The detail is headed by the
   run's name, then sections under rules: the summary, the notes **on the run** (rendered,
   with time, frame and author — a capture's notes are in its modal, and the thumbnail

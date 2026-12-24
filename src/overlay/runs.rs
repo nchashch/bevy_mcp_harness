@@ -29,6 +29,7 @@ use crate::run::RunPaths;
 use crate::run::list::{RunEntry, bytes_text, duration_text, read_run, started_text};
 use crate::run::pack::PackJob;
 
+mod hierarchy;
 mod modal;
 #[cfg(test)]
 pub(super) use modal::{CaptureImage, CaptureModal, modal_state};
@@ -69,6 +70,12 @@ pub(super) enum RunsAction {
     RenameCapture,
     /// An entity link in a note was clicked: show the entity.
     ShowEntity(u64),
+    /// The outliner (review_0003 F01): a row clicked picks its entity, a row hovered outlines
+    /// it in the capture, its +/− folds it.
+    OutlinePick(u64),
+    OutlineHover(Option<u64>),
+    OutlineUnhover(u64),
+    OutlineFold(u64),
 }
 
 impl RunsAction {
@@ -79,6 +86,13 @@ impl RunsAction {
                 .get("index")
                 .and_then(Value::as_u64)
                 .map(|i| i as usize)
+        };
+        // An entity id as text: 64-bit ids don't all fit the template engine's numbers.
+        let entity = || {
+            payload
+                .get("entity")
+                .and_then(Value::as_str)
+                .and_then(|id| id.parse::<u64>().ok())
         };
         Some(match name {
             "harness:runs" => Self::Toggle,
@@ -101,6 +115,10 @@ impl RunsAction {
                     .unwrap_or(0)
                     .clamp(-1, 1) as i32,
             ),
+            "harness:runs-outline-pick" => Self::OutlinePick(entity()?),
+            "harness:runs-outline-hover" => Self::OutlineHover(Some(entity()?)),
+            "harness:runs-outline-unhover" => Self::OutlineUnhover(entity()?),
+            "harness:runs-outline-fold" => Self::OutlineFold(entity()?),
             "harness:runs-shut" => Self::Shut,
             "harness:runs-previous" => Self::Previous,
             "harness:runs-next" => Self::Next,
@@ -291,6 +309,10 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
             }
         }
         RunsAction::ShowEntity(entity) => modal::show_entity(world, entity),
+        RunsAction::OutlinePick(entity) => modal::pick_entity(world, entity),
+        RunsAction::OutlineHover(entity) => modal::hover_entity(world, entity, None),
+        RunsAction::OutlineUnhover(entity) => modal::hover_entity(world, None, Some(entity)),
+        RunsAction::OutlineFold(entity) => modal::fold_entity(world, entity),
         RunsAction::Previous | RunsAction::Next => {
             // By Capture: its first file (the plain view); the tabs switch views.
             let view = world.resource::<RunsView>();

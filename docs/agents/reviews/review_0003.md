@@ -326,3 +326,28 @@ inspection shows pixels. Draw outlines at the shown size (C04).
 
 No bug reports were filed; nothing was fixed in the session that wrote this
 report.
+
+## Fix disposition (2026-12-24)
+
+Every finding, note and proposal was addressed in three commits after `407579b`:
+`cf3dc39` (input and `RemSize`, the suite under `playtest`), `9208ea6` (the Runs view and
+the modal's chrome), and the commit that adds this section (the hierarchy, zoom). Each fix
+has a test that fails without it, checked by turning the fix off where noted.
+
+| Item | Fix | Test |
+|---|---|---|
+| C01 | `restore_rem_size` after `HtmlUiSystems::Build`: a change in a frame where only overlay UIs were built (observed through `HtmlUiBuilt`/`HtmlUiRestyled`) is undone, as is one to exactly the overlay's root size. The first version matched the size alone and missed the frame where the overlay's sheet lags a Display change. | `the_overlay_leaves_the_games_rem_size_and_input_alone` (fails off: 15.4) |
+| C02 | `isolate_late_input` empties `ButtonInput<Key>` and every `Gamepad` after focus dispatch, picking and bevy_markup's signals; the overlay keeps its own key state (`OverlayKeys`) and puts it back each open frame, so the text field and held modifiers work. | the same test (fails off: the game read `q`); Shift+click and Ctrl+wheel now held through `game/keyboard` |
+| C03 | Unnamed entities labelled after their named owner (`goblin_1 › mesh 8v0`) or `entity 12v3`. A pick stays what is drawn (it is what the note's pixels and values are about); its owner is one click away in the outliner, which picks entities without a box too (`sidecar_row` falls back to `hierarchy`). | `parts_are_named_after_their_owner`, `a_click_picks_from_the_sidecar_smallest_first`, `an_ids_view_makes_picking_pixel_exact` |
+| C04 | Outline images drawn at the image's on-screen size (≤ 4096 × 2304 px), redrawn on zoom. Kept on the main thread: the scan is bounded by the marked shapes' boxes. | `an_ids_view_…` (outline width = on-screen width) |
+| C05, F03 | `sharpen`: zoomed past the decoded width, decoded again at the capture's own size (≤ 8192) on a task; ≥ 2 screen px per pixel samples nearest. | `a_zoomed_capture_is_decoded_at_its_own_size` (fails off), `an_ids_view_…` (sampler) |
+| C06 | The replay blocker is computed on select and when the build hash arrives. | covered by the Runs view test's `replay_hint` |
+| C07 | Run folders listed on a task with their sizes (per run, total); `debug_view` from the thumbnail task's sidecar read. No delete button: removing a run folder from the overlay is destructive enough to want its own design; the size line makes the growth visible. | `sizes_are_written_for_people_and_summed_from_the_files`, the Runs view test |
+| C08 | A bound mouse button pressed over the open overlay is the overlay's, like the wheel already was. Bindings on Right/Middle stay allowed: they still act off the overlay. | `bindings` unit test |
+| C09 | Feature-aware method list, `timeout_ms` for `wait_for_human` in the tool test, a CI `Playtest` step (clippy + tests with `fuzzing,playtest`). | the suite under `playtest` |
+| C10 | MCP progress every 5 s with a `progressToken`, cancellation ends the wait, the description says to pass a shorter `timeout_ms` and call again. Default kept at 120 s. | `mcp_tools_answer_wrong_typed_arguments` |
+| U1, F02 | A Capture's views are one thumbnail and tabs in the modal (picks, link mode, zoom, pan and outliner folds kept); "1 of n" and Previous/Next by Capture; unnamed captures labelled `18:13:20 · ids`. | `a_captures_views_are_one_group`, `an_ids_view_…`, the Runs view test |
+| U2, U3 | `.off` on Replay/Pack when they can't act; the running run's frame count is this frame. | the Runs view test |
+| U4–U8 | Opaque backdrop; links blue and underlined; − Fit + and ← →; the zoom buttons and Close in one non-wrapping group; a one-line hint. | `zoom_buttons_step_about_the_middle`, `an_ids_view_…` |
+| nit | `data-with` from `json(k=v)`. (A map literal `{{ {"k": v} \| json }}` doesn't render in bevy_markup 0.10's engine, though its AGENTS.md shows one: to fix there.) | every overlay test |
+| F01 | The outliner ("Hierarchy" in the side panel: the way to the pick opened, +/− folds, row click picks, row hover outlines cyan) and the tree outline (the rest of each pick's tree, 1 px thinner, desaturated yellow, under the picks). Captures record `hierarchy` (≤ 4096 entities). | `the_outliner_opens_the_path_to_the_selection`, `older_sidecars_give_the_tree_from_ancestors`, `captures_keep_the_trees_of_what_they_show`, `an_ids_view_…` (tree colour, hover colour, folding) |

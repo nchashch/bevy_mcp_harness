@@ -36,8 +36,22 @@
 //! what is behind it — a click on nothing drawn picks nothing, and an unidentified pixel
 //! falls back to the boxes. Picks with pixels are outlined along their shape (an RGBA image
 //! over the capture, [`crate::ids::outlines`]), not their box, and a single pick says how many
-//! pixels of it the capture shows.
+//! pixels of it the capture shows. Outlines are drawn at the image's size on screen (zoomed
+//! too, within [`MAX_OUTLINE_PIXELS`]), so they keep their width; zoomed past the decoded size,
+//! the capture is decoded again at its own ([`sharpen`]), and shown over two screen pixels a
+//! pixel it is sampled nearest.
+//!
+//! **The hierarchy** (review_0003 C03, F01). Captures record the trees of what they show
+//! (`hierarchy`, `crate::components::capture_hierarchy`); [`super::hierarchy::Tree`] reads it,
+//! or pieces it from an older sidecar's `components` ancestors. An entity without a name is
+//! called after the named one it is part of (`goblin_1 › mesh 8v0`), else by its index and
+//! generation. The side panel's outliner shows the last pick's place in its tree, as Blender's
+//! does: the way from the root opened, the rest folded (+/−), a click on a row picks its
+//! entity (a model's named root has no box of its own: its parts do), the pointer on a row
+//! outlines its entity cyan in the capture. The rest of a pick's tree is outlined thinner in
+//! a desaturated yellow, so a part shows as part of a whole.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use bevy::asset::RenderAssetUsages;
@@ -49,6 +63,7 @@ use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
 use bevy_markup::prelude::{HtmlStylesheet, HtmlUi, TemplateContext};
 use serde_json::{Value, json};
 
+use super::hierarchy::{Tree, entity_text};
 use super::{RunsAction, RunsView, breakable};
 use crate::brp::HarnessUi;
 use crate::overlay::{OverlayRoot, OverlayScale, STYLESHEET};
@@ -83,6 +98,16 @@ pub(super) struct Enlarged {
     /// center is from the room's, in logical px (kept within the image's edges).
     zoom: f32,
     pan: Vec2,
+    /// The outliner's rows opened and closed by hand, and the entity whose row the pointer is
+    /// over (outlined in the capture).
+    open: BTreeSet<u64>,
+    closed: BTreeSet<u64>,
+    hovered: Option<u64>,
+    /// The capture decoded at its own size, for a zoom past the decoded one (review_0003 C05,
+    /// F03), and whether it replaced it; whether the image samples its nearest pixel.
+    sharp: Option<Task<Option<Image>>>,
+    sharpened: bool,
+    nearest: bool,
 }
 
 /// The closest zoom (× the fitted size), and each wheel notch's factor.
@@ -96,6 +121,7 @@ struct Decoded {
     capture_size: UVec2,
     sidecar: Option<Value>,
     ids: Option<IdsMap>,
+    tree: Tree,
 }
 
 struct Loaded {
@@ -105,6 +131,8 @@ struct Loaded {
     shown: UVec2,
     sidecar: Option<Value>,
     ids: Option<IdsMap>,
+    /// The entity hierarchy (the sidecar's `hierarchy`, else pieced from older tables).
+    tree: Tree,
 }
 
 /// The rows of the ids capture taken with the opened one, and its table.
@@ -246,12 +274,21 @@ enum Mark {
     Picked,
     /// Being picked to link.
     Link,
+    /// The rest of a pick's entity tree.
+    Tree,
+    /// The outliner row under the pointer.
+    Hovered,
 }
 
 /// The marks drawn on the image: boxes (in percent of it) and, with an ids view, shapes by
 /// row index.
 #[derive(Component, Default, PartialEq)]
-struct Marks(Vec<(Rect, Mark)>, Vec<(u16, Mark)>);
+struct Marks(Vec<(Rect, Mark)>, Vec<(u16, Mark)>, UVec2);
+
+/// The most entities of a pick's tree outlined, and the most pixels an outline image has
+/// (a zoomed capture's is drawn at its size on screen, scaled down past this).
+const MAX_TREE_MARKS: usize = 1024;
+const MAX_OUTLINE_PIXELS: u32 = 4096 * 2304;
 
 /// A pick's outline width in logical pixels, before the overlay's scale (a noted entity's is
 /// one less, a link's one more), and the dark halo on each side of it.
@@ -262,21 +299,24 @@ const OUTLINE_HALO_WIDTH: f32 = 2.0;
 const SIDE_WIDTH: f32 = 380.0;
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(Update, (poll_modal, escape_closes_the_modal))
-        .add_systems(
-            PostUpdate,
-            lay_out_modal.before(bevy::ui::UiSystems::Layout),
-        )
-        .add_systems(
-            PostUpdate,
-            (
-                size_image.before(bevy::ui::UiSystems::Layout),
-                (update_contexts, update_marks).before(bevy_markup::prelude::HtmlUiSystems::Render),
-            ),
-        )
-        .add_observer(press_capture)
-        .add_observer(wheel_capture)
-        .add_observer(drag_capture);
+    app.add_systems(
+        Update,
+        (poll_modal, sharpen, escape_closes_the_modal).chain(),
+    )
+    .add_systems(
+        PostUpdate,
+        lay_out_modal.before(bevy::ui::UiSystems::Layout),
+    )
+    .add_systems(
+        PostUpdate,
+        (
+            size_image.before(bevy::ui::UiSystems::Layout),
+            (update_contexts, update_marks).before(bevy_markup::prelude::HtmlUiSystems::Render),
+        ),
+    )
+    .add_observer(press_capture)
+    .add_observer(wheel_capture)
+    .add_observer(drag_capture);
 }
 
 /// A capture decoded and scaled to `width` (never up), its own size, its sidecar and the ids
@@ -305,11 +345,13 @@ fn decode(
         .filter(|size| size.x > 0 && size.y > 0)
         .unwrap_or(own);
     let ids = ids_for(path, sidecar.as_ref(), preceding, following);
+    let tree = sidecar.as_ref().map(Tree::from_sidecar).unwrap_or_default();
     Some(Decoded {
         image: Image::from_dynamic(scaled, true, RenderAssetUsages::default()),
         capture_size,
         sidecar,
         ids,
+        tree,
     })
 }
 
@@ -333,23 +375,40 @@ fn rect_of(value: &Value) -> Option<Rect> {
         .then(|| Rect::new(x, y, x + w, y + h))
 }
 
-/// What a sidecar row is called: its name, else its text, else its id.
+/// What a sidecar row is called: its name, else its text, else its id (`entity 12v3`).
 pub(super) fn label_of(row: &Value) -> String {
+    row_text(row).unwrap_or_else(|| {
+        format!(
+            "entity {}",
+            entity_text(row["entity"].as_u64().unwrap_or(0))
+        )
+    })
+}
+
+/// A row's own name, else its text (shortened, quoted).
+fn row_text(row: &Value) -> Option<String> {
     if let Some(name) = row["name"].as_str().filter(|name| !name.is_empty()) {
-        return name.to_owned();
+        return Some(name.to_owned());
     }
-    if let Some(text) = row["text"]
+    let text = row["text"]
         .as_str()
         .map(str::trim)
-        .filter(|t| !t.is_empty())
-    {
-        let mut short: String = text.chars().take(24).collect();
-        if text.chars().count() > 24 {
-            short.push('…');
-        }
-        return format!("“{short}”");
+        .filter(|t| !t.is_empty())?;
+    let mut short: String = text.chars().take(24).collect();
+    if text.chars().count() > 24 {
+        short.push('…');
     }
-    format!("entity {}", row["entity"].as_u64().unwrap_or(0))
+    Some(format!("“{short}”"))
+}
+
+/// What the modal calls an entity: its row's name or text, else after the named entity it is
+/// part of (`goblin_1 › mesh 8v0`, review_0003 C03).
+fn label_in(loaded: &Loaded, entity: u64) -> String {
+    let row = loaded
+        .sidecar
+        .as_ref()
+        .and_then(|sidecar| crate::record::sidecar_row(sidecar, entity));
+    loaded.tree.label(entity, row.as_ref().and_then(row_text))
 }
 
 /// What a click at `at` (capture pixels) can pick from `sidecar`: the UI nodes whose rect
@@ -390,7 +449,10 @@ fn picks_at(loaded: &Loaded, at: Vec2) -> Vec<Pick> {
     let Some(sidecar) = &loaded.sidecar else {
         return Vec::new();
     };
-    let boxes = candidates(sidecar, loaded.capture_size, at);
+    let mut boxes = candidates(sidecar, loaded.capture_size, at);
+    for pick in &mut boxes {
+        pick.label = label_in(loaded, pick.entity);
+    }
     let Some(ids) = &loaded.ids else {
         return boxes;
     };
@@ -408,9 +470,7 @@ fn picks_at(loaded: &Loaded, at: Vec2) -> Vec<Pick> {
                 .unwrap_or(Rect::from_center_size(at, Vec2::ONE));
             let first = Pick {
                 entity,
-                label: row
-                    .as_ref()
-                    .map_or_else(|| format!("entity {entity}"), label_of),
+                label: label_in(loaded, entity),
                 rect,
             };
             std::iter::once(first.clone())
@@ -434,14 +494,17 @@ pub(super) fn switch_view(world: &mut World, index: usize) {
                     enlarged.links.clone(),
                     enlarged.zoom,
                     enlarged.pan,
+                    (enlarged.open.clone(), enlarged.closed.clone()),
                 )
             })
         })
     };
     enlarge(world, index);
-    if let Some((picked, linking, links, zoom, pan)) = kept
+    if let Some((picked, linking, links, zoom, pan, (open, closed))) = kept
         && let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut()
     {
+        enlarged.open = open;
+        enlarged.closed = closed;
         enlarged.picked = picked;
         enlarged.linking = linking;
         enlarged.links = links;
@@ -492,6 +555,12 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             cycle: 0,
             zoom: 1.0,
             pan: Vec2::ZERO,
+            open: BTreeSet::new(),
+            closed: BTreeSet::new(),
+            hovered: None,
+            sharp: None,
+            sharpened: false,
+            nearest: false,
         });
     }
     let images: Vec<Entity> = world
@@ -709,7 +778,92 @@ fn poll_modal(
         shown,
         sidecar: decoded.sidecar,
         ids: decoded.ids,
+        tree: decoded.tree,
     });
+}
+
+/// The largest side the modal decodes a capture at when zoomed.
+const MAX_SHARP_SIDE: u32 = 8192;
+
+/// Zoomed past the decoded size, the capture is decoded again at its own size (on a task) and
+/// replaces the window-width one; each source pixel shown over two screen pixels or more is
+/// sampled nearest, not blurred (review_0003 C05, F03).
+fn sharpen(
+    mut view: ResMut<RunsView>,
+    mut images: Query<(&mut ImageNode, &ComputedNode), With<CaptureImage>>,
+    mut assets: Option<ResMut<Assets<Image>>>,
+) {
+    let Ok((mut node, computed)) = images.single_mut() else {
+        return;
+    };
+    let path = {
+        let Some(enlarged) = &view.enlarged else {
+            return;
+        };
+        view.captures
+            .get(enlarged.index)
+            .map(|capture| capture.path.clone())
+    };
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    let Some(loaded) = &enlarged.loaded else {
+        return;
+    };
+    let on_screen = computed.size().x;
+    if let Some(task) = enlarged.sharp.as_mut()
+        && let Some(done) = block_on(future::poll_once(task))
+    {
+        enlarged.sharp = None;
+        if let (Some(image), Some(assets)) = (done, assets.as_mut()) {
+            node.image = assets.add(image);
+            enlarged.nearest = false;
+        }
+    }
+    if !enlarged.sharpened
+        && enlarged.sharp.is_none()
+        && on_screen > loaded.shown.x as f32 * 1.05
+        && loaded.capture_size.x > loaded.shown.x
+        && let Some(path) = path
+    {
+        enlarged.sharpened = true;
+        enlarged.sharp = Some(AsyncComputeTaskPool::get().spawn(async move {
+            let image = crate::ids::open_for_display(&path)?;
+            let (w, h) = (image.width(), image.height());
+            let side = w.max(h);
+            let image = if side > MAX_SHARP_SIDE {
+                let f = MAX_SHARP_SIDE as f32 / side as f32;
+                image.thumbnail_exact(
+                    ((w as f32 * f) as u32).max(1),
+                    ((h as f32 * f) as u32).max(1),
+                )
+            } else {
+                image
+            };
+            Some(Image::from_dynamic(
+                image,
+                true,
+                RenderAssetUsages::default(),
+            ))
+        }));
+    }
+    let Some(assets) = assets.as_mut() else {
+        return;
+    };
+    let Some(width) = assets.get(&node.image).map(|image| image.width()) else {
+        return;
+    };
+    let nearest = on_screen >= 2.0 * width as f32;
+    if nearest != enlarged.nearest
+        && let Some(mut image) = assets.get_mut(&node.image)
+    {
+        image.sampler = if nearest {
+            bevy::image::ImageSampler::nearest()
+        } else {
+            bevy::image::ImageSampler::Default
+        };
+        enlarged.nearest = nearest;
+    }
 }
 
 /// The side panel beside the capture, or under it when the window is taller than wide or
@@ -1133,7 +1287,39 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         .as_ref()
         .and_then(|loaded| value_groups(loaded.sidecar.as_ref(), &enlarged.picked))
         .unwrap_or_default();
+    // The outliner: the selection's place in its tree (review_0003 F01).
+    let outliner = outliner_selection(enlarged).and_then(|selected| {
+        let loaded = enlarged.loaded.as_ref()?;
+        loaded.tree.get(selected)?;
+        let on_screen = |entity: u64| {
+            ids.and_then(|ids| ids.pixels(entity))
+                .is_some_and(|pixels| pixels > 0)
+                || loaded.sidecar.as_ref().is_some_and(|sidecar| {
+                    sidecar["entities"].as_array().is_some_and(|rows| {
+                        rows.iter()
+                            .any(|row| row["entity"].as_u64() == Some(entity))
+                    })
+                })
+        };
+        let (rows, more) =
+            loaded
+                .tree
+                .rows(selected, &enlarged.open, &enlarged.closed, None, &on_screen);
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .map(|mut row| {
+                let entity = row["entity"].as_u64().unwrap_or(0);
+                row["id"] = json!(entity.to_string());
+                row["label"] = json!(breakable(row["label"].as_str().unwrap_or_default()));
+                row["depth_class"] =
+                    json!(format!("d{}", row["depth"].as_u64().unwrap_or(0).min(12)));
+                row
+            })
+            .collect();
+        Some(json!({"rows": rows, "more": more}))
+    });
     let note = json!({
+        "outliner": outliner,
         "about": breakable(&about),
         "values": values,
         "here": here,
@@ -1172,16 +1358,19 @@ fn update_contexts(
     }
 }
 
-/// The picks (yellow) and the entities other notes on this capture are about (blue), as
-/// children of the image placed in percent of it.
+/// The picks (yellow), the rest of their entity tree (a thinner, desaturated yellow:
+/// review_0003 F01), the outliner row under the pointer (cyan) and the entities other notes on
+/// this capture are about (blue), as children of the image placed in percent of it. Shapes are
+/// drawn at the image's size on screen, so a zoomed outline stays as thick as a fitted one
+/// (C04), up to [`MAX_OUTLINE_PIXELS`].
 fn update_marks(
     mut commands: Commands,
     view: Res<RunsView>,
     scale: Res<OverlayScale>,
-    mut images: Query<(Entity, &mut Marks), With<CaptureImage>>,
+    mut images: Query<(Entity, &mut Marks, &ComputedNode), With<CaptureImage>>,
     mut assets: Option<ResMut<Assets<Image>>>,
 ) {
-    let Ok((image, mut drawn)) = images.single_mut() else {
+    let Ok((image, mut drawn, node)) = images.single_mut() else {
         return;
     };
     let Some(enlarged) = &view.enlarged else {
@@ -1208,7 +1397,7 @@ fn update_marks(
             shapes.push((index, kind));
         }
         None => {
-            if let Some(rect) = rect {
+            if let Some(rect) = rect.filter(|rect| rect.width() > 0.0 && rect.height() > 0.0) {
                 marks.push((percent(rect), kind));
             }
         }
@@ -1223,37 +1412,94 @@ fn update_marks(
     } else {
         (&enlarged.picked, Mark::Picked)
     };
+    // The rest of each pick's tree: what it is a part of, and its parts.
+    let sidecar_rect = |entity: u64| {
+        let rows = loaded.sidecar.as_ref()?["entities"].as_array()?;
+        rows.iter()
+            .find(|row| row["entity"].as_u64() == Some(entity))
+            .and_then(|row| rect_of(&row["bounding_box"]))
+    };
+    let mut in_tree: BTreeSet<u64> = BTreeSet::new();
+    for pick in picks {
+        let root = loaded.tree.root_of(pick.entity);
+        in_tree.extend(loaded.tree.subtree(root, MAX_TREE_MARKS));
+    }
+    for pick in picks {
+        in_tree.remove(&pick.entity);
+    }
+    for &entity in &in_tree {
+        mark(Some(entity), sidecar_rect(entity), Mark::Tree);
+    }
     for pick in picks {
         mark(Some(pick.entity), Some(pick.rect), kind);
     }
-    let marks = Marks(marks, shapes);
+    if let Some(hovered) = enlarged.hovered {
+        mark(Some(hovered), sidecar_rect(hovered), Mark::Hovered);
+    }
+    // The size the shapes are drawn at: the image's on screen, scaled down past the budget.
+    let shown = node.size().max(Vec2::ONE);
+    let budget = (MAX_OUTLINE_PIXELS as f32 / (shown.x * shown.y))
+        .sqrt()
+        .min(1.0);
+    let out = (shown * budget).round().max(Vec2::ONE).as_uvec2();
+    let marks = Marks(
+        marks,
+        shapes,
+        if loaded.ids.is_some() {
+            out
+        } else {
+            UVec2::ZERO
+        },
+    );
     if *drawn == marks {
         return;
     }
     commands.entity(image).despawn_children();
     if let (Some(ids), Some(assets), false) = (&loaded.ids, assets.as_mut(), marks.1.is_empty()) {
-        let colours: Vec<(u16, [u8; 4])> = marks
-            .1
-            .iter()
-            .map(|&(index, kind)| (index, rgba(kind)))
-            .collect();
-        let size = loaded.shown.max(UVec2::ONE);
         // The colour on the shape's border, a dark halo on both sides of it: visible on
-        // every view (normals and wireframe blended a thin yellow line in).
-        let thickness = (OUTLINE_WIDTH * scale.0).round().max(1.0) as u32;
-        let halo = (OUTLINE_HALO_WIDTH * scale.0).round().max(1.0) as u32;
-        let pixels = crate::ids::outlines(
-            &ids.values,
-            ids.size.into(),
-            size.into(),
-            &colours,
-            thickness,
-            halo,
-        );
+        // every view (normals and wireframe blended a thin yellow line in). Its width is in
+        // screen pixels: the node's are physical, the overlay's scale and the window's both in.
+        let px = node.inverse_scale_factor.recip() * budget;
+        let width = |logical: f32| (logical * scale.0 * px).round().max(1.0) as u32;
+        let halo = width(OUTLINE_HALO_WIDTH);
+        let pass = |thin: bool| {
+            let colours: Vec<(u16, [u8; 4])> = marks
+                .1
+                .iter()
+                .filter(|(_, kind)| (*kind == Mark::Tree) == thin)
+                .map(|&(index, kind)| (index, rgba(kind)))
+                .collect();
+            let thickness = width(if thin {
+                OUTLINE_WIDTH - 1.0
+            } else {
+                OUTLINE_WIDTH
+            });
+            crate::ids::outlines(
+                &ids.values,
+                ids.size.into(),
+                out.into(),
+                &colours,
+                thickness,
+                halo,
+            )
+        };
+        // The tree under, the picks over it.
+        let mut pixels = pass(true);
+        let picks = pass(false);
+        for (under, over) in pixels
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip(picks.as_chunks::<4>().0)
+        {
+            if over[3] > 0 {
+                *under = *over;
+            }
+        }
         let outline = Image::new(
             bevy::render::render_resource::Extent3d {
-                width: size.x,
-                height: size.y,
+                width: out.x,
+                height: out.y,
                 depth_or_array_layers: 1,
             },
             bevy::render::render_resource::TextureDimension::D2,
@@ -1278,10 +1524,12 @@ fn update_marks(
     let [r, g, b, a] = crate::ids::OUTLINE_HALO;
     let halo_colour = Color::srgba_u8(r, g, b, a);
     for (rect, mark) in &marks.0 {
-        let (width, color) = match mark {
-            Mark::Picked => (OUTLINE_WIDTH, Color::srgb(1.0, 0.85, 0.1)),
-            Mark::Noted => (OUTLINE_WIDTH - 1.0, Color::srgba(0.5, 0.86, 1.0, 0.8)),
-            Mark::Link => (OUTLINE_WIDTH + 1.0, Color::srgb(1.0, 0.45, 0.1)),
+        let [r, g, b, a] = rgba(*mark);
+        let color = Color::srgba_u8(r, g, b, a);
+        let width = match mark {
+            Mark::Picked | Mark::Hovered => OUTLINE_WIDTH,
+            Mark::Noted | Mark::Tree => OUTLINE_WIDTH - 1.0,
+            Mark::Link => OUTLINE_WIDTH + 1.0,
         };
         // The same framing as the shapes: a dark band under the colour, wider by the halo on
         // each side; the colour is its child (one node per mark, drawn above it).
@@ -1323,6 +1571,9 @@ fn rgba(mark: Mark) -> [u8; 4] {
         Mark::Picked => [255, 217, 26, 255],
         Mark::Noted => [128, 219, 255, 204],
         Mark::Link => [255, 115, 26, 255],
+        // The pick's hue, desaturated and a little darker: part of it, not it.
+        Mark::Tree => [196, 182, 128, 235],
+        Mark::Hovered => [64, 232, 255, 255],
     }
 }
 
@@ -1457,7 +1708,7 @@ pub(super) fn show_entity(world: &mut World, entity: u64) {
         let rect = rect_of(&row["bounding_box"]).or_else(|| rect_of(&row["rect"]))?;
         Some(Pick {
             entity,
-            label: label_of(&row),
+            label: label_in(enlarged.loaded.as_ref()?, entity),
             rect,
         })
     });
@@ -1476,6 +1727,85 @@ pub(super) fn show_entity(world: &mut World, entity: u64) {
             ))
         }
     }
+}
+
+/// An outliner row clicked: its entity picked (in link mode, added to the links), whether or
+/// not the capture has a row for it — the named root of a model usually has no box of its
+/// own; its parts do.
+pub(super) fn pick_entity(world: &mut World, entity: u64) {
+    let mut view = world.resource_mut::<RunsView>();
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    let Some(loaded) = &enlarged.loaded else {
+        return;
+    };
+    let rect = loaded
+        .sidecar
+        .as_ref()
+        .and_then(|sidecar| crate::record::sidecar_row(sidecar, entity))
+        .and_then(|row| rect_of(&row["bounding_box"]).or_else(|| rect_of(&row["rect"])))
+        .unwrap_or_default();
+    let pick = Pick {
+        entity,
+        label: label_in(loaded, entity),
+        rect,
+    };
+    if enlarged.linking {
+        if !enlarged.links.iter().any(|link| link.entity == entity) {
+            enlarged.links.push(pick);
+        }
+    } else {
+        enlarged.picked = vec![pick];
+    }
+    enlarged.here = 0;
+    enlarged.at = None;
+}
+
+/// The pointer entered an outliner row (`entered`) or left one (`left`: cleared only if it is
+/// still the hovered one — the next row's enter may come first).
+pub(super) fn hover_entity(world: &mut World, entered: Option<u64>, left: Option<u64>) {
+    if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
+        match (entered, left) {
+            (Some(entity), _) => enlarged.hovered = Some(entity),
+            (None, Some(entity)) if enlarged.hovered == Some(entity) => enlarged.hovered = None,
+            _ => {}
+        }
+    }
+}
+
+/// An outliner row's +/−: folded if it shows its children, else opened.
+pub(super) fn fold_entity(world: &mut World, entity: u64) {
+    let mut view = world.resource_mut::<RunsView>();
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    let Some(selected) = outliner_selection(enlarged) else {
+        return;
+    };
+    let Some(loaded) = &enlarged.loaded else {
+        return;
+    };
+    let on_path = entity == selected || loaded.tree.ancestors(selected).contains(&entity);
+    let expanded =
+        !enlarged.closed.contains(&entity) && (on_path || enlarged.open.contains(&entity));
+    if expanded {
+        enlarged.open.remove(&entity);
+        enlarged.closed.insert(entity);
+    } else {
+        enlarged.closed.remove(&entity);
+        enlarged.open.insert(entity);
+    }
+}
+
+/// The entity the outliner is about: the last pick (in link mode, the last link).
+fn outliner_selection(enlarged: &Enlarged) -> Option<u64> {
+    let picks = if enlarged.linking {
+        &enlarged.links
+    } else {
+        &enlarged.picked
+    };
+    picks.last().map(|pick| pick.entity)
 }
 
 /// The image's handle, the picks' labels and both templates' values (for tests).
@@ -1586,7 +1916,17 @@ mod tests {
                 .into_iter()
                 .map(|pick| pick.label)
                 .collect();
-        assert_eq!(labels, ["“Gold 3”", "barrel", "entity 3", "wall"]);
+        // An unnamed entity by its index and generation (this fixture's 3 isn't a real
+        // entity's bits, so its index reads large).
+        assert_eq!(
+            labels,
+            [
+                "“Gold 3”",
+                "barrel",
+                &format!("entity {}", entity_text(3)),
+                "wall"
+            ]
+        );
         assert!(candidates(&sidecar, UVec2::new(640, 480), Vec2::new(630.0, 470.0)).is_empty());
         assert!(candidates(&json!({}), UVec2::new(640, 480), Vec2::ZERO).is_empty());
         // Hostile rows: no panic, nothing picked.

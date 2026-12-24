@@ -127,6 +127,16 @@ The design history behind these changes lives in
   `game/capture_name`: `name` in its sidecar, the file name unchanged), shown on its
   thumbnail and in its modal beside the time it was taken. A note on a capture lists every
   view of its Capture (`views`).
+- **The capture modal shows the entity hierarchy**: a Blender-style outliner in the side
+  panel shows the picked entity's place in its tree (the way from the root opened, the rest
+  folded with +/−). A click on a row picks that entity, even a model's root that has no box
+  of its own; the pointer on a row outlines its entity in the capture. The rest of the
+  picked entity's tree is outlined in a thinner, desaturated yellow, so a part shows as part
+  of a whole. Captures record that tree in their sidecar (`hierarchy`). Entities without a
+  name are labelled after the named entity they belong to (`goblin_1 › mesh 8v0`) or by index
+  and generation, not by their 64-bit id.
+- Zoomed in the capture modal, outlines keep their width, the capture is decoded again at its
+  full size, and past 2× its pixels show sharp, not blurred.
 - The Runs view reads the run folders off the main thread and shows what each takes on
   disk, and the total. Replay and Pack look disabled when they can't act, and the running
   run shows its frame count. The views of one Capture are one thumbnail; in the capture
