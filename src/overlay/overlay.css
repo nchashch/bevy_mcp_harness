@@ -338,7 +338,23 @@ textarea:focus-visible {
    in its entity tree, as in Blender. The selected row is the pick's yellow; the rows on the
    way to it take the desaturated yellow the rest of the tree is outlined in on the capture; a
    row under the pointer is outlined cyan there. */
+/* The outliner's pane: as tall as its rows, a third of the side panel at most (then it
+   scrolls), so the values and notes below stay in reach. */
+.outline-pane {
+  flex-grow: 0;
+  flex-shrink: 1;
+  flex-basis: auto;
+  max-height: 33%;
+  min-height: 48px;
+}
+
 .outliner {
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: auto;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: scroll;
   gap: 0px;
   padding: 0px 0px 6px 0px;
 }

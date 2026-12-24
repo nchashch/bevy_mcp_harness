@@ -61,7 +61,7 @@ use bevy::picking::events::PointerPress;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::tasks::{AsyncComputeTaskPool, Task, block_on, futures_lite::future};
-use bevy_markup::prelude::{HtmlStylesheet, HtmlUi, TemplateContext};
+use bevy_markup::prelude::{HtmlElement, HtmlStylesheet, HtmlUi, TemplateContext};
 use serde_json::{Value, json};
 
 use super::hierarchy::{Tree, entity_text};
@@ -104,6 +104,8 @@ pub(super) struct Enlarged {
     open: BTreeSet<u64>,
     closed: BTreeSet<u64>,
     hovered: Option<u64>,
+    /// The selection whose outliner row was last scrolled into view ([`reveal_selection`]).
+    revealed: Option<u64>,
     /// The capture decoded at its own size, for a zoom past the decoded one (review_0003 C05,
     /// F03), and whether it replaced it; whether the image samples its nearest pixel.
     sharp: Option<Task<Option<Image>>>,
@@ -302,7 +304,13 @@ const SIDE_WIDTH: f32 = 380.0;
 pub(super) fn install(app: &mut App) {
     app.add_systems(
         Update,
-        (poll_modal, sharpen, escape_closes_the_modal).chain(),
+        (
+            poll_modal,
+            sharpen,
+            escape_closes_the_modal,
+            reveal_selection,
+        )
+            .chain(),
     )
     .add_systems(
         PostUpdate,
@@ -559,6 +567,7 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             open: BTreeSet::new(),
             closed: BTreeSet::new(),
             hovered: None,
+            revealed: None,
             sharp: None,
             sharpened: false,
             nearest: false,
@@ -1353,6 +1362,7 @@ fn update_contexts(
     };
     note["scroll"] = json!({
         "capture-notes": scrollbars.states.get("capture-notes").copied().unwrap_or_default(),
+        "capture-outline": scrollbars.states.get("capture-outline").copied().unwrap_or_default(),
     });
     for (mut context, value) in bars
         .iter_mut()
@@ -1811,6 +1821,35 @@ pub(super) fn fold_entity(world: &mut World, entity: u64) {
     } else {
         enlarged.closed.remove(&entity);
         enlarged.open.insert(entity);
+    }
+}
+
+/// A new selection — by ↑ ↓, a click in the capture, a note's link — has its outliner row
+/// scrolled into view (Bevy's `ScrollIntoView`, the least scroll that shows it), once the row
+/// is laid out: a row just opened appears a frame or two later.
+fn reveal_selection(
+    mut view: ResMut<RunsView>,
+    rows: Query<(Entity, &HtmlElement, &ComputedNode)>,
+    mut commands: Commands,
+) {
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    let selected = outliner_selection(enlarged);
+    if selected == enlarged.revealed {
+        return;
+    }
+    let Some(entity) = selected else {
+        enlarged.revealed = None;
+        return;
+    };
+    let id = format!("outline-{entity}");
+    if let Some((row, ..)) = rows
+        .iter()
+        .find(|(_, element, node)| element.id.as_deref() == Some(&id) && node.size() != Vec2::ZERO)
+    {
+        commands.trigger(bevy::ui_widgets::ScrollIntoView { entity: row });
+        enlarged.revealed = selected;
     }
 }
 

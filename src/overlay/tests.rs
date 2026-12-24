@@ -2550,3 +2550,100 @@ fn arrows_step_through_captures_keeping_the_view() {
     assert_eq!(step(&mut app, "ArrowRight"), "13:06:18 · depth 1");
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
+
+/// The outliner scrolls in a pane of its own, a third of the side panel at most, so the
+/// notes below stay in reach; a new selection's row scrolls into view.
+#[test]
+fn a_long_hierarchy_scrolls_in_its_own_pane() {
+    let runs = crate::brp::tests::test_run_dir().join("runs");
+    let old = runs.join("1000-15710");
+    std::fs::create_dir_all(old.join("captures")).unwrap();
+    std::fs::write(
+        old.join("run.json"),
+        json!({"app_name": "quest", "started_unix_ms": 1000, "ended_unix_ms": 61_000,
+               "frames": 3600, "exit": "success"})
+        .to_string(),
+    )
+    .unwrap();
+    image::RgbaImage::from_pixel(640, 360, image::Rgba([10, 200, 10, 255]))
+        .save(old.join("captures/1500-gate.png"))
+        .unwrap();
+    let bits = |index: u32| Entity::from_raw_u32(index).unwrap().to_bits();
+    let hierarchy: serde_json::Map<String, Value> = (1..=80)
+        .map(|i| {
+            (
+                bits(i).to_string(),
+                json!({"children": [], "name": format!("crate_{i:02}")}),
+            )
+        })
+        .collect();
+    std::fs::write(
+        old.join("captures/1500-gate.json"),
+        json!({"hierarchy": hierarchy}).to_string(),
+    )
+    .unwrap();
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(runs.join("9999999999999-1"));
+    });
+    app.register_asset_loader(bevy::image::ImageLoader::new(
+        bevy::image::CompressedImageFormats::NONE,
+    ));
+    frames(&mut app, 3);
+    press_key(&mut app, "F4");
+    until(&mut app, "the Runs button", |app| {
+        element_center(app, "runs").is_some()
+    });
+    click(&mut app, "runs");
+    until(&mut app, "the run's row", |app| {
+        element_center(app, "run-1").is_some()
+    });
+    click(&mut app, "run-1");
+    until(&mut app, "the thumbnail", |app| {
+        element_center(app, "thumb-0").is_some()
+    });
+    click(&mut app, "thumb-0");
+    let rect = |app: &mut App, id: &str| -> Option<Rect> {
+        let world = app.world_mut();
+        let mut query =
+            world.query::<(&HtmlElement, &bevy::ui::UiGlobalTransform, &ComputedNode)>();
+        query
+            .iter(world)
+            .find(|(element, _, node)| {
+                element.id.as_deref() == Some(id) && node.size() != Vec2::ZERO
+            })
+            .map(|(_, transform, node)| Rect::from_center_size(transform.translation, node.size()))
+    };
+    until(&mut app, "the outliner and the notes", |app| {
+        rect(app, "capture-outline").is_some() && rect(app, "capture-notes").is_some()
+    });
+    frames(&mut app, 5);
+    let outline = rect(&mut app, "capture-outline").unwrap();
+    let notes = rect(&mut app, "capture-notes").unwrap();
+    let rows = 80.0
+        * rect(&mut app, &format!("outline-{}", bits(1)))
+            .unwrap()
+            .height();
+    assert!(
+        outline.height() < rows / 2.0,
+        "the outliner scrolls rather than taking every row's height: {outline:?}"
+    );
+    assert!(
+        notes.height() >= outline.height(),
+        "the notes keep the larger share: {notes:?} vs {outline:?}"
+    );
+    assert!(notes.min.y >= outline.max.y, "the notes below the outliner");
+    // Nothing picked: ↑ picks the last row, which scrolls into view.
+    let last = format!("outline-{}", bits(80));
+    assert!(
+        rect(&mut app, &last).unwrap().min.y > outline.max.y,
+        "the last row starts out of view"
+    );
+    press_key(&mut app, "ArrowUp");
+    until(&mut app, "the last row scrolled into view", |app| {
+        let (Some(row), Some(outline)) = (rect(app, &last), rect(app, "capture-outline")) else {
+            return false;
+        };
+        row.min.y >= outline.min.y - 0.5 && row.max.y <= outline.max.y + 0.5
+    });
+    let _ = std::fs::remove_dir_all(runs.parent().unwrap());
+}

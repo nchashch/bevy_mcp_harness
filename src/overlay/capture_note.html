@@ -18,21 +18,26 @@
 </div>
 {% endif %}
 {% if message %}<p class="hint">{{ message }}</p>{% endif %}
+{% if outliner %}
+<!-- Its own pane, a part of the panel's height at most: a long hierarchy used to push the
+     values and notes below a scroll past every row. -->
+<p class="section">Hierarchy</p>
+<div class="scroll-pane outline-pane">
+  <div id="capture-outline" class="outliner" is="harness-scroll">
+    {% for row in outliner.rows %}
+    <div id="outline-{{ row.id }}" class="outline-row {{ row.depth_class }}{% if row.selected %} selected{% endif %}{% if row.on_path %} path{% endif %}{% if not row.on_screen %} off-screen{% endif %}" data-on-click="harness:runs-outline-pick" data-on-enter="harness:runs-outline-hover" data-on-leave="harness:runs-outline-unhover" data-with="{{ json(entity=row.id) }}">
+      {% if row.children %}<button id="fold-{{ row.id }}" class="fold" data-on-click="harness:runs-outline-fold" data-with="{{ json(entity=row.id) }}">{% if row.expanded %}−{% else %}+{% endif %}</button>{% else %}<p class="fold-space">·</p>{% endif %}
+      <p class="outline-label">{{ row.label }}</p>
+      {% if row.children and not row.expanded %}<p class="outline-count">{{ row.children }}</p>{% endif %}
+    </div>
+    {% endfor %}
+    {% if outliner.more %}<p class="hint">and {{ outliner.more }} more</p>{% endif %}
+  </div>
+  {{ scrollbar("capture-outline", scroll["capture-outline"]) }}
+</div>
+{% endif %}
 <div class="scroll-pane side-pane">
   <div id="capture-notes" class="side-notes" is="harness-scroll">
-    {% if outliner %}
-    <p class="section">Hierarchy</p>
-    <div class="outliner">
-      {% for row in outliner.rows %}
-      <div id="outline-{{ row.id }}" class="outline-row {{ row.depth_class }}{% if row.selected %} selected{% endif %}{% if row.on_path %} path{% endif %}{% if not row.on_screen %} off-screen{% endif %}" data-on-click="harness:runs-outline-pick" data-on-enter="harness:runs-outline-hover" data-on-leave="harness:runs-outline-unhover" data-with="{{ json(entity=row.id) }}">
-        {% if row.children %}<button id="fold-{{ row.id }}" class="fold" data-on-click="harness:runs-outline-fold" data-with="{{ json(entity=row.id) }}">{% if row.expanded %}−{% else %}+{% endif %}</button>{% else %}<p class="fold-space">·</p>{% endif %}
-        <p class="outline-label">{{ row.label }}</p>
-        {% if row.children and not row.expanded %}<p class="outline-count">{{ row.children }}</p>{% endif %}
-      </div>
-      {% endfor %}
-      {% if outliner.more %}<p class="hint">and {{ outliner.more }} more</p>{% endif %}
-    </div>
-    {% endif %}
     {% if values and not linking %}
     <p class="section">Values in this capture</p>
     {% for group in values %}
