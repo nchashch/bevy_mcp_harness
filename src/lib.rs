@@ -152,7 +152,7 @@ pub use dispatch::{MethodError, MethodResult};
 pub use game_frame::GameFrame;
 pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
 pub use logs::log_capture_layer;
-pub use mcp::{HarnessClient, HarnessTool, McpAuth};
+pub use mcp::{EntityId, HarnessClient, HarnessTool, McpAuth};
 #[cfg(feature = "overlay")]
 pub use overlay::OverlayBindings;
 #[cfg(feature = "record")]
@@ -460,6 +460,24 @@ impl McpHarnessConfig {
             ..Default::default()
         }
     }
+}
+
+/// An entity id from a game method's params, read the way the harness's own tools read
+/// theirs: the u64 the tools report (`Entity::to_bits`), its decimal string, or Bevy's
+/// `Display` form `"612v0"` that the game's logs print. `None` for anything that names no
+/// valid entity — never `Entity::from_bits` on caller input: it panics on invalid bits, and a
+/// panic in a method takes the game down.
+///
+/// ```
+/// # use serde_json::json;
+/// let entity = bevy_mcp_harness::entity_from_json(&json!("612v0")).unwrap();
+/// assert_eq!(entity.to_bits(), 4294966683);
+/// assert_eq!(bevy_mcp_harness::entity_from_json(&json!(entity.to_bits())), Some(entity));
+/// // Low 32 bits zero: the placeholder index, no entity (`Entity::from_bits` panics here).
+/// assert_eq!(bevy_mcp_harness::entity_from_json(&json!(0xFFFF_FFFF_0000_0000_u64)), None);
+/// ```
+pub fn entity_from_json(value: &serde_json::Value) -> Option<Entity> {
+    brp::entity_from_value(value)
 }
 
 /// Appends the fleet-testing isolation rule to a screenshots base directory: a non-default

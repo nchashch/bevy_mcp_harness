@@ -70,6 +70,14 @@ The design history behind these changes lives in
 
 ### Added
 
+- **Entity ids in the logs' form**: every tool argument that takes an entity (`inspect`,
+  `click_entity`, `click_node`, `aim_at`, `wait_until`, `screenshot`/`entities_on_screen`/
+  `aim_at` `camera`) and every BRP method's entity param accepts Bevy's `Display` form
+  `"612v0"` (index v generation, as `info!("{entity}")` prints it) besides the u64 the tools
+  report, so an id from a log line pastes as it is. Their schemas allow an integer or a string. Games
+  take entities the same way: `EntityId` in a `HarnessTool`'s params struct, and
+  `entity_from_json` in a method's handler.
+
 - **Playtests from a file, played by the game itself** (feature `agent`, [ADR 0025](docs/agents/adr/0025-in-process-playtest-agent.md)):
   `--playtest <file.toml>` runs a declarative playtest (goal, model and its parameters,
   budget, tools) inside the game's process. The agent speaks MCP to the game over an

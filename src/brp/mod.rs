@@ -73,7 +73,8 @@ pub(crate) fn invalid_params(message: impl ToString) -> MethodError {
     MethodError::invalid_params(message)
 }
 
-const ENTITY_ID: &str = "an entity id as ui_tree, cameras or find_entities report it (a u64)";
+const ENTITY_ID: &str = "an entity id: the u64 ui_tree, cameras or find_entities report, or \
+     Bevy's `index v generation` form the game's logs print (\"612v0\")";
 
 /// An entity as an error names it: the id an agent passes (`to_bits`), then Bevy's
 /// `index v generation` form that the game's own logs use (review_0004 D09).
@@ -86,11 +87,28 @@ pub(crate) fn entity_label(entity: Entity) -> String {
 /// entity (e.g. an index of `u32::MAX`), and a panic in a BRP handler takes the whole app down:
 /// one request with `{"camera": 18446744069414584320}` crashed the game (found while scoping
 /// the fuzz harness). Never call `from_bits` on caller input.
-fn entity_from_value(value: &serde_json::Value) -> Option<Entity> {
+pub(crate) fn entity_from_value(value: &serde_json::Value) -> Option<Entity> {
     value
         .as_u64()
-        .or_else(|| value.as_str().and_then(|s| s.trim().parse().ok()))
+        .or_else(|| value.as_str().and_then(entity_bits_from_text))
         .and_then(Entity::try_from_bits)
+}
+
+/// An entity id written as text: the decimal `to_bits` value, or Bevy's `Display` form
+/// `<index>v<generation>` (`612v0`), which the game's logs print. No information is lost in
+/// the latter: `to_bits` is the generation in the high 32 bits and the index *inverted* in
+/// the low 32 (`EntityIndex` is a `NonMaxU32`, stored as `!index` in a `NonZeroU32`), so
+/// `612v0` is `0xFFFF_FFFF - 612` = 4294966683. Index `u32::MAX` (the placeholder) gives
+/// low bits 0, which `try_from_bits` refuses.
+pub(crate) fn entity_bits_from_text(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if let Ok(bits) = text.parse() {
+        return Some(bits);
+    }
+    let (index, generation) = text.split_once('v')?;
+    let index: u32 = index.parse().ok()?;
+    let generation: u32 = generation.parse().ok()?;
+    Some(u64::from(generation) << 32 | u64::from(!index))
 }
 
 /// An entity id param in a typed params struct (see [`parse_params`]): only valid ids

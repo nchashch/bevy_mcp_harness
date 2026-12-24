@@ -139,6 +139,51 @@ pub struct ExitGameParams {
     pub code: Option<u8>,
 }
 
+/// An entity id argument: the u64 the tools report (`to_bits`), its decimal string, or
+/// Bevy's `index v generation` form the game's logs print (`"612v0"`). Forwarded to the game
+/// as the u64, so the methods behind the tools see one form. Text that names no valid entity
+/// is an `invalid params` error here, before any call. A game's own tool takes an entity the
+/// same way with an `EntityId` field in its params struct.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntityId(pub u64);
+
+impl<'de> serde::Deserialize<'de> for EntityId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = <Value as serde::Deserialize>::deserialize(deserializer)?;
+        crate::brp::entity_from_value(&value)
+            .map(|entity| EntityId(entity.to_bits()))
+            .ok_or_else(|| {
+                serde::de::Error::custom(format!(
+                    "expected an entity id (a u64 as the tools report it, or the logs' \
+                     \"612v0\" form), got {value}"
+                ))
+            })
+    }
+}
+
+impl serde::Serialize for EntityId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(self.0)
+    }
+}
+
+impl schemars::JsonSchema for EntityId {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "EntityId".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": ["integer", "string"],
+            "description": "An entity id: the u64 the tools report, or the logs' \"612v0\" form.",
+        })
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+}
+
 /// The `plan_check` tool's parameters.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct PlanCheckParams {
@@ -237,7 +282,7 @@ pub(crate) fn argument_problems(
 pub struct EntitiesOnScreenParams {
     /// Camera entity id (from `cameras`) to project through. Default: the scene camera the
     /// screenshot `entities` table uses (the topmost active 3D camera on the capture target).
-    pub camera: Option<u64>,
+    pub camera: Option<EntityId>,
 }
 
 /// The `ui_tree` tool's parameters — all optional.
@@ -265,7 +310,7 @@ pub struct WaitUntilParams {
     /// `game_state`, `ui_tree`, or `world`.
     pub source: String,
     /// world: the entity, with `component`.
-    pub entity: Option<u64>,
+    pub entity: Option<EntityId>,
     /// world: component name.
     pub component: Option<String>,
     /// world: resource name, instead of entity + component.
@@ -362,7 +407,7 @@ pub struct ClickNodeParams {
     /// `"Connect"` matches the Connect button's row).
     pub text_contains: Option<String>,
     /// The node's entity id, as ui_tree lists it.
-    pub entity: Option<u64>,
+    pub entity: Option<EntityId>,
     /// The node's exact `[x, y, w, h]` rect, as ui_tree reported it.
     pub rect: Option<Vec<f64>>,
     /// Where in the node to click, as fractions of its visible rect: `[0, 0]` its top-left,
@@ -649,7 +694,7 @@ pub struct FindEntitiesParams {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct InspectParams {
     /// Entity id (from find_entities, ui_tree, cameras, entities_on_screen).
-    pub entity: Option<u64>,
+    pub entity: Option<EntityId>,
     /// Only these components of the entity, by short name (default: every reflected one).
     pub components: Option<Vec<String>>,
     /// A resource by short name (e.g. `Time<Virtual>`), instead of an entity.
@@ -1715,7 +1760,7 @@ pub struct ScreenshotParams {
     pub marks: Option<bool>,
     /// Capture through this camera (an entity id from `cameras`) for one frame; every camera
     /// is put back afterwards.
-    pub camera: Option<u64>,
+    pub camera: Option<EntityId>,
 }
 
 /// How many times [`GameTools::capture`] polls, and how long it waits between polls.
@@ -2329,7 +2374,7 @@ impl GameTools {
         if source == "world" {
             return self
                 .wait_until_world(
-                    entity,
+                    entity.map(|id| id.0),
                     component,
                     resource,
                     path,
@@ -2377,7 +2422,7 @@ impl GameTools {
             step_delay_ms,
         }): Parameters<ClickNodeParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let selector = ClickSelector::from_params(text_contains, entity, rect)?;
+        let selector = ClickSelector::from_params(text_contains, entity.map(|id| id.0), rect)?;
         let fraction = click_fraction(at.as_deref())?;
         let drag = drag_to
             .as_deref()
@@ -3108,6 +3153,42 @@ mod tests {
         );
     }
 
+    /// Entity arguments take the logs' `612v0` form as well as the u64 the tools report,
+    /// and reach the game as the u64.
+    #[test]
+    fn entity_arguments_take_the_logs_form() {
+        let parse =
+            |value: Value| serde_json::from_value::<InspectParams>(json!({"entity": value}));
+        let bits = |value: Value| parse(value).unwrap().entity.unwrap().0;
+        assert_eq!(bits(json!(4294966683_u64)), 4294966683);
+        assert_eq!(bits(json!("4294966683")), 4294966683);
+        assert_eq!(bits(json!("612v0")), 4294966683);
+        // Generation 1: the playtest guide's example.
+        assert_eq!(bits(json!(" 1224v1 ")), 8589933367);
+        // A bare decimal string stays the bits, as before: "612" is index 4294966683.
+        assert_eq!(bits(json!("612")), 612);
+        for bad in [
+            json!("612v"),
+            json!("v0"),
+            json!("4294967295v0"),
+            json!("x"),
+        ] {
+            let error = parse(bad.clone()).err().unwrap().to_string();
+            assert!(error.contains("612v0"), "{bad}: {error}");
+        }
+        let forwarded = json!({"entity": parse(json!("612v0")).unwrap().entity});
+        assert_eq!(forwarded, json!({"entity": 4294966683_u64}));
+        // The schema lets plan_check pass the string form.
+        let schema = compact_schema(
+            serde_json::to_value(schemars::schema_for!(InspectParams))
+                .unwrap()
+                .as_object()
+                .unwrap(),
+        );
+        let args = json!({"entity": "612v0"});
+        assert!(argument_problems("inspect", &schema, args.as_object().unwrap()).is_empty());
+    }
+
     #[test]
     fn argument_problems_name_every_mismatch() {
         let schema = compact_schema(
@@ -3128,13 +3209,13 @@ mod tests {
         let problems = argument_problems(
             "click_node",
             &schema,
-            &args(json!({"text": "Play", "entity": "12", "at": [0.2, "x"], "scroll_into_view": 1})),
+            &args(json!({"text": "Play", "entity": true, "at": [0.2, "x"], "scroll_into_view": 1})),
         );
         let all = problems.join(" | ");
         for expected in [
             "unknown argument `text`",
             "did you mean `text_contains`",
-            "`entity` is string, expected integer",
+            "`entity` is boolean, expected integer or string",
             "`at` [1] is string, expected number",
             "`scroll_into_view` is integer, expected boolean",
         ] {

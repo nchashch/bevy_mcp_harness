@@ -577,9 +577,13 @@ full paths — pass one. Spawning and despawning are the game's own methods (§1
 carrying handles instead.
 
 Entity ids appear in **two formats**: the tools return a large u64 bit-pattern, while
-the app *log* prints `index+generation` form (`1224v1`). They are the same
-entity — e.g. `8589933367` ≡ log `1224v1` (roughly `2^33 − 1225`). Don't
-conclude "different entity" when comparing a log line to a query result.
+the app *log* prints `index v generation` form (`1224v1`). They are the same
+entity — `8589933367` ≡ log `1224v1`: the generation in the high 32 bits, the
+index inverted in the low 32 (`(1 << 32) | (0xFFFFFFFF − 1224)`). Every tool
+argument that takes an entity (`inspect`, `click_entity`, `click_node`,
+`aim_at`, `wait_until`, a `camera`) accepts either form, so paste an id from a
+log line as it is: `{"entity": "1224v1"}`. Don't conclude "different entity"
+when comparing a log line to a query result.
 
 ## 6. Screenshots
 

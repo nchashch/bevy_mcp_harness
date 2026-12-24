@@ -233,7 +233,7 @@ pub struct StampArgs {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct ClickEntityParams {
     /// Entity id (from entities_on_screen, find_entities, a screenshot's marks).
-    pub entity: Option<u64>,
+    pub entity: Option<EntityId>,
     /// Case-insensitive substring of the entity's `Name` — the nearest on-screen match.
     pub name: Option<String>,
     /// Mouse button: `Left` (default), `Right`, `Middle`.
@@ -247,11 +247,11 @@ pub struct ClickEntityParams {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct AimAtParams {
     /// Entity id to aim at.
-    pub entity: Option<u64>,
+    pub entity: Option<EntityId>,
     /// Or a case-insensitive substring of its `Name`.
     pub name: Option<String>,
     /// The camera to aim (default: the main scene camera).
-    pub camera: Option<u64>,
+    pub camera: Option<EntityId>,
     /// Done when the target's center is this close to the view center, in pixels (default 4).
     pub tolerance_px: Option<f64>,
     /// Mouse counts per pixel `[x, y]` from a previous aim_at answer: skips calibration.
@@ -712,7 +712,7 @@ impl GameTools {
         let projection = self
             .brp(&self.method("entities_on_screen"), json!({}))
             .await?;
-        let target = pick_on_screen(&projection, entity, name.as_deref())
+        let target = pick_on_screen(&projection, entity.map(|id| id.0), name.as_deref())
             .map_err(|message| ErrorData::internal_error(message, None))?
             .clone();
         let id = target
@@ -827,7 +827,7 @@ impl GameTools {
         let projection_params = json!({"camera": camera});
         // The target's offset from the viewport center, in pixels.
         let read = |answer: Value| -> Result<([f64; 2], Value), ErrorData> {
-            let target = pick_on_screen(&answer, entity, name.as_deref())
+            let target = pick_on_screen(&answer, entity.map(|id| id.0), name.as_deref())
                 .map_err(|message| ErrorData::internal_error(message, None))?
                 .clone();
             let [cx, cy] = center_of(&target).ok_or_else(|| {

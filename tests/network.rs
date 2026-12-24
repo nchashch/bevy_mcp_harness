@@ -676,7 +676,7 @@ fn mcp_tools_do_what_they_say() {
             json!({"calls": [
                 "screenshot",
                 {"tool": "clik_node", "arguments": {}},
-                {"tool": "click_node", "arguments": {"text": "Play", "entity": "7"}},
+                {"tool": "click_node", "arguments": {"text": "Play", "entity": true}},
                 {"tool": "ui_tree", "arguments": {"clickable_only": true}},
                 {"tool": "type_text", "arguments": {}},
             ]}),
@@ -686,7 +686,7 @@ fn mcp_tools_do_what_they_say() {
         let problems = |index: usize| plan["calls"][index]["problems"].to_string();
         assert!(problems(0).contains("no_render"), "no_render can't capture: {plan}");
         assert!(problems(1).contains("did you mean `click_node`?"), "{plan}");
-        assert!(problems(2).contains("did you mean `text_contains`?") && problems(2).contains("`entity` is string"), "{plan}");
+        assert!(problems(2).contains("did you mean `text_contains`?") && problems(2).contains("`entity` is boolean"), "{plan}");
         assert_eq!(plan["calls"][3]["ok"], json!(true), "{plan}");
         assert!(problems(4).contains("missing required argument `text`"), "{plan}");
         assert!(!plan.to_string().contains("game/"), "no method names: {plan}");

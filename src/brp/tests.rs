@@ -3181,3 +3181,41 @@ fn exit_game_reaches_systems_after_bevys_exit_systems() {
         "the exit was written after the game's last system"
     );
 }
+
+/// `entity_from_value` reads the logs' `index v generation` form as the same entity
+/// `to_bits` names (BRP callers get it too, not only the MCP tools).
+#[test]
+fn entity_ids_read_the_display_form() {
+    // Bevy's own `Display` against the bits, at generations 0 and 1 and the largest index.
+    for bits in [4294966683_u64, 8589933367, (7 << 32) | 1] {
+        let entity = Entity::try_from_bits(bits).unwrap();
+        let shown = format!("{entity}");
+        assert_eq!(
+            super::entity_from_value(&serde_json::json!(shown)),
+            Some(entity),
+            "{shown}"
+        );
+        assert_eq!(
+            super::entity_from_value(&serde_json::json!(bits)),
+            Some(entity)
+        );
+    }
+    assert_eq!(
+        format!("{}", Entity::try_from_bits(8589933367).unwrap()),
+        "1224v1"
+    );
+    // The placeholder's index, and overflowing parts, name no entity.
+    for bad in [
+        "4294967295v0",
+        "4294967296v0",
+        "1v4294967296",
+        "-1v0",
+        "PLACEHOLDER",
+    ] {
+        assert_eq!(
+            super::entity_from_value(&serde_json::json!(bad)),
+            None,
+            "{bad}"
+        );
+    }
+}
