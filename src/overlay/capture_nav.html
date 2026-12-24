@@ -2,12 +2,13 @@
      one (← →). Three equal slots, so the views stay centred with or without the arrows. -->
 <div class="capture-nav">
   <div class="nav-slot nav-start">
-    {% if more %}<button id="capture-previous" class="step" data-on-click="harness:runs-previous">&lt;</button>{% endif %}
+    {% if more %}<button id="capture-previous" class="square" data-on-click="harness:runs-previous">&lt;</button>{% endif %}
   </div>
   <div class="nav-slot nav-middle">
     {% for tab in tabs %}<button id="view-{{ tab.view }}" class="tab{% if tab.on %} on{% endif %}" data-on-click="harness:runs-view" data-with="{{ json(index=tab.index) }}">{{ tab.view }}</button>{% endfor %}
   </div>
   <div class="nav-slot nav-end">
-    {% if more %}<button id="capture-next" class="step" data-on-click="harness:runs-next">&gt;</button>{% endif %}
+    {% if depth %}<button id="depth-raw" class="tab{% if raw_depth %} on{% endif %}" data-on-click="harness:runs-raw-depth">raw depth</button>{% endif %}
+    {% if more %}<button id="capture-next" class="square" data-on-click="harness:runs-next">&gt;</button>{% endif %}
   </div>
 </div>

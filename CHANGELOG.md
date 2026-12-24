@@ -154,7 +154,7 @@ The design history behind these changes lives in
 - The Runs view reads the run folders off the main thread and shows what each takes on
   disk, and the total. Replay and Pack look disabled when they can't act, and the running
   run shows its frame count. The views of one Capture are one thumbnail; in the capture
-  modal they are tabs that keep the picks, zoom and pan, "1 of n" counts Captures, and ← →
+  modal they are tabs that keep the picks, zoom and pan, "1 of n" counts Captures, and A / D
   step through them in the view shown (from a depth view, to the next Capture's depth view),
   the capture shown, its title and its side panel staying until the next one is decoded and
   then changing at once (no "loading…" text, no layout jumping between Captures). Captures without a name are labelled by time of day and view, not by
@@ -162,7 +162,10 @@ The design history behind these changes lives in
   help is behind a `?` at the foot of the side panel (a popup; Esc closes it first), and it
   has no zoom buttons: Ctrl+wheel zooms at the pointer, Ctrl+0 fits, and the bar shows the
   zoom while zoomed. Under the capture: `<` and `>` for the previous and next Capture, its
-  views between them; Tab / Shift+Tab step through the views. Links in notes are blue and underlined, apart from code.
+  views between them; Tab / Shift+Tab step through the views. Caption… moved to the foot of
+  the side panel, away from Close; C opens it. A depth view is shown with its contrast
+  stretched (nearer is still brighter, nothing drawn stays black; the file is unchanged), in
+  the modal and on thumbnails; R or "raw depth" shows it as captured. Links in notes are blue and underlined, apart from code.
   A mouse button bound to an overlay action no longer takes the modal's drag.
 - The Runs view's run detail has a typographic hierarchy: the run's name as a heading,
   sections (Summary, Notes on the run, Captures) under rules. It lists only the notes on

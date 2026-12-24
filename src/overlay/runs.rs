@@ -61,6 +61,8 @@ pub(super) enum RunsAction {
     Help,
     /// Tab / Shift+Tab in the capture modal: the Capture's next or previous view.
     ViewStep(i32),
+    /// R, or the depth view's button: depth shown raw, or contrast-stretched again.
+    RawDepth,
     Shut,
     Previous,
     Next,
@@ -120,6 +122,7 @@ impl RunsAction {
             "harness:runs-open" => Self::Open(index()?),
             "harness:runs-view" => Self::View(index()?),
             "harness:runs-help" => Self::Help,
+            "harness:runs-raw-depth" => Self::RawDepth,
             "harness:runs-outline-pick" => Self::OutlinePick(entity()?),
             "harness:runs-outline-hover" => Self::OutlineHover(Some(entity()?)),
             "harness:runs-outline-unhover" => Self::OutlineUnhover(entity()?),
@@ -204,6 +207,8 @@ pub(super) struct RunsView {
     groups: Vec<usize>,
     captures_count: usize,
     enlarged: Option<modal::Enlarged>,
+    /// The capture modal shows depth views as captured, not contrast-stretched (R).
+    raw_depth: bool,
     generation: u64,
     /// Embedded files written for the current generation, removed with it.
     assets: Vec<PathBuf>,
@@ -260,6 +265,14 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::Open(index) => modal::enlarge(world, index),
         RunsAction::View(index) => modal::switch_view(world, index),
         RunsAction::ViewStep(step) => modal::step_view(world, step),
+        RunsAction::RawDepth => {
+            let mut view = world.resource_mut::<RunsView>();
+            view.raw_depth = !view.raw_depth;
+            // Decoded again, the picks, zoom and pan kept.
+            if let Some(index) = view.enlarged.as_ref().map(|enlarged| enlarged.index) {
+                modal::switch_view(world, index);
+            }
+        }
         RunsAction::Help => {
             if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
                 enlarged.help = !enlarged.help;
@@ -876,9 +889,9 @@ pub(super) fn captured_text(ms: u64) -> String {
 }
 
 /// A capture decoded and scaled to `width` (never up), as PNG bytes (an ids capture in false
-/// colour); `None` if it can't be read.
+/// colour, a depth capture contrast-stretched); `None` if it can't be read.
 fn scaled_png(path: &Path, width: u32) -> Option<Vec<u8>> {
-    let image = crate::ids::open_for_display(path)?;
+    let image = crate::ids::open_for_display(path, false)?;
     let width = width.min(image.width()).max(1);
     let height =
         ((image.height() as u64 * width as u64) / image.width().max(1) as u64).max(1) as u32;

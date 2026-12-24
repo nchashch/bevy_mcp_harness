@@ -278,7 +278,7 @@ pub(crate) struct CaptureInFlight {
     view: String,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "overlay"))]
 impl CaptureInFlight {
     /// A plain capture in flight, for tests of what hides during one.
     pub(crate) fn for_test() -> Self {

@@ -162,8 +162,10 @@ fn help_lines(exact: bool) -> Vec<&'static str> {
         "Shift+click adds or removes a pick. Right-click clears the picks.",
         "Ctrl+wheel zooms at the pointer; Ctrl+0 fits the capture again.",
         "Zoomed: the wheel, or a right or middle drag, moves the capture (Shift+wheel: across).",
-        "← → the previous or next Capture, in the view shown.",
+        "A / D: the previous or next Capture, in the view shown. C captions it.",
         "Tab / Shift+Tab: the Capture's next or previous view (plain, ids, depth, …).",
+        "Depth is shown with its contrast stretched (nearer is still brighter; the file is \
+         unchanged); R shows it raw.",
         "↑ ↓ walk the hierarchy (while searching, its matches); Enter in the search picks the best.",
         "Esc closes this help, then the capture.",
     ]
@@ -182,6 +184,7 @@ struct Decoded {
     ids: Option<IdsMap>,
     tree: Tree,
     index: SearchIndex,
+    depth: bool,
 }
 
 struct Loaded {
@@ -195,6 +198,8 @@ struct Loaded {
     tree: Tree,
     /// What the filter field searches (`search.rs`).
     index: SearchIndex,
+    /// A depth view ([`crate::ids::is_depth_capture`]): shown contrast-stretched unless raw.
+    depth: bool,
 }
 
 /// The rows of the ids capture taken with the opened one, and its table.
@@ -397,8 +402,9 @@ fn decode(
     width: u32,
     preceding: &[PathBuf],
     following: &[PathBuf],
+    raw_depth: bool,
 ) -> Option<Decoded> {
-    let image = crate::ids::open_for_display(path)?;
+    let image = crate::ids::open_for_display(path, raw_depth)?;
     let own = UVec2::new(image.width(), image.height());
     let width = width.min(own.x).max(1);
     let height = ((own.y as u64 * width as u64) / own.x.max(1) as u64).max(1) as u32;
@@ -425,6 +431,7 @@ fn decode(
         ids,
         tree,
         index,
+        depth: crate::ids::is_depth_capture(path),
     })
 }
 
@@ -613,12 +620,13 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             .take(MAX_VIEWS)
             .map(|capture| capture.path.clone())
             .collect();
+        let raw_depth = view.raw_depth;
         view.enlarged = Some(Enlarged {
             index,
             loaded: None,
             task: Some(
                 AsyncComputeTaskPool::get()
-                    .spawn(async move { decode(&file, width, &preceding, &following) }),
+                    .spawn(async move { decode(&file, width, &preceding, &following, raw_depth) }),
             ),
             picked: Vec::new(),
             linking: false,
@@ -793,16 +801,23 @@ fn escape_closes_the_modal(
         .is_some_and(|enlarged| enlarged.filter_focused);
     let (mut escape, mut fit_key, mut step, mut walk, mut enter) = (false, false, 0, 0, false);
     let mut views = 0;
+    // Letters are the left hand's while the right is on the mouse; never while typing (the
+    // search field; a dialog's keys are its own, below) or with Ctrl (its own shortcuts).
+    let letters = !typing && !held.0.pressed(Key::Control);
+    let (mut caption, mut raw) = (false, false);
     for key in keys.read() {
         if key.state != bevy::input::ButtonState::Pressed {
             continue;
         }
         escape |= key.key_code == KeyCode::Escape;
         enter |= typing && matches!(key.key_code, KeyCode::Enter | KeyCode::NumpadEnter);
-        // ← → step through the run's Captures (review_0003 U6).
+        // A / D step through the run's Captures (review_0003 U6 had ← →), C captions this
+        // one, R shows a depth view raw or with its contrast stretched.
         match key.key_code {
-            KeyCode::ArrowLeft if !typing => step = -1,
-            KeyCode::ArrowRight if !typing => step = 1,
+            KeyCode::KeyA if letters => step = -1,
+            KeyCode::KeyD if letters => step = 1,
+            KeyCode::KeyC if letters => caption = true,
+            KeyCode::KeyR if letters => raw = true,
             // Tab / Shift+Tab: the Capture's next / previous view.
             KeyCode::Tab if !typing => {
                 views = if held.0.pressed(Key::Shift) { -1 } else { 1 };
@@ -830,6 +845,16 @@ fn escape_closes_the_modal(
             } else {
                 RunsAction::Next
             }));
+    }
+    if caption && view.enlarged.is_some() && !dialogs.any_open() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::RenameCapture));
+    }
+    if raw && view.enlarged.is_some() && !dialogs.any_open() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::RawDepth));
     }
     if views != 0 && view.enlarged.is_some() && !dialogs.any_open() {
         overlay
@@ -916,6 +941,7 @@ fn poll_modal(
         ids: decoded.ids,
         tree: decoded.tree,
         index: decoded.index,
+        depth: decoded.depth,
     });
     enlarged.searched = false;
 }
@@ -934,6 +960,7 @@ fn sharpen(
     let Ok((mut node, computed)) = images.single_mut() else {
         return;
     };
+    let raw_depth = view.raw_depth;
     let path = {
         let Some(enlarged) = &view.enlarged else {
             return;
@@ -966,7 +993,7 @@ fn sharpen(
     {
         enlarged.sharpened = true;
         enlarged.sharp = Some(AsyncComputeTaskPool::get().spawn(async move {
-            let image = crate::ids::open_for_display(&path)?;
+            let image = crate::ids::open_for_display(&path, raw_depth)?;
             let (w, h) = (image.width(), image.height());
             let side = w.max(h);
             let image = if side > MAX_SHARP_SIDE {
@@ -1406,6 +1433,9 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         // Zoomed in: how far, in the bar (no buttons: Ctrl+wheel zooms, Ctrl+0 fits).
         "zoom": (enlarged.zoom > 1.0).then(|| format!("{:.0}", enlarged.zoom * 100.0)),
         "help": enlarged.help,
+        // A depth view: its contrast is stretched for showing, unless shown raw (R).
+        "depth": enlarged.loaded.as_ref().is_some_and(|loaded| loaded.depth),
+        "raw_depth": view.raw_depth,
         "help_lines": help_lines(enlarged.loaded.as_ref().is_some_and(|l| l.ids.is_some())),
     });
     let notes: Vec<&Value> = notes_on(view, &file).collect();
@@ -1482,6 +1512,7 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
     });
     let note = json!({
         "help": enlarged.help,
+        "named": capture.is_some_and(|c| c.name.is_some()),
         "outliner": outliner,
         "about": breakable(&about),
         "values": values,

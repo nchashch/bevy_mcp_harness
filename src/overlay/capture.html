@@ -1,7 +1,6 @@
 <html class="capture-bar">
 <div class="modal-bar">
   <p class="modal-title">{{ label }}{% if named %} ({{ stem }}){% endif %}{% if captured %} · {{ captured }}{% endif %} · {{ position }} of {{ count }}</p>
-  <button id="capture-rename" data-on-click="harness:runs-rename-capture">{% if named %}Edit caption…{% else %}Caption…{% endif %}</button>
   <!-- No zoom buttons: Ctrl+wheel zooms at the pointer, Ctrl+0 fits; the zoom shows here. -->
   {% if zoom %}<p class="modal-zoom">{{ zoom }} %</p>{% endif %}
   <button id="capture-close" data-on-click="harness:runs-shut">Close</button>

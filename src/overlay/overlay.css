@@ -645,10 +645,11 @@ input {
   justify-content: flex-end;
 }
 
-/* The side panel's foot: ? at its right. */
+/* The side panel's foot: Caption… at its left, ? at its right. */
 .note-foot {
   flex-direction: row;
-  justify-content: flex-end;
+  justify-content: space-between;
+  align-items: center;
   padding: 6px 0px 0px 0px;
 }
 
@@ -716,6 +717,15 @@ button.key {
 
 button.step {
   min-width: 32px;
+}
+
+/* One character in a square: as wide as its line is tall (1.2em), the same padding on every
+   side, centred — at any text size. */
+button.square {
+  min-width: 0px;
+  width: 1.2em;
+  padding: 3px;
+  text-align: center;
 }
 
 button.off {

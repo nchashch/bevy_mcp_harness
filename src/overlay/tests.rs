@@ -1216,8 +1216,22 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     assert_eq!(picked(&mut app), json!([]), "and can be unpicked");
     assert_eq!(marks(&mut app), before);
 
-    // The capture gets a name in the rename box (Enter saves), kept in its sidecar.
-    click(&mut app, "capture-rename");
+    // The capture gets a name in the rename box (Enter saves), kept in its sidecar. Caption…
+    // sits at the side panel's foot, left of ?, away from Close; C opens it too.
+    {
+        let rename = element_center(&mut app, "capture-rename").unwrap();
+        let help = element_center(&mut app, "capture-help").unwrap();
+        let close = element_center(&mut app, "capture-close").unwrap();
+        assert!(
+            (rename.y - help.y).abs() < 2.0 && rename.x < help.x,
+            "Caption… level with ?, to its left: {rename} {help}"
+        );
+        assert!(
+            rename.y > close.y + 100.0,
+            "away from Close: {rename} {close}"
+        );
+    }
+    press_key(&mut app, "KeyC");
     until(&mut app, "the rename box", |app| {
         element_center(app, "rename-field").is_some()
     });
@@ -1930,6 +1944,15 @@ fn an_ids_view_makes_picking_pixel_exact() {
             help.x > image.max.x,
             "? beside the capture: {help} vs {image:?}"
         );
+        // ? is a square, its character in the middle: no empty room beside it.
+        let world = app.world_mut();
+        let mut nodes = world.query::<(&HtmlElement, &ComputedNode)>();
+        let size = nodes
+            .iter(world)
+            .find(|(element, _)| element.id.as_deref() == Some("capture-help"))
+            .map(|(_, node)| node.size())
+            .unwrap();
+        assert!((size.x - size.y).abs() <= 1.0, "? is square: {size}");
     }
     // Tab / Shift+Tab step through the views (round), the pick kept.
     let shown = |app: &mut App| state(app)["bar"]["label"].as_str().unwrap_or("").to_owned();
@@ -2586,10 +2609,11 @@ fn a_zoomed_capture_is_decoded_at_its_own_size() {
     let _ = std::fs::remove_dir_all(runs.parent().unwrap());
 }
 
-/// ← → go from Capture to Capture and keep the view shown (a depth view's arrow goes to the
+/// A / D go from Capture to Capture and keep the view shown (a depth view's step goes to the
 /// next depth view), and the image shown stays until the next is decoded: no empty frame.
+/// R shows a depth view raw (and back), keeping where it is.
 #[test]
-fn arrows_step_through_captures_keeping_the_view() {
+fn a_and_d_step_through_captures_keeping_the_view() {
     let runs = crate::brp::tests::test_run_dir().join("runs");
     let old = runs.join("1000-15710");
     std::fs::create_dir_all(old.join("captures")).unwrap();
@@ -2654,10 +2678,10 @@ fn arrows_step_through_captures_keeping_the_view() {
         let b = bar(app);
         format!("{} {}", plain(&b["label"]), b["position"])
     };
-    assert_eq!(step(&mut app, "ArrowRight"), "13:06:20 · plain 2");
-    assert_eq!(step(&mut app, "ArrowRight"), "13:09:18 · plain 3");
+    assert_eq!(step(&mut app, "KeyD"), "13:06:20 · plain 2");
+    assert_eq!(step(&mut app, "KeyD"), "13:09:18 · plain 3");
     assert_eq!(
-        step(&mut app, "ArrowRight"),
+        step(&mut app, "KeyD"),
         "13:06:18 · plain 1",
         "round to the first"
     );
@@ -2666,11 +2690,27 @@ fn arrows_step_through_captures_keeping_the_view() {
         plain(&bar(app)["label"]).ends_with("depth")
     });
     assert_eq!(
-        step(&mut app, "ArrowLeft"),
+        step(&mut app, "KeyA"),
         "13:09:18 · depth 3",
         "the depth view kept"
     );
-    assert_eq!(step(&mut app, "ArrowRight"), "13:06:18 · depth 1");
+    assert_eq!(step(&mut app, "KeyD"), "13:06:18 · depth 1");
+    // The arrows don't step any more (A / D do: the left hand's).
+    press_key(&mut app, "ArrowRight");
+    frames(&mut app, 3);
+    assert_eq!(bar(&mut app)["position"], json!(1));
+    // A depth view is contrast-stretched for showing; R (or its button) shows it raw.
+    assert!(element_center(&mut app, "depth-raw").is_some());
+    assert_eq!(bar(&mut app)["raw_depth"], json!(false));
+    press_key(&mut app, "KeyR");
+    until(&mut app, "raw depth", |app| {
+        bar(app)["raw_depth"] == json!(true) && bar(app)["loading"] == json!(false)
+    });
+    assert_eq!(plain(&bar(&mut app)["label"]), "13:06:18 · depth");
+    click(&mut app, "depth-raw");
+    until(&mut app, "stretched again", |app| {
+        bar(app)["raw_depth"] == json!(false)
+    });
     // While the next capture decodes, the bar shows the last one — no "loading" text, no label
     // changing ahead of the image — and changes with it (the layout jumped on every step).
     let before = super::runs::shown_label(app.world_mut()).unwrap();
@@ -2917,8 +2957,14 @@ fn the_outliner_searches_names_components_and_values() {
     press_key(&mut app, "ArrowDown");
     frames(&mut app, 2);
     assert_ne!(picked(&mut app), first, "↓ to the next match");
-    // ← → stay in the field: the capture shown doesn't change, the modal stays.
+    // ← → and the letters (A / D, C, R) stay in the field: the capture shown doesn't change,
+    // no caption box opens, the modal stays.
     press_key(&mut app, "ArrowLeft");
+    for key in ["KeyA", "KeyD", "KeyC", "KeyR"] {
+        press_key(&mut app, key);
+    }
+    frames(&mut app, 2);
+    assert!(element_center(&mut app, "rename-field").is_none());
     frames(&mut app, 2);
     assert_eq!(
         state(&mut app)["note"]["outliner"]["filtering"],

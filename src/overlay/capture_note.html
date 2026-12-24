@@ -65,7 +65,9 @@
   {{ scrollbar("capture-notes", scroll["capture-notes"]) }}
 </div>
 {% if hint %}<p class="hint">{{ hint }}</p>{% endif %}
-<!-- The gesture help (a popup over the capture), out of the crowded bar. -->
+<!-- Out of the crowded bar: the caption (left, C), far from Close, and the gesture help
+     (right; a popup over the capture). -->
 <div class="note-foot">
-  <button id="capture-help" class="step{% if help %} on{% endif %}" data-on-click="harness:runs-help">?</button>
+  <button id="capture-rename" data-on-click="harness:runs-rename-capture">{% if named %}Edit caption…{% else %}Caption…{% endif %}</button>
+  <button id="capture-help" class="square{% if help %} on{% endif %}" data-on-click="harness:runs-help">?</button>
 </div>

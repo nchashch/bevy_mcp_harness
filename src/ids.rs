@@ -236,15 +236,91 @@ pub(crate) fn false_colour_png(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(out.into_inner())
 }
 
-/// A capture file as a person sees it: an ids capture in false colour, any other image as it
-/// is. `None` if it can't be read.
+/// A capture file as a person sees it: an ids capture in false colour, a depth capture with
+/// its contrast stretched ([`depth_contrast`]) unless `raw_depth`, any other image as it is.
+/// Only what is shown: the file keeps its values. `None` if it can't be read.
 #[cfg_attr(not(feature = "overlay"), allow(dead_code))]
-pub(crate) fn open_for_display(path: &std::path::Path) -> Option<image::DynamicImage> {
+pub(crate) fn open_for_display(
+    path: &std::path::Path,
+    raw_depth: bool,
+) -> Option<image::DynamicImage> {
     let bytes = std::fs::read(path).ok()?;
     if let Some((values, size)) = decode_png(&bytes) {
         return false_colour(&values, size).map(image::DynamicImage::ImageRgb8);
     }
-    image::load_from_memory(&bytes).ok()
+    let image = image::load_from_memory(&bytes).ok()?;
+    if raw_depth || !is_depth_capture(path) {
+        return Some(image);
+    }
+    let mut rgb = image.into_rgb8();
+    depth_contrast(&mut rgb);
+    Some(image::DynamicImage::ImageRgb8(rgb))
+}
+
+/// A depth view's capture: by its name (the overlay's `<ms>-human-depth`), else by its
+/// sidecar's `debug_view` (an agent's capture has a label of its own). The sidecar is only
+/// searched, never parsed, and only up to [`MAX_SIDECAR_SEARCH`]: this runs per thumbnail.
+pub(crate) fn is_depth_capture(path: &std::path::Path) -> bool {
+    if path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .is_some_and(|stem| stem.ends_with("-depth"))
+    {
+        return true;
+    }
+    let sidecar = path.with_extension("json");
+    std::fs::metadata(&sidecar).is_ok_and(|meta| meta.len() <= MAX_SIDECAR_SEARCH)
+        && std::fs::read(&sidecar).is_ok_and(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
+            text.contains("\"debug_view\": \"depth\"") || text.contains("\"debug_view\":\"depth\"")
+        })
+}
+
+/// The largest sidecar [`is_depth_capture`] reads.
+const MAX_SIDECAR_SEARCH: u64 = 64 << 20;
+
+/// The darkest grey a depth surface is shown as: the background (depth 0, nothing drawn)
+/// stays black, apart from the farthest surface.
+const DEPTH_FLOOR: f32 = 48.0;
+
+/// The depth view made readable, keeping what it means. Bevy's depth is reverse-Z (nearer is
+/// brighter, nothing drawn is 0) and falls off as 1/distance, so most of a scene sits in a
+/// few dark greys. Each grey level of the image is mapped through one lookup table: 0 stays
+/// black, and the levels present go to [`DEPTH_FLOOR`]..255 by their share of the drawn
+/// pixels (histogram equalization, 80 %) blended with a linear stretch of their range (20 %).
+/// The map is increasing, so nearer is still brighter and equal depths stay equal; only
+/// distances between levels change. Pixels that aren't grey (the game's UI over the view) are
+/// left as they are.
+pub(crate) fn depth_contrast(image: &mut image::RgbImage) {
+    let grey = |p: &image::Rgb<u8>| p[0] == p[1] && p[1] == p[2];
+    let mut histogram = [0u64; 256];
+    for pixel in image.pixels().filter(|p| grey(p) && p[0] > 0) {
+        histogram[pixel[0] as usize] += 1;
+    }
+    let total: u64 = histogram.iter().sum();
+    let present = |level: &usize| histogram[*level] > 0;
+    let (Some(low), Some(high)) = ((1..256).find(present), (1..256).rev().find(present)) else {
+        return;
+    };
+    let mut table = [0u8; 256];
+    let mut below = 0u64;
+    for level in 1..256 {
+        // The level's middle in the distribution, so a level holding every pixel isn't
+        // pushed to white.
+        let share = (below as f64 + histogram[level] as f64 / 2.0) / total as f64;
+        below += histogram[level];
+        let linear = if high > low {
+            (level.clamp(low, high) - low) as f64 / (high - low) as f64
+        } else {
+            1.0
+        };
+        let t = 0.8 * share + 0.2 * linear;
+        table[level] = (DEPTH_FLOOR as f64 + (255.0 - DEPTH_FLOOR as f64) * t).round() as u8;
+    }
+    for pixel in image.pixels_mut().filter(|p| grey(p)) {
+        let v = table[pixel[0] as usize];
+        *pixel = image::Rgb([v, v, v]);
+    }
 }
 
 /// The dark halo on both sides of an outline: it keeps the outline visible on any view,
@@ -406,6 +482,47 @@ pub(crate) fn outlines(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The depth filter keeps what the view means: nothing drawn stays black, nearer stays
+    /// brighter (the map is increasing, distinct levels stay distinct here), coloured pixels
+    /// (UI over the view) are untouched, and a scene in a few dark greys spreads over the range.
+    #[test]
+    fn depth_contrast_keeps_the_order_and_spreads_it() {
+        let levels = [0u8, 11, 12, 16, 23, 29, 200];
+        let mut image = image::RgbImage::new(levels.len() as u32 + 1, 10);
+        for (x, &level) in levels.iter().enumerate() {
+            for y in 0..10 {
+                image.put_pixel(x as u32, y, image::Rgb([level; 3]));
+            }
+        }
+        let ui = image::Rgb([200, 40, 40]);
+        for y in 0..10 {
+            image.put_pixel(levels.len() as u32, y, ui);
+        }
+        depth_contrast(&mut image);
+        let shown: Vec<u8> = (0..levels.len() as u32)
+            .map(|x| image.get_pixel(x, 0)[0])
+            .collect();
+        assert_eq!(shown[0], 0, "nothing drawn stays black");
+        assert!(
+            shown.windows(2).all(|pair| pair[0] < pair[1]),
+            "nearer stays brighter: {shown:?}"
+        );
+        assert!(
+            shown[1] >= DEPTH_FLOOR as u8,
+            "the farthest surface isn't the background"
+        );
+        assert!(
+            shown[5] - shown[1] > 4 * (29 - 11),
+            "the dark band spreads: {shown:?}"
+        );
+        assert_eq!(*image.get_pixel(levels.len() as u32, 0), ui, "UI untouched");
+        assert!(
+            image
+                .pixels()
+                .all(|p| p == &ui || (p[0] == p[1] && p[1] == p[2]))
+        );
+    }
 
     /// Every index survives the colour round trip, black is the background, and a colour
     /// with a wrong check byte or past the table is unidentified.

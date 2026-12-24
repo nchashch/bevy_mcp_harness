@@ -972,7 +972,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   its Add is `game/note` with `capture`, `picked` and `at`. **A Capture's views are one**
   (`capture_groups`: a `<ms>-human-<view>` file joins the one before it unless it is a
   `plain` view; anything else is its own; `leads`): one thumbnail ("n views"), the bar's
-  "1 of n" counts Captures, Previous/Next (and ← →) go by Capture — to its file of the view
+  "1 of n" counts Captures, `<`/`>` (and A / D) go by Capture — to its file of the view
   shown, else its first — the image shown staying until `poll_modal` replaces it with the
   next one decoded (taken down at once, each step flashed an empty modal); `update_contexts`
   likewise leaves the bar's and the side panel's contexts alone while nothing is loaded, so
@@ -1018,7 +1018,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   (fuzzy scores are too close for a cutoff to separate `gob2`'s goblin_2 from goblin_1's
   `goblin.speed=1.2`; the order does). `note_filter_focus` records at the frame's end
   whether the field had the focus, for the next frame's keys (Bevy may already have
-  dropped it on Esc): then ← → are the caret's, ↑ ↓ walk the matches only, Enter picks the
+  dropped it on Esc): then ← → and the letters (A / D, C, R) are the field's, ↑ ↓ walk the matches only, Enter picks the
   best (`OutlineBest`), Esc leaves the field (`OutlineBlur`), and so does a press on the
   capture. `fold_entity` reads whether a row shows open from the rows themselves.
   `data-on-enter`/`leave` set
@@ -1044,14 +1044,25 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   8×; the capture's point under the pointer stays as far as the image can move — it never
   shows past its edges, `clamp_pan`); zoomed, the wheel pans (Shift+wheel across) and so does
   a right/middle drag; Ctrl+0 fits. No zoom buttons (they were annoying to hit): the bar
-  shows the zoom (`244 %`) while zoomed. The top bar holds only the title, Caption… and
-  Close; under the capture, `capture_nav.html` (a second `ModalBar`, the same context) has
+  shows the zoom (`244 %`) while zoomed. The top bar holds only the title and Close; under
+  the capture, `capture_nav.html` (a second `ModalBar`, the same context) has
   `<` (previous Capture), the view tabs centred, and `>` (next). Tab / Shift+Tab step through
-  the views round (`RunsAction::ViewStep`, `step_view`; not while the filter is focused). The
-  side panel's foot has `?` (`RunsAction::Help`, `Enlarged::help`): the gesture help
+  the views round (`RunsAction::ViewStep`, `step_view`; not while the filter is focused). Keys
+  for the left hand (the right on the mouse), none while typing or with Ctrl: A / D the
+  previous / next Capture (were ← →), C the caption box, R depth raw. The side panel's foot
+  has Caption… on the left — far from Close, which it sat next to — and `?` on the right
+  (`button.square`: 1.2em wide, centred; also `<` `>`; `RunsAction::Help`, `Enlarged::help`): the gesture help
   (`help_lines`) as a popup under the top bar (`.help-pop`, absolute; the bar's root is
   `<html class="capture-bar">`, `z-index: 2`, so it draws over the capture area); Esc closes
-  the help before the modal. The side panel keeps only the no-sidecar hint. A bound mouse button pressed over the open overlay is the overlay's,
+  the help before the modal. The side panel keeps only the no-sidecar hint. A depth view is
+  shown contrast-stretched (`ids::depth_contrast`, in `open_for_display` like the ids false
+  colour; thumbnails too): reverse-Z puts most of a scene in a few dark greys, so each grey
+  level goes through one increasing table — 0 (nothing drawn) stays black, the levels present
+  spread over 48..255 by histogram equalization (80 %) blended with a linear stretch (20 %);
+  nearer stays brighter, equal stays equal, non-grey pixels (the game's UI) are untouched, the
+  file is never changed. `is_depth_capture`: the file name (`-depth`) or the sidecar's
+  `debug_view` (searched, not parsed, ≤ 64 MiB). R or the nav's "raw depth"
+  (`RunsAction::RawDepth`, `RunsView::raw_depth`) re-decodes it as captured. A bound mouse button pressed over the open overlay is the overlay's,
   never a binding (`BindState::button`'s `over_open`; the wheel already was), so a binding
   on Right or Middle can't take the modal's drag (C08). The image is absolutely positioned in `CaptureArea`
   (`size_image`: centered + pan): a flex item larger than its container isn't centered on the
