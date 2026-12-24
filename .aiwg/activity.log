@@ -24,3 +24,4 @@
 ## [2026-12-24 21:27] update | Harness: no panic or render-debug error in apps without window input or a renderer (found porting prototype_19's dedicated server)
 ## [2026-12-24 22:48] update | exit_game writes AppExit in Last/ExitSystems so game systems see it (p19 leave-on-exit)
 ## [2026-12-24 23:22] update | Entity args accept the logs' 612v0 form; EntityId + entity_from_json exported for games
+## [2026-12-24 23:32] update | Note entity links take the logs' 612v0 form, in game/note and the Runs view

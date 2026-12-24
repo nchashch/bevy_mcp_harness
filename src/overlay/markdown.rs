@@ -75,11 +75,10 @@ pub(super) fn note_html(text: &str) -> String {
     out
 }
 
-/// The entity id of an `entity:<id>` link destination.
+/// The entity id of an `entity:<id>` link destination: the u64 or the logs' `612v0` form
+/// (`record::entity_link_id`).
 pub(super) fn entity_id(href: &str) -> Option<u64> {
-    href.strip_prefix(ENTITY_LINK)
-        .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-        .and_then(|id| id.parse().ok())
+    crate::record::entity_link_id(href)
 }
 
 /// The Markdown link to an entity, as the editor inserts it: its label with the characters
@@ -382,11 +381,27 @@ mod tests {
         assert_eq!(entity_id("entity:-1"), None);
         assert_eq!(entity_id("entity:1 2"), None);
         assert_eq!(entity_id("https://x"), None);
+        // The logs' form, typed or pasted by hand, names the same entity.
+        assert_eq!(entity_id("entity:612v0"), Some(4294966683));
+        assert_eq!(entity_id("entity:1224v1"), Some(8589933367));
+        for bad in [
+            "entity:612v",
+            "entity:v0",
+            "entity:612v-1",
+            "entity:4294967295v0",
+            "entity: 612v0",
+        ] {
+            assert_eq!(entity_id(bad), None, "{bad}");
+        }
         let link = entity_link("crate [big]_1", 7);
         assert_eq!(link, r"[crate \[big\]\_1](entity:7)");
         assert_eq!(
             crate::record::entity_links(&format!("see {link} and `[x](entity:9)`")),
             [("crate [big]_1".to_owned(), 7)]
+        );
+        assert_eq!(
+            crate::record::entity_links("[the crate](entity:612v0) and [x](entity:612vx)"),
+            [("the crate".to_owned(), 4294966683)]
         );
     }
 

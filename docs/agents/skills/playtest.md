@@ -934,7 +934,8 @@ your captures are the same either way. `enable_tools {"groups":["human"]}`:
   `annotate` call. A note with `from_run` was added later, from the Runs view of another
   game, to an earlier run's capture: the run in `about.run` is the one it is about, not
   yours. An entity id there is that run's; in your game it may name something else.
-- A note's `text` is Markdown, and may link entities: `[the barrel](entity:4294966645)`.
+- A note's `text` is Markdown, and may link entities: `[the barrel](entity:4294966645)`,
+  or with the id as the logs print it, `[the barrel](entity:650v0)` (typed or pasted by hand).
   Each link is resolved when the note is written and listed under `links` — the capture
   sidecar's row (`entity`, `name`, `bounding_box` or `rect`, `table`) plus the `label` the
   person gave it, or for a note on the run without a capture `entity` and `name`.

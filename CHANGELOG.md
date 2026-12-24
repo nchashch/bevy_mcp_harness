@@ -76,7 +76,8 @@ The design history behind these changes lives in
   `"612v0"` (index v generation, as `info!("{entity}")` prints it) besides the u64 the tools
   report, so an id from a log line pastes as it is. Their schemas allow an integer or a string. Games
   take entities the same way: `EntityId` in a `HarnessTool`'s params struct, and
-  `entity_from_json` in a method's handler.
+  `entity_from_json` in a method's handler. A note's entity links take it too,
+  `[the barrel](entity:612v0)`, in the note tool and the Runs view alike.
 
 - **Playtests from a file, played by the game itself** (feature `agent`, [ADR 0025](docs/agents/adr/0025-in-process-playtest-agent.md)):
   `--playtest <file.toml>` runs a declarative playtest (goal, model and its parameters,

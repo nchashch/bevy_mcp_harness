@@ -363,9 +363,26 @@ const MAX_NOTE_LINKS: usize = 32;
 /// The scheme of an entity link in a note's Markdown: `[barrel](entity:4294966645)`.
 pub(crate) const ENTITY_LINK: &str = "entity:";
 
+/// The entity an `entity:` link destination names: `entity:<bits>` (the u64 the tools report,
+/// as the editor inserts it) or `entity:<index>v<generation>` (Bevy's `Display` form, as the
+/// game's logs print it — typed or pasted by hand). Digits only, no sign or space: anything
+/// else is no entity link. A `v` form that names no valid entity (index `u32::MAX`) is none.
+pub(crate) fn entity_link_id(dest: &str) -> Option<u64> {
+    let id = dest.strip_prefix(ENTITY_LINK)?;
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    if digits(id) {
+        return id.parse().ok();
+    }
+    let (index, generation) = id.split_once('v')?;
+    if !digits(index) || !digits(generation) {
+        return None;
+    }
+    crate::brp::entity_bits_from_text(id).filter(|&bits| Entity::try_from_bits(bits).is_some())
+}
+
 /// The entity links of a note's Markdown, in order: each link's text and the id in its
-/// `entity:<id>` destination. Links in code are text, as Markdown says; a destination
-/// that isn't `entity:` and a decimal id is no entity link.
+/// `entity:<id>` destination (see [`entity_link_id`]). Links in code are text, as Markdown
+/// says; a destination that isn't `entity:` and an id is no entity link.
 pub(crate) fn entity_links(text: &str) -> Vec<(String, u64)> {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut links = Vec::new();
@@ -373,11 +390,7 @@ pub(crate) fn entity_links(text: &str) -> Vec<(String, u64)> {
     for event in Parser::new(text) {
         match event {
             Event::Start(Tag::Link { dest_url, .. }) => {
-                open = dest_url
-                    .strip_prefix(ENTITY_LINK)
-                    .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
-                    .and_then(|id| id.parse().ok())
-                    .map(|id| (String::new(), id));
+                open = entity_link_id(&dest_url).map(|id| (String::new(), id));
             }
             Event::Text(part) | Event::Code(part) => {
                 if let Some((label, _)) = open.as_mut() {
@@ -409,22 +422,27 @@ fn resolve_links(
     let current = crate::run::folder_name(&world.resource::<crate::run::RunPaths>().dir);
     let mut rows = Vec::with_capacity(links.len());
     for (label, id) in links {
+        // As the note may have written it: the bits, then the logs' form.
+        let name = match Entity::try_from_bits(id) {
+            Some(entity) => format!("entity:{id} ({entity})"),
+            None => format!("entity:{id}"),
+        };
         let mut row = if let Some(sidecar) = sidecar {
             sidecar_row(sidecar, id).ok_or_else(|| {
                 invalid_params(format!(
-                    "text: the link to entity:{id} names nothing in the capture's sidecar"
+                    "text: the link to {name} names nothing in the capture's sidecar"
                 ))
             })?
         } else if about.capture.is_none() && about.run == current {
             let entity = Entity::try_from_bits(id)
                 .filter(|&entity| world.get_entity(entity).is_ok())
                 .ok_or_else(|| {
-                    invalid_params(format!("text: the link to entity:{id}: no such entity"))
+                    invalid_params(format!("text: the link to {name}: no such entity"))
                 })?;
             json!({"entity": id, "name": world.get::<Name>(entity).map(|name| name.as_str())})
         } else {
             return Err(invalid_params(format!(
-                "text: the link to entity:{id} needs a capture with a sidecar to point into"
+                "text: the link to {name} needs a capture with a sidecar to point into"
             )));
         };
         row["label"] = json!(label);

@@ -500,15 +500,27 @@ fn entity_links_in_notes_resolve_to_what_they_name() {
         Some(json!({"text": format!("look at [it](entity:{live})")})),
     )
     .unwrap();
+    // The logs' form, typed by hand, resolves to the same entity.
+    let shown = Entity::try_from_bits(live).unwrap().to_string();
+    run(
+        world,
+        "game/note",
+        Some(json!({"text": format!("and [again](entity:{shown})")})),
+    )
+    .unwrap();
     let mine = read_lines(&this.join("notes.jsonl"));
     assert_eq!(
         mine[0]["links"],
         json!([{"entity": live, "name": "crate", "label": "it"}])
     );
+    assert_eq!(
+        mine[1]["links"],
+        json!([{"entity": live, "name": "crate", "label": "again"}])
+    );
     // Without links, no `links` key.
     run(world, "game/note", Some(json!({"text": "plain"}))).unwrap();
     assert!(
-        read_lines(&this.join("notes.jsonl"))[1]
+        read_lines(&this.join("notes.jsonl"))[2]
             .get("links")
             .is_none()
     );
@@ -524,6 +536,11 @@ fn entity_links_in_notes_resolve_to_what_they_name() {
         (
             json!({"text": format!("[x](entity:{gone})")}),
             format!("entity:{gone}"),
+        ),
+        // A hand-typed `v` form: the error names it as written, too.
+        (
+            json!({"text": format!("[x](entity:{})", Entity::try_from_bits(gone).unwrap())}),
+            format!("entity:{gone} ({})", Entity::try_from_bits(gone).unwrap()),
         ),
         (
             json!({"text": "[x](entity:1)", "run": "1000-15710"}),

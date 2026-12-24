@@ -874,7 +874,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   the run it is about, and a note about another run carries `from_run`. A copied row
   carries `components`: what the capture kept for the entity and its ancestors
   (`record::sidecar_row`, `components::values_for`). A note's text is Markdown; **entity links** in it, `[label](entity:<id>)`
-  (`record::entity_links`, pulldown-cmark: a link in a code span is text), are resolved
+  (`<id>`: the u64 or the logs' `612v0` form, `record::entity_link_id` — the Runs view reads it too; `record::entity_links`, pulldown-cmark: a link in a code span is text), are resolved
   like `picked` (`resolve_links`, ≤ 32): with a capture, to its sidecar rows; on this run
   without one, to live entities (`entity`, `name`); a link to nothing is invalid params.
   They go into the note as `links` (each row plus its `label`). Every note has `utc_ms`.
