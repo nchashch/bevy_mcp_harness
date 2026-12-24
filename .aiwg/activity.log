@@ -21,3 +21,4 @@
 ## [2026-12-24 18:41] update | bevy_mcp_harness overlay: the copy notice blocks the pointer; a click on it only dismisses it
 ## [2026-12-24 20:14] update | bevy_mcp_harness review_0004 fixed: tool errors as isError, exit_game + graceful signals, taps, click_node at/drag_to/scroll_into_view/wait_for, plan_check over tools, include_hidden, ADR 0024
 ## [2026-12-24 20:51] update | bevy_mcp_harness ADR 0025: in-process playtest agent (feature agent, --playtest file.toml, MCP over an in-memory pipe, scripted model), calls.jsonl with every call's answer, usage in run.json
+## [2026-12-24 21:27] update | Harness: no panic or render-debug error in apps without window input or a renderer (found porting prototype_19's dedicated server)

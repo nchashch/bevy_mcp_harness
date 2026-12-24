@@ -718,8 +718,9 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
 
     // Render-debug views (`render_debug` feature): the bevy_dev_tools overlay that F1
     // cycles in normal play — depth / normals / motion vectors / deferred buffers. Adds
-    // the pipeline (render app) and the F1/F2 keybinds (main world, `Update`); safe with
-    // no render app (the plugin early-returns its render-side setup). `debug_view` on
+    // the pipeline (render app) and the F1/F2 keybinds (main world, `Update`); only with a
+    // renderer: without one (`--no-render`, a dedicated server whose workspace turns the
+    // feature on for its client) Bevy 0.20 logs an error for its resource extraction. `debug_view` on
     // `game/screenshot` sets this overlay on the capture camera for one capture.
     // Guarded: `RenderDebugOverlayPlugin` is part of `DefaultPlugins` when the
     // `bevy_dev_tools` feature is on, so full-feature hosts already have it. The runner
@@ -727,7 +728,9 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     // the overlay plugin.
     #[cfg(feature = "render_debug")]
     {
-        if !app.is_plugin_added::<bevy_dev_tools::render_debug::RenderDebugOverlayPlugin>() {
+        if app.is_plugin_added::<bevy::render::RenderPlugin>()
+            && !app.is_plugin_added::<bevy_dev_tools::render_debug::RenderDebugOverlayPlugin>()
+        {
             app.add_plugins(bevy_dev_tools::render_debug::RenderDebugOverlayPlugin);
         }
         // Wireframe rendering (bevy_pbr) — same render_debug feature gate; NOT part of
@@ -835,8 +838,15 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
 
     #[cfg(feature = "record")]
     record::install(app, &config.record, &config.resolved_app_name(), &run);
+    // The overlay is a panel a person drives with keys and the pointer: an app without input
+    // (a dedicated server on `MinimalPlugins`) has no use for it, and its input systems would
+    // fail validation there on the first frame.
     #[cfg(feature = "overlay")]
-    overlay::install(app, config.overlay_scale, &config.overlay_bindings);
+    if app.is_plugin_added::<bevy::input::InputPlugin>() {
+        overlay::install(app, config.overlay_scale, &config.overlay_bindings);
+    } else {
+        debug!("bevy_mcp_harness: no InputPlugin, so no overlay");
+    }
 }
 
 #[cfg(test)]

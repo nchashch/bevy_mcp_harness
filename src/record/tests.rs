@@ -874,3 +874,35 @@ fn a_games_own_method_runs_again_on_replay() {
     assert_eq!(app.world().resource::<Walker>().x, recorded);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A dedicated server's app: `MinimalPlugins`, assets and the harness, no `InputPlugin` or
+/// `WindowPlugin`, so none of the window's input messages exist. Recording it must run its
+/// frames (it panicked on the first: reading an unregistered message fails validation) and
+/// still write them.
+#[test]
+fn an_app_without_window_input_records_its_frames() {
+    let dir = session_dir("no_window_input");
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        bevy::asset::AssetPlugin::default(),
+        crate::BevyMcpHarnessPlugin {
+            config: crate::McpHarnessConfig {
+                no_render: true,
+                mcp_listener: false,
+                run_dir: Some(crate::brp::tests::test_run_dir().join("run")),
+                record: RecordMode::Record {
+                    dir: Some(dir.clone()),
+                },
+                ..Default::default()
+            },
+        },
+    ));
+    for _ in 0..5 {
+        app.update();
+    }
+    drop(app);
+    let frames = std::fs::read_to_string(dir.join("frames.jsonl")).unwrap();
+    assert!(frames.lines().count() >= 5, "{frames}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

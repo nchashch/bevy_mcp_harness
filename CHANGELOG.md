@@ -327,6 +327,15 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- **A game without window input no longer panics when recording**: a dedicated server on
+  `MinimalPlugins` (no `InputPlugin`/`WindowPlugin`) failed the recorder's input collection
+  on its first frame ("Message not initialized"). The recorder skips input collection
+  there and records frames as before, and the overlay (`playtest`), which needs input, isn't
+  installed without `InputPlugin`.
+- **`render_debug` without a renderer is quiet**: the debug-view overlay plugin is added
+  only when the app has `RenderPlugin`, so `--no-render` games and servers no longer log
+  "Sub app did not exist" for its resource extraction.
+
 - **The overlay's tooltips are readable wherever their button is**: the text wraps inside
   the panel (a long one ran over the panel's edge and off the screen) at any UI and text
   size, and the panel follows the pointer: below and right of it, left of it at the

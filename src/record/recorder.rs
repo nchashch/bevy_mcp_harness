@@ -82,7 +82,9 @@ pub(super) fn install(app: &mut App, dir: &Path, app_name: &str) {
         .add_systems(
             First,
             (
-                collect_inputs.in_set(RecordSystems::Input),
+                collect_inputs
+                    .in_set(RecordSystems::Input)
+                    .run_if(window_inputs_registered),
                 sample_time.after(TimeSystems),
             )
                 .run_if(recording),
@@ -105,6 +107,31 @@ pub(super) fn install(app: &mut App, dir: &Path, app_name: &str) {
             flush_frame.after(DispatchRun).run_if(recording),
         );
     info!("recording the session to {}", dir.display());
+}
+
+/// Whether the app has every message [`WindowInputs`] reads: an app without `InputPlugin` or
+/// `WindowPlugin` (a dedicated server on `MinimalPlugins`) has no window input to record, and
+/// reading an unregistered message fails the system's validation (a panic under the default
+/// error handler).
+fn window_inputs_registered(world: &World) -> bool {
+    fn has<M: Message>(world: &World) -> bool {
+        world.contains_resource::<Messages<M>>()
+    }
+    has::<KeyboardInput>(world)
+        && has::<MouseButtonInput>(world)
+        && has::<MouseMotion>(world)
+        && has::<MouseWheel>(world)
+        && has::<KeyboardFocusLost>(world)
+        && has::<CursorMoved>(world)
+        && has::<CursorEntered>(world)
+        && has::<CursorLeft>(world)
+        && has::<TouchInput>(world)
+        && has::<PinchGesture>(world)
+        && has::<RotationGesture>(world)
+        && has::<DoubleTapGesture>(world)
+        && has::<PanGesture>(world)
+        && has::<Ime>(world)
+        && has::<FileDragAndDrop>(world)
 }
 
 /// The window's input messages (winit writes them before the frame): everything bevy turns
