@@ -9,3 +9,4 @@
 ## [2026-12-23 23:08] update | capture modal: picked entities' component values pretty-printed as Markdown (bold names, nested field lists, tuples, rounded numbers)
 ## [2026-12-23 23:24] update | capture modal: Ctrl+wheel zooms at the pointer (to 8x); wheel/right-drag pans; Ctrl+0 fits
 ## [2026-12-23 23:52] update | review_0003: playtest overlay review at 31afeaf (C01-C10, U1-U8, F01-F03)
+## [2026-12-24 00:24] update | review_0003 fixes in bevy_mcp_harness: input/RemSize isolation, Runs view off-thread and tabs, hierarchy outliner and tree outline, sharp zoom
