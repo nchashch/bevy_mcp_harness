@@ -104,6 +104,9 @@ pub(super) struct Enlarged {
     open: BTreeSet<u64>,
     closed: BTreeSet<u64>,
     hovered: Option<u64>,
+    /// How far the pointer moved since the last right or middle press on the capture: a right
+    /// click that didn't drag (pan) deselects ([`right_click_capture`]).
+    moved: f32,
     /// The selection whose outliner row was last scrolled into view ([`reveal_selection`]).
     revealed: Option<u64>,
     /// The capture decoded at its own size, for a zoom past the decoded one (review_0003 C05,
@@ -325,7 +328,8 @@ pub(super) fn install(app: &mut App) {
     )
     .add_observer(press_capture)
     .add_observer(wheel_capture)
-    .add_observer(drag_capture);
+    .add_observer(drag_capture)
+    .add_observer(right_click_capture);
 }
 
 /// A capture decoded and scaled to `width` (never up), its own size, its sidecar and the ids
@@ -568,6 +572,7 @@ pub(super) fn enlarge(world: &mut World, index: usize) {
             closed: BTreeSet::new(),
             hovered: None,
             revealed: None,
+            moved: 0.0,
             sharp: None,
             sharpened: false,
             nearest: false,
@@ -1073,6 +1078,42 @@ fn drag_capture(
     let room = area.size() * area.inverse_scale_factor;
     let size = fit(loaded.capture_size, room) * enlarged.zoom;
     enlarged.pan = clamp_pan(enlarged.pan + drag.delta, size, room);
+    enlarged.moved += drag.delta.length();
+}
+
+/// How far a right click may move and still deselect rather than pan, in logical px.
+const CLICK_SLOP: f32 = 4.0;
+
+/// The capture and the room around it.
+type ClickTargets = Or<(With<CaptureImage>, With<CaptureArea>)>;
+
+/// A right click on the capture or beside it (not a drag, which pans) deselects: the picks,
+/// or in link mode the links chosen so far.
+fn right_click_capture(
+    click: On<bevy::picking::events::PointerClick>,
+    targets: Query<(), ClickTargets>,
+    mut view: ResMut<RunsView>,
+) {
+    if click.button != PointerButton::Secondary
+        || click.original_event_target() != click.entity
+        || !targets.contains(click.entity)
+    {
+        return;
+    }
+    let Some(enlarged) = view.enlarged.as_mut() else {
+        return;
+    };
+    if enlarged.moved > CLICK_SLOP {
+        return;
+    }
+    if enlarged.linking {
+        enlarged.links.clear();
+    } else {
+        enlarged.picked.clear();
+    }
+    enlarged.at = None;
+    enlarged.here = 0;
+    enlarged.cycle = 0;
 }
 
 /// A press on the capture picks (Shift: adds or removes); beside it, closes.
@@ -1084,7 +1125,14 @@ fn press_capture(
     mut view: ResMut<RunsView>,
     mut overlay: ResMut<crate::overlay::Overlay>,
 ) {
-    if press.original_event_target() != press.entity || press.button != PointerButton::Primary {
+    if press.original_event_target() != press.entity {
+        return;
+    }
+    if press.button != PointerButton::Primary {
+        // A right or middle press starts what may be a pan or a right click.
+        if let Some(enlarged) = view.enlarged.as_mut() {
+            enlarged.moved = 0.0;
+        }
         return;
     }
     if areas.contains(press.entity) {
@@ -1286,9 +1334,9 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
     let hint = match (sidecar, ids.is_some()) {
         (Some(false), _) => "No sidecar: notes are on the whole capture ·",
         (_, true) => {
-            "Click picks exactly what is drawn (again: what is behind) · Shift+click adds ·"
+            "Click picks exactly what is drawn (again: what is behind) · Shift+click adds · right-click clears ·"
         }
-        _ => "Click picks (again: the one behind) · Shift+click adds ·",
+        _ => "Click picks (again: the one behind) · Shift+click adds · right-click clears ·",
     };
     let zoom = enlarged.zoom;
     let hint = if zoom > 1.0 {

@@ -34,6 +34,9 @@ The design history behind these changes lives in
 
 ### Added
 
+- **Right-click deselects in the capture modal**: a right click on the capture (not a right
+  drag, which pans) clears the picks, or in link mode the links chosen so far.
+
 - **The `ids` debug view** (`render_debug`): `screenshot {"debug_views": ["ids"]}` draws every
   3D mesh in a flat colour that encodes its entity (a harness copy of the camera, the
   materials swapped by reflection for one capture and put back), saves a 16-bit grey PNG of

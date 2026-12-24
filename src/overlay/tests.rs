@@ -1695,6 +1695,24 @@ fn an_ids_view_makes_picking_pixel_exact() {
     frames(&mut app, 2);
     assert_eq!(state(&mut app)["picked"], json!([]));
 
+    // A right click on the capture deselects; a right drag pans and keeps the picks.
+    press_key(&mut app, "ArrowDown");
+    frames(&mut app, 2);
+    assert_eq!(state(&mut app)["picked"], json!(["goblin"]));
+    let spot = on_capture(60.0, 60.0);
+    right_drag(&mut app, spot, spot + Vec2::new(40.0, 0.0));
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!(["goblin"]),
+        "a drag keeps them"
+    );
+    right_drag(&mut app, spot, spot);
+    assert_eq!(
+        state(&mut app)["picked"],
+        json!([]),
+        "a right click clears them"
+    );
+
     // Inside the barrel's box, where the wall shows.
     let spot = on_capture(170.0, 130.0);
     press_at(&mut app, spot.x, spot.y);
@@ -2030,6 +2048,35 @@ fn capture_says_why_there_is_no_physics_view() {
 }
 
 /// A left click on the game at `(x, y)` (physical pixels).
+/// The right button pressed at `from`, moved to `to` in steps, released there.
+fn right_drag(app: &mut App, from: Vec2, to: Vec2) {
+    call(
+        app,
+        "game/mouse",
+        json!({"input": "move_to", "x": from.x, "y": from.y}),
+    );
+    frames(app, 2);
+    let button = |app: &mut App, pressed: bool| {
+        call(
+            app,
+            "game/mouse",
+            json!({"input": "button", "button": "Right", "pressed": pressed}),
+        );
+        frames(app, 2);
+    };
+    button(app, true);
+    for step in 1..=4 {
+        let at = from.lerp(to, step as f32 / 4.0);
+        call(
+            app,
+            "game/mouse",
+            json!({"input": "move_to", "x": at.x, "y": at.y}),
+        );
+        frames(app, 2);
+    }
+    button(app, false);
+}
+
 fn press_at(app: &mut App, x: f32, y: f32) {
     call(
         app,

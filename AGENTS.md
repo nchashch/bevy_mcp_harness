@@ -994,7 +994,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `record::sidecar_row` falls back to the `hierarchy` table, `table: "hierarchy"`, so notes
   can be about a model's root; what shows open is added to `open` first, so moving the pick
   never folds the rows under the pointer), ↑ ↓ walk the rows (`RunsAction::OutlineStep`,
-  `step_outliner`; nothing picked: the first or last row); the outliner is its own
+  `step_outliner`; nothing picked: the first or last row); a right click on the capture or beside it clears the picks (or links)
+  unless the pointer moved over `CLICK_SLOP` 4 px since the press (`Enlarged::moved`, summed by
+  `drag_capture`: that was a pan; `right_click_capture`); the outliner is its own
   `harness-scroll` pane (`#capture-outline`, `max-height: 33%` of the side panel) above the
   notes', and `reveal_selection` triggers Bevy's `ScrollIntoView` on a new selection's row
   once it is laid out, `data-on-enter`/`leave` set
