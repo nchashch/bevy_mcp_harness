@@ -510,7 +510,7 @@ impl DialogFields<'_, '_> {
 /// `ButtonInput<KeyCode>`, not the messages or the logical keys.
 fn dialog_keys(
     mut keys: MessageReader<KeyboardInput>,
-    logical: Res<ButtonInput<Key>>,
+    logical: Res<super::OverlayKeys>,
     focus: Option<Res<bevy::input_focus::InputFocus>>,
     dialogs: Res<Dialogs>,
     ui: DialogFields,
@@ -526,7 +526,7 @@ fn dialog_keys(
     }
     let focused = focus.and_then(|focus| focus.get());
     let field = |id: &str, editor: bool| focused.is_some() && ui.element(id, editor) == focused;
-    let modified = logical.pressed(Key::Control) || logical.pressed(Key::Super);
+    let modified = logical.0.pressed(Key::Control) || logical.0.pressed(Key::Super);
     for key in pressed {
         let action = match key {
             Key::Escape if dialogs.rename.is_some() => DialogAction::RenameCancel,

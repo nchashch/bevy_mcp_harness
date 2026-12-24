@@ -28,7 +28,7 @@ fn call_err(harness: &mut BrpHarness, method: &str, params: Value) -> MethodErro
 #[test]
 fn the_method_list_is_the_documented_surface() {
     with_harness(|harness| {
-        let expected = [
+        let expected: &[&str] = &[
             "game/annotate",
             "game/annotate/get",
             "game/cameras",
@@ -41,6 +41,12 @@ fn the_method_list_is_the_documented_surface() {
             "game/keyboard",
             "game/logs",
             "game/mouse",
+            #[cfg(feature = "record")]
+            "game/note",
+            #[cfg(feature = "record")]
+            "game/notes",
+            #[cfg(feature = "overlay")]
+            "game/panel",
             "game/plan_check",
             "game/run_name",
             "game/screenshot",

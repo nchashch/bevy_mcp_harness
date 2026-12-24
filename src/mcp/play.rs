@@ -136,6 +136,9 @@ pub struct WaitForHumanParams {
     pub timeout_ms: Option<u64>,
 }
 
+/// How often a waiting `wait_for_human` reports progress to a client that asked for it.
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// A `game/panel` or `game/notes` call that failed because the game has no such method: built
 /// without the feature.
 fn feature_missing(err: ErrorData, feature: &str) -> ErrorData {
@@ -536,10 +539,35 @@ impl GameTools {
     async fn wait_for_human(
         &self,
         Parameters(WaitForHumanParams { timeout_ms }): Parameters<WaitForHumanParams>,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<CallToolResult, ErrorData> {
         let timeout = std::time::Duration::from_millis(timeout_ms.unwrap_or(120_000).min(600_000));
         let started = std::time::Instant::now();
+        // A client that asked for progress (`_meta.progressToken`) hears from the wait every
+        // few seconds, so a long wait doesn't look like a stalled request (review_0003 C10).
+        let token = context.meta.get_progress_token();
+        let mut last_progress = started;
         loop {
+            if let Some(token) = &token
+                && last_progress.elapsed() >= PROGRESS_EVERY
+            {
+                last_progress = std::time::Instant::now();
+                let waited = started.elapsed().as_secs_f64();
+                let _ = context
+                    .peer
+                    .notify_progress(
+                        rmcp::model::ProgressNotificationParam::new(token.clone(), waited)
+                            .with_total(timeout.as_secs_f64())
+                            .with_message(format!(
+                                "waiting for the human: {waited:.0} s of {:.0} s",
+                                timeout.as_secs_f64()
+                            )),
+                    )
+                    .await;
+            }
+            if context.ct.is_cancelled() {
+                return Err(ErrorData::internal_error("the wait was cancelled", None));
+            }
             let result = self
                 .brp(
                     &self.method("notes"),

@@ -586,7 +586,7 @@ pub(super) fn shut_modal(world: &mut World) {
 /// — unless a dialog is open over it: Esc is the dialog's.
 fn escape_closes_the_modal(
     mut keys: MessageReader<bevy::input::keyboard::KeyboardInput>,
-    held: Res<ButtonInput<Key>>,
+    held: Res<crate::overlay::OverlayKeys>,
     mut view: ResMut<RunsView>,
     dialogs: Res<crate::overlay::dialogs::Dialogs>,
     mut overlay: ResMut<crate::overlay::Overlay>,
@@ -597,7 +597,7 @@ fn escape_closes_the_modal(
             continue;
         }
         escape |= key.key_code == KeyCode::Escape;
-        fit_key |= held.pressed(Key::Control)
+        fit_key |= held.0.pressed(Key::Control)
             && (key.key_code == KeyCode::Digit0 || key.key_code == KeyCode::Numpad0);
     }
     // Ctrl+0: back to the fitted view.
@@ -770,7 +770,7 @@ fn wheel_capture(
     mut scroll: On<bevy::picking::events::PointerScroll>,
     images: Query<(), With<CaptureImage>>,
     areas: Query<(&ComputedNode, &bevy::ui::UiGlobalTransform), With<CaptureArea>>,
-    keys: Res<ButtonInput<Key>>,
+    keys: Res<crate::overlay::OverlayKeys>,
     ratio: Res<bevy::input::mouse::MouseScrollPixelsPerLine>,
     mut view: ResMut<RunsView>,
 ) {
@@ -793,7 +793,7 @@ fn wheel_capture(
     }
     let center = transform.translation * scale;
     let fitted = fit(loaded.capture_size, room);
-    if keys.pressed(Key::Control) {
+    if keys.0.pressed(Key::Control) {
         scroll.propagate(false);
         let steps = match scroll.unit {
             bevy::input::mouse::MouseScrollUnit::Line => scroll.y,
@@ -811,7 +811,7 @@ fn wheel_capture(
         scroll.propagate(false);
         let pixels = scroll.to_pixels(&ratio);
         let mut delta = Vec2::new(pixels.x, pixels.y);
-        if keys.pressed(Key::Shift) {
+        if keys.0.pressed(Key::Shift) {
             delta = Vec2::new(delta.y, delta.x);
         }
         enlarged.pan = clamp_pan(enlarged.pan + delta, fitted * enlarged.zoom, room);
@@ -844,7 +844,7 @@ fn press_capture(
     press: On<PointerPress>,
     images: Query<(&ComputedNode, &bevy::ui::UiGlobalTransform), With<CaptureImage>>,
     areas: Query<(), With<CaptureArea>>,
-    keys: Res<ButtonInput<Key>>,
+    keys: Res<crate::overlay::OverlayKeys>,
     mut view: ResMut<RunsView>,
     mut overlay: ResMut<crate::overlay::Overlay>,
 ) {
@@ -890,12 +890,12 @@ fn press_capture(
         &mut enlarged.picked
     };
     let Some(pick) = here.get(enlarged.cycle % here.len().max(1)).cloned() else {
-        if !keys.pressed(Key::Shift) {
+        if !keys.0.pressed(Key::Shift) {
             list.clear();
         }
         return;
     };
-    if keys.pressed(Key::Shift) {
+    if keys.0.pressed(Key::Shift) {
         if let Some(i) = list.iter().position(|p| p.entity == pick.entity) {
             list.remove(i);
         } else {

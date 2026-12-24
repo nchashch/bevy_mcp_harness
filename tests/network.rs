@@ -321,7 +321,15 @@ fn mcp_tools_answer_wrong_typed_arguments() {
                     cases.push(json!({ property.clone(): value }));
                 }
             }
-            for arguments in cases {
+            for mut arguments in cases {
+                // `wait_for_human` waits for a note (120 s by default) when it can: with
+                // `record`, a call without a usable timeout would outlast the client's.
+                if name == "wait_for_human"
+                    && let Some(object) = arguments.as_object_mut()
+                    && object.get("timeout_ms").is_none_or(Value::is_null)
+                {
+                    object.insert("timeout_ms".to_owned(), json!(1));
+                }
                 let message = mcp
                     .request("tools/call", json!({"name": name, "arguments": arguments}))
                     .await;

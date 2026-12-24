@@ -100,6 +100,13 @@ jobs:
       - name: Clippy (all targets)
         run: cargo clippy --all-targets --features fuzzing -- -D warnings
 
+      - name: Playtest (the overlay, recording and the render debug views, with their tests)
+        # The overlay's and the recorder's tests only build with these features
+        # (review_0003 C09: they had never run on CI).
+        run: |
+          cargo clippy --all-targets --features fuzzing,playtest -- -D warnings
+          cargo test --all-targets --features fuzzing,playtest
+
       - name: Physics debug (avian3d; the physics_3d example and the module's tests)
         run: |
           cargo clippy --all-targets --features fuzzing,physics_debug -- -D warnings

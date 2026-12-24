@@ -86,7 +86,11 @@ The design history behind these changes lives in
   it away and keeps the draft. `overlay_scale` (`--overlay-scale <factor>`) sizes the
   overlay, for high-DPI monitors; the overlay's **Display** section changes the UI size and
   the text size (on top of it) while the game runs, kept for the next start
-  (`mcp_harness/overlay_display.json`) — Reset goes back to the configured size.
+  (`mcp_harness/overlay_display.json`) — Reset goes back to the configured size. While the
+  overlay is open the game reads none of what the person types or presses — key codes,
+  logical keys, mouse buttons, gamepad buttons and sticks — and the overlay leaves the game's
+  `RemSize` (its `rem` units) as the game set it. `wait_for_human` reports progress every
+  5 s to a client that sends a `progressToken`, and ends when the client cancels.
 - Notes are Markdown, shown rendered in the overlay: headings, emphasis, code, lists,
   quotes, tables. Raw HTML in a note is shown as text, an image as its alt text and a web
   link as its text and address; a typed line break is a line break. A note links entities

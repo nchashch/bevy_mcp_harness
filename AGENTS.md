@@ -846,7 +846,19 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   `MouseButton::Other(u16::MAX)`, wheel events zeroed — their releases too. While open: mouse buttons off the overlay become
   `MouseButton::Other(u16::MAX)` (picking skips it), motion is zeroed, the wheel off the overlay zeroed, and
   `ButtonInput<KeyCode/MouseButton>` are `reset_all` after `InputSystems` (text input reads
-  messages, so the editor types). **Notes are written in the editor** (`overlay/dialogs.rs`,
+  messages, so the editor types). **Input isolation** of the rest (review_0003 C02):
+  `ButtonInput<Key>` and every `Gamepad`'s buttons and axes are emptied later in `PreUpdate`
+  (`isolate_late_input`, after `HtmlSignalSystems`, `InputFocusSystems::Dispatch` and
+  `PickingSystems::Last`): Bevy's text input reads modifiers from `ButtonInput<Key>` in its
+  focus-dispatch observers, so it has to be whole until then. Being emptied every frame, it
+  would forget a held key; the overlay keeps its own copy from the keyboard messages
+  (`OverlayKeys`, `mirror_keys` after `InputSystems`), puts it back into `ButtonInput<Key>`
+  each frame while open, and reads modifiers only from it (Ctrl+wheel, Shift+click,
+  Ctrl+Enter, Ctrl+0). Tests hold a modifier with `game/keyboard`, not by writing the
+  resource. **`RemSize`** (review_0003 C01): bevy_markup sets the global `RemSize` to each UI's
+  root `font-size` when it builds it, so the overlay's builds resized every `Val::Rem` in the
+  game; `restore_rem_size` (after `HtmlUiSystems::Build`) undoes a change this frame to
+  exactly the overlay's root size (`ROOT_FONT_PX` × UI × text size). **Notes are written in the editor** (`overlay/dialogs.rs`,
   `editor.html`; Write a note… on a run or a capture): one dialog
   over the window (`GlobalZIndex` MAX-4, the rename box MAX-3 over it, the capture modal
   MAX-6 under), a `<textarea>` beside the rendered preview (stacked when the viewport is
@@ -855,7 +867,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   wheel scrolling). The template re-renders as the preview changes; bevy_markup keeps a
   field's typed text while its initial value is unchanged, so `initial` (the draft it
   opened with) stays fixed. Enter is a newline, Ctrl/Cmd+Enter adds (`dialog_keys` reads
-  the logical `ButtonInput<Key>`, which isn't reset, and the focused field); Esc closes the
+  `OverlayKeys` and the focused field); Esc closes the
   topmost dialog (rename, then link mode, then the editor) and the editor keeps its draft
   per subject (`Dialogs::drafts`, keyed by what the note is about). Link… inserts entity
   links at the cursor (`TextEdit::Insert`): on a capture the editor steps aside for link mode, whose clicks pick into a list of their own (outlined
@@ -965,7 +977,7 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   a right/middle drag; Ctrl+0 fits. The image is absolutely positioned in `CaptureArea`
   (`size_image`: centered + pan): a flex item larger than its container isn't centered on the
   cross axis in taffy, which put a zoomed capture's top at the room's top. Ctrl is read from
-  `ButtonInput<Key>` (the overlay resets `ButtonInput<KeyCode>` while open).
+  `OverlayKeys` (see "Input isolation" below).
   A pick in the modal lists **what the capture kept for it** (`value_groups`, under "Values
   in this capture"): its own components, then each ancestor's that has any ("barrel — from
   goblin"), pretty-printed as Markdown and rendered like a note

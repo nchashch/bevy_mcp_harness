@@ -408,14 +408,20 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
                 .run_if(resource_exists::<Messages<bevy::input::gamepad::RawGamepadEvent>>),
         );
     app.init_resource::<Overlay>()
+        .init_resource::<OverlayKeys>()
         .init_resource::<AgentPanel>()
+        .init_resource::<RemBefore>()
         .insert_resource(DeferPlainCaptures)
         .add_systems(First, intercept.before(RecordSystems::Input))
         .add_systems(
             PreUpdate,
             (
-                isolate_input.after(InputSystems),
+                (mirror_keys, isolate_input).chain().after(InputSystems),
                 filter_signals.after(HtmlSignalSystems),
+                isolate_late_input
+                    .after(HtmlSignalSystems)
+                    .after(bevy::input_focus::InputFocusSystems::Dispatch)
+                    .after(bevy::picking::PickingSystems::Last),
             ),
         )
         .add_systems(Update, read_signals)
@@ -424,6 +430,10 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
             (
                 (update_controls, show_panel, show_notice).before(HtmlUiSystems::Render),
                 mark_overlay_nodes.after(HtmlUiSystems::Build),
+                remember_rem_size.before(HtmlUiSystems::Build),
+                restore_rem_size
+                    .after(HtmlUiSystems::Build)
+                    .before(bevy::ui::UiSystems::Layout),
                 place_panels.before(bevy::ui::UiSystems::Layout),
                 hide_for_capture.before(VisibilitySystems::VisibilityPropagate),
             ),
@@ -562,6 +572,38 @@ fn neutralize_key(key: &mut KeyboardInput) {
     key.text = None;
 }
 
+/// The logical keys held, for the overlay's own reads (Ctrl+wheel, Shift+click, Ctrl+Enter, Esc):
+/// kept from the keyboard messages, since the game's `ButtonInput<Key>` is emptied every frame
+/// the overlay is open ([`isolate_late_input`]) and so forgets a key held across frames.
+#[derive(Resource, Default)]
+pub(crate) struct OverlayKeys(pub(crate) ButtonInput<Key>);
+
+/// Keeps [`OverlayKeys`]; while the overlay is open, puts it back into `ButtonInput<Key>` for
+/// this frame's text field and picking observers (Bevy's text input reads modifiers there).
+fn mirror_keys(
+    overlay: Res<Overlay>,
+    mut messages: MessageReader<KeyboardInput>,
+    mut lost: MessageReader<bevy::input::keyboard::KeyboardFocusLost>,
+    mut mirror: ResMut<OverlayKeys>,
+    keys: Option<ResMut<ButtonInput<Key>>>,
+) {
+    mirror.0.clear();
+    for message in messages.read() {
+        match message.state {
+            ButtonState::Pressed => mirror.0.press(message.logical_key.clone()),
+            ButtonState::Released => mirror.0.release(message.logical_key.clone()),
+        }
+    }
+    if lost.read().count() > 0 {
+        mirror.0.release_all();
+    }
+    if overlay.open
+        && let Some(mut keys) = keys
+    {
+        *keys = mirror.0.clone();
+    }
+}
+
 /// While open, the game's button state is empty: what the person types and clicks is the
 /// overlay's.
 fn isolate_input(
@@ -572,6 +614,31 @@ fn isolate_input(
     if overlay.open {
         keys.reset_all();
         buttons.reset_all();
+    }
+}
+
+/// While open, the logical keys and the gamepads are emptied too, once the overlay's text field,
+/// focus dispatch and picking have read them this frame: a game reading `ButtonInput<Key>` saw
+/// every letter of a note, and a pad's Start opened its menu under the overlay
+/// (review_0003 C02).
+fn isolate_late_input(
+    overlay: Res<Overlay>,
+    keys: Option<ResMut<ButtonInput<Key>>>,
+    mut pads: Query<&mut Gamepad>,
+) {
+    if !overlay.open {
+        return;
+    }
+    if let Some(mut keys) = keys {
+        keys.reset_all();
+    }
+    for mut pad in &mut pads {
+        pad.digital_mut().reset_all();
+        let analog = pad.analog_mut();
+        let axes: Vec<_> = analog.all_axes().copied().collect();
+        for axis in axes {
+            analog.set(axis, 0.0);
+        }
     }
 }
 
@@ -1095,6 +1162,39 @@ fn hide_for_capture(
     };
     for mut visibility in &mut roots {
         visibility.set_if_neq(wanted);
+    }
+}
+
+/// The overlay stylesheet's root `font-size` before the person's sizes (`overlay.css`'s
+/// `html` rule).
+const ROOT_FONT_PX: f32 = 14.0;
+
+/// `RemSize` as it was before bevy_markup's build ran this frame.
+#[derive(Resource, Default)]
+struct RemBefore(Option<f32>);
+
+fn remember_rem_size(rem: Option<Res<bevy::text::RemSize>>, mut before: ResMut<RemBefore>) {
+    before.0 = rem.map(|rem| rem.0);
+}
+
+/// bevy_markup sets Bevy's global `RemSize` to each UI's root `font-size` when it builds it,
+/// and so to the overlay's: every `Val::Rem` in the game's own UI changed size while the
+/// overlay was open, and stayed so (review_0003 C01). A change this frame to exactly the
+/// overlay's root size is the overlay's build: undone. The game's own bevy_markup UIs keep
+/// syncing it as before.
+fn restore_rem_size(
+    rem: Option<ResMut<bevy::text::RemSize>>,
+    before: Res<RemBefore>,
+    scale: Res<OverlayScale>,
+    text: Res<display::OverlayTextScale>,
+) {
+    let (Some(mut rem), Some(before)) = (rem, before.0) else {
+        return;
+    };
+    // As `scale_css` writes it: two decimals.
+    let overlay = (ROOT_FONT_PX * scale.0 * text.0 * 100.0).round() / 100.0;
+    if rem.0 != before && (rem.0 - overlay).abs() < 0.01 {
+        rem.0 = before;
     }
 }
 

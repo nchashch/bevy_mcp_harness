@@ -247,4 +247,6 @@ the live entity, plus `label`). `utc_ms`: when it was written. from: human (defa
 
 pub(super) const WAIT_FOR_HUMAN: &str = "\
 Wait until the human playtester sends a note or presses a button on your panel, then return the \
-new notes (as read_notes). timeout_ms: default 120000, at most 600000.";
+new notes (as read_notes). timeout_ms: default 120000, at most 600000. If your client gives up on \
+requests sooner, pass a shorter timeout_ms and call again: a wait that ends without a note \
+returns timed_out: true. With a progressToken, progress is reported every 5 s.";

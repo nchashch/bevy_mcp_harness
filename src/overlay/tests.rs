@@ -1051,13 +1051,21 @@ fn the_runs_view_shows_notes_and_captures_and_packs_a_run() {
     press_at(&mut app, barrel.x, barrel.y);
     assert_eq!(picked(&mut app), json!(["barrel"]), "and round again");
     let gold = on_capture(450.0, 20.0);
-    app.world_mut()
-        .resource_mut::<ButtonInput<bevy::input::keyboard::Key>>()
-        .press(bevy::input::keyboard::Key::Shift);
+    // Held across frames, as a person holds it: the overlay keeps its own key state
+    // (`OverlayKeys`), since the game's is emptied every frame it is open.
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ShiftLeft", "pressed": true}),
+    );
+    frames(&mut app, 2);
     press_at(&mut app, gold.x, gold.y);
-    app.world_mut()
-        .resource_mut::<ButtonInput<bevy::input::keyboard::Key>>()
-        .release(bevy::input::keyboard::Key::Shift);
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ShiftLeft", "pressed": false}),
+    );
+    frames(&mut app, 1);
     assert_eq!(picked(&mut app), json!(["barrel", "“Gold 3”"]));
     frames(&mut app, 2);
     let marks = {
@@ -1750,14 +1758,12 @@ fn an_ids_view_makes_picking_pixel_exact() {
     // Ctrl+wheel zooms at the pointer: the capture's point under it stays, and a click there
     // still picks what is drawn there.
     let ctrl = |app: &mut App, held: bool| {
-        let mut keys = app
-            .world_mut()
-            .resource_mut::<ButtonInput<bevy::input::keyboard::Key>>();
-        if held {
-            keys.press(bevy::input::keyboard::Key::Control);
-        } else {
-            keys.release(bevy::input::keyboard::Key::Control);
-        }
+        call(
+            app,
+            "game/keyboard",
+            json!({"key": "ControlLeft", "pressed": held}),
+        );
+        frames(app, 2);
     };
     let wheel = |app: &mut App, y: f32| {
         call(app, "game/mouse", json!({"input": "wheel", "x": 0, "y": y}));
@@ -2118,4 +2124,95 @@ fn is_under(world: &World, entity: Entity, root: Entity) -> bool {
         at = world.get::<ChildOf>(e).map(ChildOf::parent);
     }
     false
+}
+
+/// What the game's `Update` systems read of the keyboard and the gamepads.
+#[derive(Resource, Default)]
+struct GameInput {
+    keys: Vec<String>,
+    pads: usize,
+}
+
+fn game_reads_input(
+    keys: Res<ButtonInput<bevy::input::keyboard::Key>>,
+    pads: Query<&Gamepad>,
+    mut saw: ResMut<GameInput>,
+) {
+    saw.keys
+        .extend(keys.get_just_pressed().map(|key| format!("{key:?}")));
+    saw.pads += pads
+        .iter()
+        .map(|pad| pad.get_just_pressed().count())
+        .sum::<usize>();
+}
+
+/// review_0003 C01 and C02: the overlay leaves the game's `RemSize` as the game set it, and
+/// while it is open the game reads no logical key and no gamepad button.
+#[test]
+fn the_overlay_leaves_the_games_rem_size_and_input_alone() {
+    let mut app = app();
+    app.init_resource::<GameInput>()
+        .add_systems(Update, game_reads_input);
+    app.insert_resource(bevy::text::RemSize(20.0));
+    frames(&mut app, 2);
+    let typed = |app: &mut App| {
+        call(
+            app,
+            "game/keyboard",
+            json!({"key": "KeyQ", "pressed": true}),
+        );
+        frames(app, 2);
+        call(
+            app,
+            "game/keyboard",
+            json!({"key": "KeyQ", "pressed": false}),
+        );
+        call(
+            app,
+            "game/gamepad",
+            json!({"input": "button", "button": "Start", "pressed": true}),
+        );
+        frames(app, 2);
+        call(
+            app,
+            "game/gamepad",
+            json!({"input": "button", "button": "Start", "pressed": false}),
+        );
+        frames(app, 2);
+    };
+    // Closed: the game reads both.
+    typed(&mut app);
+    {
+        let saw = app.world().resource::<GameInput>();
+        assert!(
+            saw.keys.iter().any(|key| key.contains('q')),
+            "{:?}",
+            saw.keys
+        );
+        assert!(saw.pads > 0, "the pad's press");
+    }
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "capture").is_some()
+    });
+    *app.world_mut().resource_mut::<GameInput>() = GameInput::default();
+    typed(&mut app);
+    // A Display change rebuilds the overlay at another root size.
+    click(&mut app, "display");
+    until(&mut app, "the Display section", |app| {
+        element_center(app, "display-text-more").is_some()
+    });
+    click(&mut app, "display-text-more");
+    frames(&mut app, 10);
+    let saw = app.world().resource::<GameInput>();
+    assert_eq!(saw.keys, Vec::<String>::new(), "no logical key while open");
+    assert_eq!(saw.pads, 0, "no gamepad button while open");
+    assert_eq!(
+        app.world().resource::<bevy::text::RemSize>().0,
+        20.0,
+        "the game's RemSize, with the overlay open and resized"
+    );
+    press_key(&mut app, "F4");
+    frames(&mut app, 5);
+    assert_eq!(app.world().resource::<bevy::text::RemSize>().0, 20.0);
 }
