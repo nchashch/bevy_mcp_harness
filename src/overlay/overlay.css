@@ -614,10 +614,42 @@ input {
   padding: 0px 0px 8px 0px;
 }
 
-/* ? and Close stay together when the bar wraps (review_0003 U7). */
-.modal-bar .end {
-  flex-wrap: nowrap;
+/* Under the capture: < on the left, the views in the middle, > on the right. */
+.capture-nav {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.nav-slot {
+  flex-direction: row;
+  flex-grow: 1;
+  flex-shrink: 1;
+  flex-basis: 0;
+  min-width: 0;
   gap: 4px;
+  align-items: center;
+}
+
+.nav-start {
+  justify-content: flex-start;
+}
+
+.nav-middle {
+  justify-content: center;
+  flex-wrap: wrap;
+  flex-grow: 3;
+}
+
+.nav-end {
+  justify-content: flex-end;
+}
+
+/* The side panel's foot: ? at its right. */
+.note-foot {
+  flex-direction: row;
+  justify-content: flex-end;
+  padding: 6px 0px 0px 0px;
 }
 
 .modal-zoom {

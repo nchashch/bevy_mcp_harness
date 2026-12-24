@@ -1916,6 +1916,51 @@ fn an_ids_view_makes_picking_pixel_exact() {
                 .as_str()
                 .is_some_and(|label| label.contains("plain"))
     });
+    // The views are under the capture; ? is in the side panel's lower half, right of the
+    // capture.
+    {
+        let image = image_rect(&mut app).unwrap();
+        let tab = element_center(&mut app, "view-plain").unwrap();
+        assert!(
+            tab.y > image.max.y,
+            "the views under the capture: {tab} vs {image:?}"
+        );
+        let help = element_center(&mut app, "capture-help").unwrap();
+        assert!(
+            help.x > image.max.x,
+            "? beside the capture: {help} vs {image:?}"
+        );
+    }
+    // Tab / Shift+Tab step through the views (round), the pick kept.
+    let shown = |app: &mut App| state(app)["bar"]["label"].as_str().unwrap_or("").to_owned();
+    press_key(&mut app, "Tab");
+    until(&mut app, "Tab: the ids view", |app| {
+        image_rect(app).is_some() && shown(app).contains("ids")
+    });
+    assert_eq!(state(&mut app)["picked"], json!(["barrel"]));
+    press_key(&mut app, "Tab");
+    until(&mut app, "Tab again: round to plain", |app| {
+        image_rect(app).is_some() && shown(app).contains("plain")
+    });
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ShiftLeft", "pressed": true}),
+    );
+    frames(&mut app, 1);
+    press_key(&mut app, "Tab");
+    call(
+        &mut app,
+        "game/keyboard",
+        json!({"key": "ShiftLeft", "pressed": false}),
+    );
+    until(&mut app, "Shift+Tab: back round to ids", |app| {
+        image_rect(app).is_some() && shown(app).contains("ids")
+    });
+    click(&mut app, "view-plain");
+    until(&mut app, "the plain view, by its tab", |app| {
+        image_rect(app).is_some() && shown(app).contains("plain")
+    });
     frames(&mut app, 3);
     assert!(
         element_center(&mut app, "zoom-in").is_none(),

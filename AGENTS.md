@@ -1044,11 +1044,14 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   8×; the capture's point under the pointer stays as far as the image can move — it never
   shows past its edges, `clamp_pan`); zoomed, the wheel pans (Shift+wheel across) and so does
   a right/middle drag; Ctrl+0 fits. No zoom buttons (they were annoying to hit): the bar
-  shows the zoom (`244 %`) while zoomed, and its `?` (`RunsAction::Help`,
-  `Enlarged::help`) opens the gesture help (`help_lines`) as a popup under the bar
-  (`.help-pop`, absolute; the bar's root is `<html class="capture-bar">`, `z-index: 2`, so it
-  draws over the capture area, its sibling); Esc closes the help before the modal. The side
-  panel keeps only the no-sidecar hint. A bound mouse button pressed over the open overlay is the overlay's,
+  shows the zoom (`244 %`) while zoomed. The top bar holds only the title, Caption… and
+  Close; under the capture, `capture_nav.html` (a second `ModalBar`, the same context) has
+  `<` (previous Capture), the view tabs centred, and `>` (next). Tab / Shift+Tab step through
+  the views round (`RunsAction::ViewStep`, `step_view`; not while the filter is focused). The
+  side panel's foot has `?` (`RunsAction::Help`, `Enlarged::help`): the gesture help
+  (`help_lines`) as a popup under the top bar (`.help-pop`, absolute; the bar's root is
+  `<html class="capture-bar">`, `z-index: 2`, so it draws over the capture area); Esc closes
+  the help before the modal. The side panel keeps only the no-sidecar hint. A bound mouse button pressed over the open overlay is the overlay's,
   never a binding (`BindState::button`'s `over_open`; the wheel already was), so a binding
   on Right or Middle can't take the modal's drag (C08). The image is absolutely positioned in `CaptureArea`
   (`size_image`: centered + pan): a flex item larger than its container isn't centered on the

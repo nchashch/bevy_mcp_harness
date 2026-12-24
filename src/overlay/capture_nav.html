@@ -1,0 +1,13 @@
+<!-- Under the capture: the previous Capture, this one's views (Tab / Shift+Tab), the next
+     one (← →). Three equal slots, so the views stay centred with or without the arrows. -->
+<div class="capture-nav">
+  <div class="nav-slot nav-start">
+    {% if more %}<button id="capture-previous" class="step" data-on-click="harness:runs-previous">&lt;</button>{% endif %}
+  </div>
+  <div class="nav-slot nav-middle">
+    {% for tab in tabs %}<button id="view-{{ tab.view }}" class="tab{% if tab.on %} on{% endif %}" data-on-click="harness:runs-view" data-with="{{ json(index=tab.index) }}">{{ tab.view }}</button>{% endfor %}
+  </div>
+  <div class="nav-slot nav-end">
+    {% if more %}<button id="capture-next" class="step" data-on-click="harness:runs-next">&gt;</button>{% endif %}
+  </div>
+</div>

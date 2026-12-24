@@ -159,8 +159,10 @@ The design history behind these changes lives in
   the capture shown, its title and its side panel staying until the next one is decoded and
   then changing at once (no "loading…" text, no layout jumping between Captures). Captures without a name are labelled by time of day and view, not by
   their file name. The modal's backdrop doesn't let the Runs view show through; its gesture
-  help is behind a `?` in the bar (a popup; Esc closes it first), and it has no zoom buttons:
-  Ctrl+wheel zooms at the pointer, Ctrl+0 fits, and the bar shows the zoom while zoomed. Links in notes are blue and underlined, apart from code.
+  help is behind a `?` at the foot of the side panel (a popup; Esc closes it first), and it
+  has no zoom buttons: Ctrl+wheel zooms at the pointer, Ctrl+0 fits, and the bar shows the
+  zoom while zoomed. Under the capture: `<` and `>` for the previous and next Capture, its
+  views between them; Tab / Shift+Tab step through the views. Links in notes are blue and underlined, apart from code.
   A mouse button bound to an overlay action no longer takes the modal's drag.
 - The Runs view's run detail has a typographic hierarchy: the run's name as a heading,
   sections (Summary, Notes on the run, Captures) under rules. It lists only the notes on

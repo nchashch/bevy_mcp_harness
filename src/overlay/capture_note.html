@@ -65,3 +65,7 @@
   {{ scrollbar("capture-notes", scroll["capture-notes"]) }}
 </div>
 {% if hint %}<p class="hint">{{ hint }}</p>{% endif %}
+<!-- The gesture help (a popup over the capture), out of the crowded bar. -->
+<div class="note-foot">
+  <button id="capture-help" class="step{% if help %} on{% endif %}" data-on-click="harness:runs-help">?</button>
+</div>

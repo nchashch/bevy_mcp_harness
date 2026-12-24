@@ -59,6 +59,8 @@ pub(super) enum RunsAction {
     View(usize),
     /// The capture modal's `?`: its gesture help shown or put away.
     Help,
+    /// Tab / Shift+Tab in the capture modal: the Capture's next or previous view.
+    ViewStep(i32),
     Shut,
     Previous,
     Next,
@@ -257,6 +259,7 @@ pub(super) fn act(world: &mut World, action: RunsAction) {
         RunsAction::Replay => replay(world),
         RunsAction::Open(index) => modal::enlarge(world, index),
         RunsAction::View(index) => modal::switch_view(world, index),
+        RunsAction::ViewStep(step) => modal::step_view(world, step),
         RunsAction::Help => {
             if let Some(enlarged) = world.resource_mut::<RunsView>().enlarged.as_mut() {
                 enlarged.help = !enlarged.help;

@@ -128,7 +128,30 @@ pub(super) struct Enlarged {
     nearest: bool,
 }
 
-/// The gesture help behind the bar's `?` (review U8: one line was too long for the panel).
+/// Tab / Shift+Tab: the Capture's next or previous view (as its tabs list them), round.
+pub(super) fn step_view(world: &mut World, step: i32) {
+    let next = {
+        let view = world.resource::<RunsView>();
+        let Some(enlarged) = view.enlarged.as_ref() else {
+            return;
+        };
+        let group = view.groups.get(enlarged.index).copied();
+        let members: Vec<usize> = (0..view.captures.len())
+            .filter(|&i| group.is_some() && view.groups.get(i).copied() == group)
+            .collect();
+        let Some(at) = members.iter().position(|&i| i == enlarged.index) else {
+            return;
+        };
+        if members.len() < 2 {
+            return;
+        }
+        let count = members.len() as i32;
+        members[(at as i32 + step).rem_euclid(count) as usize]
+    };
+    switch_view(world, next);
+}
+
+/// The gesture help behind the side panel's `?` (review U8: one line was too long for the panel).
 fn help_lines(exact: bool) -> Vec<&'static str> {
     vec![
         if exact {
@@ -140,6 +163,7 @@ fn help_lines(exact: bool) -> Vec<&'static str> {
         "Ctrl+wheel zooms at the pointer; Ctrl+0 fits the capture again.",
         "Zoomed: the wheel, or a right or middle drag, moves the capture (Shift+wheel: across).",
         "← → the previous or next Capture, in the view shown.",
+        "Tab / Shift+Tab: the Capture's next or previous view (plain, ids, depth, …).",
         "↑ ↓ walk the hierarchy (while searching, its matches); Enter in the search picks the best.",
         "Esc closes this help, then the capture.",
     ]
@@ -644,11 +668,12 @@ fn spawn_modal(world: &mut World) {
             node,
         )
     };
-    let column = Node {
+    let column_node = || Node {
         flex_direction: FlexDirection::Column,
         flex_shrink: 0.0,
         ..default()
     };
+    let column = column_node();
     world
         .spawn((
             OverlayRoot,
@@ -686,22 +711,41 @@ fn spawn_modal(world: &mut World) {
                 },
             ))
             .with_children(|body| {
-                // The room the capture gets: what the bar and the side panel leave.
+                // The capture, and under it the Capture's navigation (`capture_nav.html`,
+                // the bar's context too).
                 body.spawn((
-                    CaptureArea,
                     HarnessUi,
                     Node {
+                        flex_direction: FlexDirection::Column,
                         flex_grow: 1.0,
                         flex_shrink: 1.0,
                         flex_basis: Val::Px(0.0),
                         min_height: Val::Px(0.0),
                         min_width: Val::Px(0.0),
-                        justify_content: JustifyContent::Center,
-                        align_items: AlignItems::Center,
-                        overflow: Overflow::clip(),
+                        row_gap: scale.px(6.0),
                         ..default()
                     },
-                ));
+                ))
+                .with_children(|column| {
+                    // The room the capture gets: what the bar, the navigation and the side
+                    // panel leave.
+                    column.spawn((
+                        CaptureArea,
+                        HarnessUi,
+                        Node {
+                            flex_grow: 1.0,
+                            flex_shrink: 1.0,
+                            flex_basis: Val::Px(0.0),
+                            min_height: Val::Px(0.0),
+                            min_width: Val::Px(0.0),
+                            justify_content: JustifyContent::Center,
+                            align_items: AlignItems::Center,
+                            overflow: Overflow::clip(),
+                            ..default()
+                        },
+                    ));
+                    column.spawn((ModalBar, template("capture_nav.html", column_node())));
+                });
                 // Sized by `lay_out_modal`: beside the capture, or under it.
                 body.spawn((
                     ModalNote,
@@ -748,6 +792,7 @@ fn escape_closes_the_modal(
         .as_ref()
         .is_some_and(|enlarged| enlarged.filter_focused);
     let (mut escape, mut fit_key, mut step, mut walk, mut enter) = (false, false, 0, 0, false);
+    let mut views = 0;
     for key in keys.read() {
         if key.state != bevy::input::ButtonState::Pressed {
             continue;
@@ -758,6 +803,10 @@ fn escape_closes_the_modal(
         match key.key_code {
             KeyCode::ArrowLeft if !typing => step = -1,
             KeyCode::ArrowRight if !typing => step = 1,
+            // Tab / Shift+Tab: the Capture's next / previous view.
+            KeyCode::Tab if !typing => {
+                views = if held.0.pressed(Key::Shift) { -1 } else { 1 };
+            }
             // ↑ ↓ walk the outliner's rows.
             KeyCode::ArrowUp => walk = -1,
             KeyCode::ArrowDown => walk = 1,
@@ -781,6 +830,11 @@ fn escape_closes_the_modal(
             } else {
                 RunsAction::Next
             }));
+    }
+    if views != 0 && view.enlarged.is_some() && !dialogs.any_open() {
+        overlay
+            .actions
+            .push(crate::overlay::Action::Runs(RunsAction::ViewStep(views)));
     }
     if walk != 0 && view.enlarged.is_some() && !dialogs.any_open() {
         overlay
@@ -1427,6 +1481,7 @@ fn contexts(view: &RunsView) -> Option<(Value, Value)> {
         }))
     });
     let note = json!({
+        "help": enlarged.help,
         "outliner": outliner,
         "about": breakable(&about),
         "values": values,
