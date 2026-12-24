@@ -115,7 +115,9 @@ Two layers, in one process, and no BRP (ADR 0020):
    every ordering note below that says "after `Last`" means this). `dispatch::run_as` names the
    caller (`mcp`, `human`) for the session record. Registration works before or after the
    plugin is added.
-2. **MCP server** (`src/mcp/`): rmcp Streamable HTTP (session-based: rmcp's default
+2. **MCP server** (`src/mcp/`): a session is a `GameTools` made by `ToolsFactory`, whatever the
+   transport — the HTTP listener, or (feature `agent`) `connect_in_process`, an rmcp server
+   on one end of a `tokio::io::duplex` pipe. rmcp Streamable HTTP (session-based: rmcp's default
    `LocalSessionManager`), on `127.0.0.1:15710/mcp`, behind a bearer token (`McpAuth`: by
    default `BEVY_MCP_HARNESS_TOKEN`, else 32 random bytes written 0600 to
    `mcp_harness/mcp_token` (`mcp_token-<port>` off the default port); `require_token`
@@ -368,7 +370,14 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   rewritten in place — `run_dir_named` takes one plain folder name that holds a
   `run.json`, never a path; a game still running elsewhere loses it when it writes its own
   at exit)),
-  `log.txt`, `captures/`, `notes.jsonl`, `recording/`. The paths are the
+  `log.txt`, `captures/`, `notes.jsonl`, `recording/`, and `calls.jsonl` (`run/calls.rs`,
+  ADR 0025: every MCP call from any client, with `seq` — also the recording's
+  `Entry::Call.seq` —, identity, whole arguments, `ok`, ms and the result; text over 64 KiB
+  and every image to `calls/<seq>-<i>.<ext>`; written by `GameTools::call_tool` through the
+  `CallJournal` resource). `run.json` also takes `participants.agents[].usage` and
+  `summary.usage` from `AgentUsage` (what a client reported of its own tokens — only the
+  in-process agent does; never estimated), and top-level sections from `RunSections` (the
+  agent's `playtest`). `--run-dir <dir>` sets the folder. The paths are the
   `RunPaths` resource, which every writer reads; tests give each app a temp `run_dir`
   (`brp::tests::test_run_dir`), or it would write into the working directory. A folder that
   can't be created is a warning, not fatal.
@@ -1281,6 +1290,38 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   controls can't change it under them. Kept in the settings file's `[display]`
   (`OverlayBindings::file`; none in tests: they set that file to `None`); Reset goes back to
   the config's UI size and 100 % text and removes the table.
+
+## The in-process playtest agent (feature `agent`; ADR 0025)
+
+`--playtest <file.toml>` (`McpHarnessConfig::playtest`) starts `agent::start` in the
+plugin's `build`. It loads the definition (`agent/definition.rs`: serde with
+`deny_unknown_fields`; FNV-1a 64 of the file's bytes is its identity; a definition that
+fails to load ends the game with exit code 2) and runs `agent/runner.rs` on a
+`playtest-agent` thread with its own tokio runtime:
+1. `ToolsFactory::connect_in_process`, then an rmcp client (`AGENT_CLIENT`) on the pipe.
+2. `identify` (its answer's `session` keys the usage), `enable_tools` for
+   `tools.enable_groups`, then `tools/list`. `tools.allow` filters the list, `identify` is
+   left out, and `submit_report` is added. The runner answers `submit_report` itself,
+   checked with `mcp::argument_problems`.
+3. Turns through `agent/model.rs`'s `Model` trait, within `budget`.
+4. `agent/report.json`, `agent/agent.json`, `agent/transcript.jsonl`, `AgentUsage` and
+   `RunSections("playtest")`.
+5. `exit_game {code}`: 0 pass, 1 fail, 2 blocked, unless `end.exit_game = false`.
+
+Every way a playtest ends is a report: a run without `submit_report` is `blocked`, with the
+stop reason. Each transcript line holds what the conversation gained since the last answer
+(the previous turn's tool results), then this turn's answer, so the whole conversation
+replays from it without writing it N times. Only `provider = "scripted"` is built:
+`ScriptedModel` plays `[[model.script]]` (calls and usage per turn) whatever the tools
+answer. The rig-backed providers are refused by name until they're built (see ADR 0025's
+prior art).
+
+Test: `tests/agent.rs` builds `menu_ui` with `agent` and plays
+`tests/playtests/menu_settings.toml` with `--no-render --no-listener --run-dir`. It checks
+the exit code, the report, `agent.json`'s turns, calls and usage, the transcript (both
+results of a two-call turn), `run.json`'s `usage`/`playtest`/`kind`, and `calls.jsonl`'s
+tools, seqs and answers. The examples' `main` returns `AppExit`, so a verdict is the
+process's exit code.
 
 ## Known limitations
 

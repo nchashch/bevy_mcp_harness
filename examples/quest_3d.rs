@@ -176,7 +176,9 @@ fn teleport(
 }
 
 #[cfg_attr(feature = "hotpath", hotpath::main)]
-fn main() {
+/// Returns the app's exit: `exit_game {"code": n}` and a playtest's verdict (ADR 0025)
+/// become the process's exit code.
+fn main() -> AppExit {
     let mut app = host::host_app(TITLE, |config| config.extra_tools.push(teleport_tool()));
     bevy_mcp_harness::register_game_method(&mut app, "game/teleport", teleport);
     app.add_plugins(MeshPickingPlugin)
@@ -208,7 +210,7 @@ fn main() {
             (spin_ring, animate_gate, animate_chest, follow_camera, hud),
         )
         .add_systems(Update, restart.run_if(not(in_state(Phase::Playing))))
-        .run();
+        .run()
 }
 
 /// Materials exist only in rendered hosts; render-less hosts get the meshes (bounds, picking).

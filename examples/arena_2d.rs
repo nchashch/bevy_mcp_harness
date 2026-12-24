@@ -71,7 +71,9 @@ struct Score(u32);
 const TITLE: &str = "arena_2d — bevy_mcp_harness demo";
 
 #[cfg_attr(feature = "hotpath", hotpath::main)]
-fn main() {
+/// Returns the app's exit: `exit_game {"code": n}` and a playtest's verdict (ADR 0025)
+/// become the process's exit code.
+fn main() -> AppExit {
     let mut app = host::host_app(TITLE, |config| config.extra_tools.push(teleport_tool()));
     bevy_mcp_harness::register_game_method(&mut app, "game/teleport", teleport);
     if host::mode() == host::Mode::NoRender {
@@ -94,7 +96,7 @@ fn main() {
                 .run_if(in_state(Phase::Playing)),
         )
         .add_systems(Update, (hud, restart.run_if(in_state(Phase::GameOver))))
-        .run();
+        .run()
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]

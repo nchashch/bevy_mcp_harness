@@ -25,7 +25,9 @@ use bevy_mcp_harness::{
 };
 
 #[cfg_attr(feature = "hotpath", hotpath::main)]
-fn main() {
+/// Returns the app's exit: `exit_game {"code": n}` and a playtest's verdict (ADR 0025)
+/// become the process's exit code.
+fn main() -> AppExit {
     // `--render`: include the render plugins (offscreen Vulkan rendering — needs a GPU or
     // lavapipe) so the `game/screenshot` capture path runs for real; default is render-less.
     let render = std::env::args().any(|arg| arg == "--render");
@@ -126,7 +128,7 @@ fn main() {
         // render-side plugin normally registers; a render-less host must init it by hand.
         app.init_asset::<bevy::image::TextureAtlasLayout>();
     }
-    app.run();
+    app.run()
 }
 
 #[derive(Component)]

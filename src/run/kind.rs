@@ -42,6 +42,55 @@ pub(crate) struct Session {
     pub failed: u64,
 }
 
+/// What sessions' clients reported of their own cost (ADR 0025): turns and tokens, which
+/// only the client sees. The in-process agent reports its session's; a generic client
+/// reports nothing, and its session has no `usage` (never an estimate).
+#[derive(bevy::prelude::Resource, Clone, Default)]
+pub(crate) struct AgentUsage(pub std::sync::Arc<std::sync::Mutex<BTreeMap<String, Value>>>);
+
+impl AgentUsage {
+    /// Sets `session`'s usage (the whole object: a later report replaces it).
+    #[cfg_attr(not(feature = "agent"), allow(dead_code))]
+    pub(crate) fn report(&self, session: &str, usage: Value) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(session.to_owned(), usage);
+    }
+
+    fn get(&self) -> BTreeMap<String, Value> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Every session's numbers summed (`summary.usage`); `None` when none reported.
+    pub(crate) fn total(&self) -> Option<Value> {
+        let all = self.get();
+        if all.is_empty() {
+            return None;
+        }
+        let mut total = serde_json::Map::new();
+        for usage in all.values() {
+            for (key, value) in usage.as_object().into_iter().flatten() {
+                let Some(number) = value.as_f64() else {
+                    continue;
+                };
+                let sum = total.get(key).and_then(Value::as_f64).unwrap_or(0.0) + number;
+                let sum = if value.is_u64() && sum.fract() == 0.0 {
+                    json!(sum as u64)
+                } else {
+                    json!(sum)
+                };
+                total.insert(key.clone(), sum);
+            }
+        }
+        total.insert("sessions".into(), json!(all.len()));
+        Some(Value::Object(total))
+    }
+}
+
 /// What the run saw of who drove it.
 #[derive(Default, Debug)]
 pub(crate) struct Participation {
@@ -54,7 +103,13 @@ pub(crate) struct Participation {
 impl Participation {
     /// `participants` and `kind`, for the final `run.json`. `overlay_calls`: the overlay's
     /// own controls' method calls (`human`).
-    pub(crate) fn describe(&self, display: &str, overlay_calls: u64) -> (Value, String) {
+    pub(crate) fn describe(
+        &self,
+        display: &str,
+        overlay_calls: u64,
+        usage: &AgentUsage,
+    ) -> (Value, String) {
+        let usage = usage.get();
         let (people, agents): (Vec<_>, Vec<_>) = self
             .sessions
             .iter()
@@ -66,6 +121,9 @@ impl Participation {
             .map(|(id, session)| {
                 let mut value = serde_json::to_value(session).unwrap_or_default();
                 value["session"] = json!(id);
+                if let Some(usage) = usage.get(*id) {
+                    value["usage"] = usage.clone();
+                }
                 value
             })
             .collect();
@@ -189,30 +247,79 @@ mod tests {
     #[test]
     fn a_runs_kind_says_who_drove_it_and_how_it_was_shown() {
         let mut run = Participation::default();
-        assert_eq!(run.describe("windowed", 0).1, "idle, windowed");
+        assert_eq!(
+            run.describe("windowed", 0, &AgentUsage::default()).1,
+            "idle, windowed"
+        );
         run.person_inputs = 1;
-        assert_eq!(run.describe("windowed", 0).1, "person, windowed");
+        assert_eq!(
+            run.describe("windowed", 0, &AgentUsage::default()).1,
+            "person, windowed"
+        );
         run.person_inputs = 0;
         run.sessions.insert(
             "mcp-1".into(),
             session("claude-code", Some("claude-opus-5-5")),
         );
-        let (participants, kind) = run.describe("headless", 0);
+        let (participants, kind) = run.describe("headless", 0, &AgentUsage::default());
         assert_eq!(kind, "agent, headless");
         assert_eq!(participants["agents"][0]["session"], json!("mcp-1"));
         assert_eq!(participants["agents"][0]["model"], json!("claude-opus-5-5"));
-        assert_eq!(run.describe("windowed", 2).1, "agent + person, windowed");
+        assert_eq!(
+            run.describe("windowed", 2, &AgentUsage::default()).1,
+            "agent + person, windowed"
+        );
         // The Tools menu is a person's, not an agent's.
         let mut menu = Participation::default();
         menu.sessions.insert(
             "mcp-2".into(),
             session(crate::mcp::OVERLAY_CLIENT, Some("person")),
         );
-        let (participants, kind) = menu.describe("windowed", 0);
+        let (participants, kind) = menu.describe("windowed", 0, &AgentUsage::default());
         assert_eq!(kind, "person, windowed");
         assert_eq!(participants["agents"], json!([]));
         assert_eq!(participants["person"]["tools_menu_calls"], json!(3));
         run.replayed = true;
-        assert_eq!(run.describe("windowed", 0).1, "replay");
+        assert_eq!(
+            run.describe("windowed", 0, &AgentUsage::default()).1,
+            "replay"
+        );
+    }
+
+    #[test]
+    fn reported_usage_is_listed_per_session_and_summed() {
+        let mut run = Participation::default();
+        run.sessions
+            .insert("mcp-1".into(), session("agent", Some("glm")));
+        run.sessions
+            .insert("mcp-2".into(), session("claude-code", Some("opus")));
+        let usage = AgentUsage::default();
+        assert_eq!(usage.total(), None);
+        usage.report(
+            "mcp-1",
+            json!({"source": "runner", "turns": 3, "input_tokens": 1200, "output_tokens": 90, "cost_usd": 0.25}),
+        );
+        let (participants, _) = run.describe("headless", 0, &usage);
+        assert_eq!(
+            participants["agents"][0]["usage"]["input_tokens"],
+            json!(1200)
+        );
+        // A session that reported nothing has no usage: never an estimate.
+        assert!(participants["agents"][1].get("usage").is_none());
+        usage.report(
+            "mcp-2",
+            json!({"turns": 1, "input_tokens": 10, "cost_usd": 0.5}),
+        );
+        let total = usage.total().unwrap();
+        assert_eq!(
+            (
+                &total["turns"],
+                &total["input_tokens"],
+                &total["output_tokens"]
+            ),
+            (&json!(4), &json!(1210), &json!(90))
+        );
+        assert_eq!(total["cost_usd"], json!(0.75));
+        assert_eq!(total["sessions"], json!(2));
     }
 }

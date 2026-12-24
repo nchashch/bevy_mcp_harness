@@ -91,6 +91,11 @@ overlay = [
     "dep:nucleo-matcher",
     "dep:toml",
 ]
+# The in-process playtest agent (ADR 0025): `--playtest <file.toml>` runs a declarative
+# playtest in the game's own process, speaking MCP to it over an in-memory pipe (rmcp's
+# client over `tokio::io::duplex`), and writes its report, transcript and exact usage into
+# the run folder.
+agent = ["rmcp/client", "tokio/io-util", "tokio/sync", "dep:toml"]
 # A person's playtest in one flag: the overlay, recording, and the render debug views (depth,
 # normals, wireframe, …) its Capture takes. The physics view stays separate: it builds avian3d
 # into the game, which a game without physics doesn't need, and its precision is the game's —
@@ -268,6 +273,10 @@ name = "network"
 required-features = ["fuzzing"]
 
 # The GPU capture path on a Vulkan device (lavapipe in CI); `#[ignore]`d, run with `--ignored`.
+[[test]]
+name = "agent"
+required-features = ["agent"]
+
 [[test]]
 name = "render"
 required-features = ["render_debug", "physics_debug"]

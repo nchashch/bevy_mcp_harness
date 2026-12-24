@@ -123,6 +123,8 @@
 //!     .run();
 //! ```
 
+#[cfg(feature = "agent")]
+mod agent;
 mod annotate;
 mod brp;
 mod build_info;
@@ -275,6 +277,11 @@ pub struct McpHarnessConfig {
     /// before any other tool, so every call in a run's record says which agent made it
     /// (default `true`). Off: calls are recorded with the client's `initialize` name only.
     pub require_identity: bool,
+    /// A playtest definition (ADR 0025): the in-process agent plays it when the game starts,
+    /// writes its report, transcript and usage into the run folder, and by default ends the
+    /// game (exit code 0 pass, 1 fail, 2 blocked). `--playtest <file.toml>`.
+    #[cfg(feature = "agent")]
+    pub playtest: Option<PathBuf>,
     /// The app's name, as the provenance stamp of every annotated image writes it:
     /// `<app_name> at <commit>` (and `game/client_info` reports it). `None` = the executable's
     /// file name without extension — a cargo example's binary is the example's name. At most
@@ -376,6 +383,8 @@ impl Default for McpHarnessConfig {
             disabled_tools: Vec::new(),
             tool_profile: ToolProfile::Core,
             require_identity: true,
+            #[cfg(feature = "agent")]
+            playtest: None,
             app_name: None,
             game_build: None,
             capture_components: CaptureComponents::default(),
@@ -403,7 +412,8 @@ impl McpHarnessConfig {
     }
 
     /// Reads the CLI flags out of the process args: `--mcp-port N`, `--no-render`,
-    /// `--no-listener`, `--no-capture-blackout`, with the client-flavored default port (MCP 15710). Server binaries
+    /// `--no-listener`, `--no-capture-blackout`, `--run-dir <dir>`, `--playtest <file>`
+    /// (feature `agent`), with the client-flavored default port (MCP 15710). Server binaries
     /// with their own port convention use
     /// [`from_env_with_default_port`](Self::from_env_with_default_port) instead. Each run
     /// gets its own folder (see [`run_dir`](Self::run_dir)), so games on several ports never
@@ -422,8 +432,17 @@ impl McpHarnessConfig {
     /// list (the parsing, testable without the process's arguments).
     fn from_args(args: &[String], mcp_default: u16) -> Self {
         let mcp_port = port_flag(args, "--mcp-port").unwrap_or(mcp_default);
+        let path_flag = |flag: &str| {
+            args.iter()
+                .position(|arg| arg == flag)
+                .and_then(|i| args.get(i + 1))
+                .map(PathBuf::from)
+        };
         Self {
             mcp_port,
+            run_dir: path_flag("--run-dir"),
+            #[cfg(feature = "agent")]
+            playtest: path_flag("--playtest"),
             mcp_listener: !args.iter().any(|arg| arg == "--no-listener"),
             no_render: args.iter().any(|arg| arg == "--no-render"),
             capture_blackout: !args.iter().any(|arg| arg == "--no-capture-blackout"),
@@ -563,21 +582,31 @@ impl Plugin for BevyMcpHarnessPlugin {
                     .collect(),
                 hidden: config.disabled_tools.clone(),
             });
-            let sender = app.world().resource::<dispatch::RequestSender>().clone();
-            let calls = app.world().resource::<dispatch::McpCallLog>().clone();
             mcp::start_mcp_server(mcp::McpServer {
-                sender,
-                calls,
+                tools: tools_factory(app, &config),
                 port: config.mcp_port,
                 token,
-                disabled_tools: config.disabled_tools.clone(),
-                extra_tools: config.extra_tools.clone(),
-                profile: config.tool_profile.clone(),
-                require_identity: config.require_identity,
             });
         } else {
             info!("mcp listener off (--no-listener): the tools run in-process only");
         }
+        #[cfg(feature = "agent")]
+        if let Some(definition) = &config.playtest {
+            agent::start(app, tools_factory(app, &config), definition);
+        }
+    }
+}
+
+/// What every MCP session is made of, from the installed resources.
+fn tools_factory(app: &App, config: &McpHarnessConfig) -> mcp::ToolsFactory {
+    mcp::ToolsFactory {
+        sender: app.world().resource::<dispatch::RequestSender>().clone(),
+        calls: app.world().resource::<dispatch::McpCallLog>().clone(),
+        journal: app.world().get_resource::<run::CallJournal>().cloned(),
+        disabled_tools: config.disabled_tools.clone(),
+        extra_tools: config.extra_tools.clone(),
+        profile: config.tool_profile.clone(),
+        require_identity: config.require_identity,
     }
 }
 

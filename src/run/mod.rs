@@ -36,7 +36,11 @@ use serde_json::{Value, json};
 use crate::McpHarnessConfig;
 use crate::logs::LogBuffer;
 
+mod calls;
+pub(crate) use calls::{CallJournal, JournalEntry};
 pub(crate) mod kind;
+#[cfg(feature = "agent")]
+pub(crate) use kind::AgentUsage;
 #[cfg(feature = "overlay")]
 pub(crate) mod list;
 #[cfg(feature = "overlay")]
@@ -163,6 +167,25 @@ pub(crate) struct RunRecord {
     /// Who drove the run (`kind.rs`), for `participants` and `kind`.
     participation: kind::Participation,
     display: &'static str,
+    /// What clients reported of their own cost (ADR 0025).
+    usage: kind::AgentUsage,
+    sections: RunSections,
+}
+
+/// Top-level sections other parts of the harness add to the final `run.json` (the in-process
+/// agent's `playtest`, ADR 0025), from any thread.
+#[derive(Resource, Clone, Default)]
+pub(crate) struct RunSections(std::sync::Arc<std::sync::Mutex<serde_json::Map<String, Value>>>);
+
+impl RunSections {
+    /// Sets the section `key` (replacing an earlier one).
+    #[cfg_attr(not(feature = "agent"), allow(dead_code))]
+    pub(crate) fn set(&self, key: &str, value: Value) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(key.to_owned(), value);
+    }
 }
 
 impl RunRecord {
@@ -192,7 +215,9 @@ impl Drop for RunRecord {
             .as_ref()
             .and_then(|calls| calls.get("human").copied())
             .unwrap_or(0);
-        let (participants, kind) = self.participation.describe(self.display, overlay_calls);
+        let (participants, kind) =
+            self.participation
+                .describe(self.display, overlay_calls, &self.usage);
         self.record["participants"] = participants;
         self.record["kind"] = json!(kind);
         let mut summary = summary::summarize(&self.paths.dir, &self.paths.captures);
@@ -202,6 +227,18 @@ impl Drop for RunRecord {
             summary::LogCounts { warnings, errors }
         });
         self.record["summary"] = serde_json::to_value(&summary).unwrap_or(Value::Null);
+        if let Some(usage) = self.usage.total() {
+            self.record["summary"]["usage"] = usage;
+        }
+        let sections = self
+            .sections
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        for (key, value) in sections {
+            self.record[key] = value;
+        }
         if let Err(error) = write_json(&self.path, &self.record) {
             eprintln!("bevy_mcp_harness: {}: {error}", self.path.display());
         }
@@ -259,7 +296,12 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
         warn!("{}: {error}", path.display());
     }
     info!("this run's files: {}", paths.dir.display());
+    let usage = kind::AgentUsage::default();
+    let sections = RunSections::default();
     app.insert_resource(paths.clone())
+        .insert_resource(CallJournal::new(paths.dir.clone()))
+        .insert_resource(usage.clone())
+        .insert_resource(sections.clone())
         .insert_resource(RunRecord {
             path,
             record,
@@ -271,6 +313,8 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
             tool_calls: cfg!(feature = "record").then(Default::default),
             participation: Default::default(),
             display: kind::display(config),
+            usage,
+            sections,
         })
         // PreStartup, not here: the host may add `LogPlugin` (and so the log buffer) after
         // this plugin. What was logged before is held and written first.

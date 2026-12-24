@@ -70,6 +70,21 @@ The design history behind these changes lives in
 
 ### Added
 
+- **Playtests from a file, played by the game itself** (feature `agent`, [ADR 0025](docs/agents/adr/0025-in-process-playtest-agent.md)):
+  `--playtest <file.toml>` runs a declarative playtest (goal, model and its parameters,
+  budget, tools) inside the game's process. The agent speaks MCP to the game over an
+  in-memory pipe, with no port, and writes `agent/report.json` (verdict, summary, steps,
+  findings), `agent/transcript.jsonl` and `agent/agent.json` (turns, tokens per turn and in
+  total, wall time, stop reason). The game exits with the verdict: 0 pass, 1 fail, 2 blocked.
+  This release has the `scripted` provider, which plays calls written in the file; model
+  providers are next.
+- **Every MCP call's answer is recorded**: the run folder's `calls.jsonl`, one line per call
+  from any client, with whole arguments and the result (large text and images in `calls/`).
+  `run.json` adds `participants.agents[].usage` and `summary.usage` for clients that
+  report their tokens (the in-process agent), and `playtest`.
+- `--run-dir <dir>` puts the run folder there.
+- The examples exit with the app's exit code (`exit_game {"code": n}`, a playtest's
+  verdict).
 - **`exit_game {code?}`** (a core tool): ends the game 300 ms after answering, so the run
   records its end.
 - **Taps**: `tap: true` (and `hold_frames`, default 2) on `keyboard_input`, `mouse_input`

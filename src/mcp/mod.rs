@@ -15,6 +15,7 @@ use std::sync::Arc;
 // repo checkout, no CWD assumptions). Paths are relative to this source file.
 mod descriptions;
 mod play;
+pub(crate) use play::Identity;
 #[cfg(feature = "fuzzing")]
 pub(crate) use play::{click_points, plan_world_wait, secant_gain};
 
@@ -1246,17 +1247,52 @@ impl HarnessTool {
 /// which is `bevy_remote`'s render-subapp BRP port (`DEFAULT_RENDER_PORT`, active whenever
 /// `bevy_render` runs): binding our MCP listener there made the render app's BRP bind fail and
 /// the main BRP pipeline hang in release builds.
-/// What the MCP server serves, and to whom.
-pub(crate) struct McpServer {
+/// What an MCP session is made of: one [`GameTools`] per session, whatever the transport
+/// (the HTTP listener, or the in-process agent's pipe, ADR 0025).
+#[derive(Clone)]
+pub(crate) struct ToolsFactory {
     pub sender: crate::dispatch::RequestSender,
     /// Where every tool call is logged for the record.
     pub calls: crate::dispatch::McpCallLog,
-    pub port: u16,
-    pub token: Option<String>,
+    /// Every call's answer, for the run folder's `calls.jsonl`.
+    pub journal: Option<crate::run::CallJournal>,
     pub disabled_tools: Vec<String>,
     pub extra_tools: Vec<HarnessTool>,
     pub profile: crate::ToolProfile,
     pub require_identity: bool,
+}
+
+impl ToolsFactory {
+    /// A fresh session.
+    fn session(&self) -> GameTools {
+        GameTools::new(self)
+    }
+
+    /// Serves one session over an in-memory pipe and returns the client's end (ADR 0025):
+    /// the in-process agent speaks MCP to it exactly as an external client does over HTTP.
+    /// Must be called inside a tokio runtime; the session ends when the client's end drops.
+    #[cfg(feature = "agent")]
+    pub(crate) fn connect_in_process(&self) -> tokio::io::DuplexStream {
+        use rmcp::ServiceExt;
+        let (client, server) = tokio::io::duplex(1 << 20);
+        let tools = self.session();
+        tokio::spawn(async move {
+            match tools.serve(server).await {
+                Ok(running) => {
+                    let _ = running.waiting().await;
+                }
+                Err(error) => warn!("in-process MCP session didn't start: {error}"),
+            }
+        });
+        client
+    }
+}
+
+/// What the MCP server serves, and to whom.
+pub(crate) struct McpServer {
+    pub tools: ToolsFactory,
+    pub port: u16,
+    pub token: Option<String>,
 }
 
 pub(crate) fn start_mcp_server(server: McpServer) {
@@ -1280,27 +1316,13 @@ async fn serve_mcp(server: McpServer) -> Result<(), Box<dyn std::error::Error + 
     use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 
     let McpServer {
-        sender,
-        calls,
+        tools,
         port: mcp_port,
         token,
-        disabled_tools,
-        extra_tools,
-        profile,
-        require_identity,
     } = server;
     let session_manager: std::sync::Arc<LocalSessionManager> = Default::default();
     let service = StreamableHttpService::new(
-        move || {
-            Ok(GameTools::new(
-                sender.clone(),
-                calls.clone(),
-                disabled_tools.clone(),
-                extra_tools.clone(),
-                &profile,
-                require_identity,
-            ))
-        },
+        move || Ok(tools.session()),
         session_manager,
         Default::default(),
     );
@@ -1455,17 +1477,21 @@ struct GameTools {
     identity: Arc<std::sync::RwLock<Option<play::Identity>>>,
     /// Calls before `identify` are refused (`McpHarnessConfig::require_identity`).
     require_identity: bool,
+    /// Every call's answer, for `calls.jsonl`.
+    journal: Option<crate::run::CallJournal>,
 }
 
 impl GameTools {
-    fn new(
-        sender: crate::dispatch::RequestSender,
-        calls: crate::dispatch::McpCallLog,
-        disabled_tools: Vec<String>,
-        extra_tools: Vec<HarnessTool>,
-        profile: &crate::ToolProfile,
-        require_identity: bool,
-    ) -> Self {
+    fn new(factory: &ToolsFactory) -> Self {
+        let ToolsFactory {
+            sender,
+            calls,
+            journal,
+            disabled_tools,
+            extra_tools,
+            profile,
+            require_identity,
+        } = factory.clone();
         static SESSIONS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let session = format!(
             "mcp-{}",
@@ -1493,10 +1519,11 @@ impl GameTools {
             client,
             router,
             session,
-            listed: Arc::new(std::sync::RwLock::new(play::profile_tools(profile))),
+            listed: Arc::new(std::sync::RwLock::new(play::profile_tools(&profile))),
             calls,
             identity: Default::default(),
             require_identity,
+            journal,
         }
     }
 
@@ -2886,6 +2913,11 @@ impl rmcp::ServerHandler for GameTools {
             })
             .unwrap_or_default();
         let tool = request.name.to_string();
+        let seq = self
+            .journal
+            .as_ref()
+            .map_or(0, crate::run::CallJournal::next_seq);
+        let whole_arguments = Value::Object(request.arguments.clone().unwrap_or_default());
         let arguments = recorded_arguments(request.arguments.as_ref());
         let answer = if self.require_identity && tool != "identify" && self.identity().is_none() {
             Ok(
@@ -2897,7 +2929,32 @@ impl rmcp::ServerHandler for GameTools {
         };
         let ok = matches!(&answer, Ok(response) if !response_is_error(response));
         let identity = self.identity();
+        let ms = started.elapsed().as_millis() as u64;
+        if let Some(journal) = &self.journal {
+            let result = match &answer {
+                Ok(rmcp::model::CallToolResponse::Complete(result)) => {
+                    serde_json::to_value(result).unwrap_or_default()
+                }
+                Ok(_) => json!({"result_type": "not complete"}),
+                Err(error) => json!({"error": {"code": error.code.0, "message": error.message}}),
+            };
+            journal.record(
+                &crate::run::JournalEntry {
+                    seq,
+                    session: &self.session,
+                    client: &client,
+                    version: &version,
+                    identity: identity.as_ref(),
+                    tool: &tool,
+                    arguments: &whole_arguments,
+                    ok,
+                    ms,
+                },
+                result,
+            );
+        }
         self.calls.push(crate::dispatch::McpCallMade {
+            seq,
             session: self.session.clone(),
             client,
             version,
@@ -2907,7 +2964,7 @@ impl rmcp::ServerHandler for GameTools {
             tool,
             arguments,
             ok,
-            ms: started.elapsed().as_millis() as u64,
+            ms,
         });
         answer
     }

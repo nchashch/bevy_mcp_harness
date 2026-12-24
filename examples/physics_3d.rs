@@ -43,7 +43,9 @@ type Bodies = Or<(With<Crate>, With<Barrel>)>;
 const TITLE: &str = "physics_3d — bevy_mcp_harness demo";
 
 #[cfg_attr(feature = "hotpath", hotpath::main)]
-fn main() {
+/// Returns the app's exit: `exit_game {"code": n}` and a playtest's verdict (ADR 0025)
+/// become the process's exit code.
+fn main() -> AppExit {
     let mut app = host::host_app(TITLE, |config| {
         config.state_snapshot = Some(Arc::new(|world: &mut World| {
             let crates = world
@@ -72,7 +74,7 @@ fn main() {
         .init_resource::<DropCount>()
         .add_systems(Startup, (hide_colliders, setup))
         .add_systems(Update, (drop_crate, reset, toggle_colliders, hud))
-        .run();
+        .run()
 }
 
 /// The debug plugin's gizmos start enabled; a player shouldn't see them. The harness's

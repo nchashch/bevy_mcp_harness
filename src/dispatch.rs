@@ -290,6 +290,9 @@ fn process_requests(world: &mut World) {
 /// `run.json` counts them per session.
 #[derive(Message, Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct McpCallMade {
+    /// The call's line in the run folder's `calls.jsonl` (ADR 0025); 0 when none was kept.
+    #[serde(default)]
+    pub seq: u64,
     pub session: String,
     pub client: String,
     pub version: String,

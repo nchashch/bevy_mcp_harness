@@ -68,7 +68,9 @@ struct Hud;
 const TITLE: &str = "menu_ui — bevy_mcp_harness demo";
 
 #[cfg_attr(feature = "hotpath", hotpath::main)]
-fn main() {
+/// Returns the app's exit: `exit_game {"code": n}` and a playtest's verdict (ADR 0025)
+/// become the process's exit code.
+fn main() -> AppExit {
     let mut app = host::host_app(TITLE, |config| {
         config.state_snapshot = Some(Arc::new(|world: &mut World| {
             let settings = world.resource::<Settings>();
@@ -115,7 +117,7 @@ fn main() {
                 (paint_checkboxes, place_slider_thumbs).run_if(in_state(Screen::Settings)),
             ),
         )
-        .run();
+        .run()
 }
 
 fn root(state: Screen) -> impl Bundle {

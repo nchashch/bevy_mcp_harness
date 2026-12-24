@@ -57,7 +57,9 @@ struct Progress {
 const TITLE: &str = "fps_3d — bevy_mcp_harness demo";
 
 #[cfg_attr(feature = "hotpath", hotpath::main)]
-fn main() {
+/// Returns the app's exit: `exit_game {"code": n}` and a playtest's verdict (ADR 0025)
+/// become the process's exit code.
+fn main() -> AppExit {
     let mut app = host::host_app(TITLE, |config| {
         config.state_snapshot = Some(Arc::new(|world: &mut World| {
             let progress = world.resource::<Progress>();
@@ -78,7 +80,7 @@ fn main() {
             (look, walk, shoot, use_door, animate_door, win, hud).chain(),
         )
         .add_systems(Update, grab_mouse)
-        .run();
+        .run()
 }
 
 fn setup(

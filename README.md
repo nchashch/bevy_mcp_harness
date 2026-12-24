@@ -277,6 +277,53 @@ render-less mode. [`examples/headless.rs`](examples/headless.rs) shows both setu
 comment on every line that matters, and
 [`examples/shared/host.rs`](examples/shared/host.rs) is the same setup in a compact form.
 
+## Playtests from a file
+
+With the `agent` feature, a playtest is a TOML file, and the game plays it itself
+([ADR 0025](docs/agents/adr/0025-in-process-playtest-agent.md)). The file holds the goal, the
+model and its parameters, the budget and the tools:
+
+```toml
+[playtest]
+name = "settings-volume"
+goal = "Open Settings, set the volume to about 80%, and report whether it took."
+
+[model]
+provider = "scripted"   # the model providers (Ollama, OpenAI-compatible, …) come next
+model = "script"
+temperature = 0.0
+seed = 1
+
+[[model.script]]
+calls = [{ tool = "click_node", arguments = { text_contains = "Settings" } }]
+
+[budget]
+max_turns = 20
+max_seconds = 300
+```
+
+```sh
+cargo run --example menu_ui --features agent -- --no-render --no-listener \
+    --playtest tests/playtests/menu_settings.toml
+```
+
+The agent runs in the game's process and speaks MCP to it over an in-memory pipe, exactly as an
+external agent does over HTTP, so no port is opened. Its run folder gets:
+- `agent/report.json`: the verdict (`pass`, `fail`, `blocked`), a summary, the steps and the
+  findings;
+- `agent/transcript.jsonl`: every turn;
+- `agent/agent.json`: the model, turns, tokens per turn and in total, wall time, why it
+  stopped;
+- `run.json`'s `playtest` section, and the agent's `usage`.
+
+The game exits with the verdict: 0 pass, 1 fail, 2 blocked. The same file can be run again on
+the next build, or many times at once. `provider = "scripted"` plays the calls written in the
+file, which tests a playtest's plumbing in CI without a model.
+
+Every run, with or without this feature, also writes `calls.jsonl`: each MCP call from any
+client, with its arguments and what it answered. Large text and every image are kept in
+`calls/`.
+
 ## Making your game easy for an agent
 
 The harness works with any Bevy game. A few habits make agents noticeably better at yours:
@@ -404,6 +451,7 @@ All features are off by default.
 | `record` | Session recording and replay, **on by default** (a run that wasn't recorded can't be played again; `--no-record`, or `default-features = false`, turns it off): every run writes every frame's input (keyboard, mouse, gamepads, touch, gestures, IME, file drops), frame time, pause, every tool call (with the session, client and identity that made it) and notes to the run folder's `recording/`; `--replay <dir>` plays it back in the same build and stops at the first frame where your game's digest (`record_digest`) differs. Notes from a person or an agent (`game/note`, the `read_notes` tool). `run.json` says what kind of run it was (`kind`: `agent, headless`, `agent, windowed`, `person, windowed`, `agent + person, windowed`, `replay`) and who took part. Each run's folder (`mcp_harness/runs/<ms>-<port>/`: `run.json`, `log.txt`, captures, notes, the recording) is written uncompressed; `scripts/pack-run.sh <run folder>` packs a finished one into a single `.tar.zst` to keep or send. |
 | `overlay` | The playtest overlay, for a person playing alongside an agent (or alone): **F5** captures every debug view at once while you play (the game pauses for it and resumes); **F4** pauses the game and opens a panel to step, capture, and write notes for the agent on runs and captures (in an editor beside its Markdown preview, with links to things in the capture; Ctrl+Enter adds it, Esc puts it away); F4 and F5 are defaults: its Keys… menu rebinds them to any key (with Ctrl/Shift/Alt), mouse button, wheel direction or gamepad button, and every key in the overlay to taste, kept for the next start in `assets/bevy_mcp_harness.toml` with the UI and text sizes (or `--overlay-key`, `--quick-capture-key`, `overlay_bindings` in the config); every button has a tooltip with its key, which stays put while you move onto it (a click anywhere else dismisses it); a click on any label, tooltip or component printout copies it to the clipboard (a printout as Markdown; a click anywhere else, or on the "Copied" notice itself, dismisses that notice, which hides and blocks what's under it); `--overlay-scale 1.5` (or `overlay_scale` in the config) makes it larger on a high-DPI monitor, and its Display section changes the UI size and the text size while you play, kept for the next start; for visual comfort and photosensitive players, the window goes black while the debug views are captured instead of flashing their colours (on by default; its toggle, `--no-capture-blackout` or `capture_blackout: false` turns that off); its **Tools…** menu lists every MCP tool the game serves (as an agent finds them, with descriptions, arguments, schemas and the server's instructions) and calls any of them with JSON arguments — a person can do what an agent does, and see what an agent is given; the agent can post a panel of its own (HTML or Markdown, with buttons) with `post_instructions` and wait for the answer with `wait_for_human`. Built with [bevy_markup](https://github.com/nchashch/bevy_markup); implies `record`. Every note is also kept in the run folder's `notes.jsonl`. Its **Runs** view lists every run with how it ended, its name and notes and capture thumbnails, and packs one into a `.tar.zst` or replays it (the game restarts with `--replay`); a capture opens full-window (Ctrl+wheel zooms in on it, the wheel or a right-drag moves it, Ctrl+0 fits), beside its notes, where a person picks what it shows (with the values its components held on that frame), notes it after the fact and captions it. Every note is attached to the run, a capture, or entities in a capture. Capture takes the plain view, plus ids (which makes picking in the capture pixel-exact, with outlines along each thing's shape), depth, normals and wireframe with `render_debug` and the collider view with `physics_debug`: try `cargo run --release --example quest_3d --features playtest`. Experimental. |
 | `playtest` | Everything for a person's playtest in one flag: `overlay` (with `record`) and `render_debug`. An avian3d game adds the physics view too: `--features playtest,physics_debug` (or `physics_debug_f64`). |
+| `agent` | The in-process playtest agent: `--playtest <file.toml>` plays a declarative playtest inside the game (see [Playtests from a file](#playtests-from-a-file)). |
 | `fuzzing` | The crate's own test and fuzzing helpers. Games don't need this. |
 | `hotpath`, `hotpath-alloc` | Profiling with [hotpath](https://hotpath.rs): every system the harness schedules, and bevy_markup's pipeline, measured by time (or allocations); each example prints the report on exit. Without them hotpath isn't a dependency. |
 

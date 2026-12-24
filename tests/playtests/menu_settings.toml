@@ -1,0 +1,48 @@
+# A scripted playtest of examples/menu_ui (ADR 0025): the "model" is this script, so the
+# run is exact — CI checks the in-process agent, the pipe, the report and the accounting
+# without a real model. The same file with `provider = "ollama"` (and no script) is a real
+# playtest of the same goal.
+
+[playtest]
+name = "menu-settings"
+goal = """
+Open Settings, set the volume to about 80%, then report whether the slider took the value.
+"""
+
+[model]
+provider = "scripted"
+model = "script"
+temperature = 0.0
+seed = 1
+
+[[model.script]]
+text = "First, what can I click?"
+calls = [{ tool = "ui_tree", arguments = { clickable_only = true } }]
+input_tokens = 1000
+output_tokens = 20
+
+[[model.script]]
+calls = [{ tool = "click_node", arguments = { text_contains = "Settings", wait_for = { source = "game_state", path = "screen", equals = "Settings" } } }]
+input_tokens = 1400
+output_tokens = 40
+
+[[model.script]]
+calls = [{ tool = "click_node", arguments = { text_contains = "volume_slider", drag_to = [0.8, 0.5] } }]
+input_tokens = 2100
+output_tokens = 35
+
+[[model.script]]
+# Two calls in one turn: both results reach the next request (and the transcript).
+calls = [{ tool = "game_state" }, { tool = "ui_tree", arguments = { text_contains = "volume" } }]
+input_tokens = 2600
+output_tokens = 10
+
+[[model.script]]
+text = "The volume moved to about 80."
+calls = [{ tool = "submit_report", arguments = { verdict = "pass", summary = "Settings opened; dragging the slider to 80% set the volume near 80.", steps = ["ui_tree", "click Settings", "drag the volume slider to 80%", "read game_state"] } }]
+input_tokens = 2800
+output_tokens = 60
+
+[budget]
+max_turns = 10
+max_seconds = 120
