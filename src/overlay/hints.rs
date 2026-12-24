@@ -1,7 +1,10 @@
 //! Tooltips on the overlay's buttons: what each does and its key, from a `data-hint`
 //! attribute. A short rest of the pointer on the button shows it by the pointer: below and
 //! right of it, left of it near the window's right edge, above it near the foot
-//! ([`place`]), never off the window. Its text wraps at a width it is measured with (the
+//! ([`place`]), never off the window. It stays where it opened, so the pointer can go onto
+//! it (a click there copies its text, `copy.rs`). It stays while the pointer hasn't moved
+//! since it opened or is on it, and goes [`HINT_LINGER_SECS`] after the pointer is neither
+//! ([`hint_expired`]); another button's rest replaces it. Its text wraps at a width it is measured with (the
 //! template's `max-width`, at most the window's): a width the panel only clamped afterwards
 //! left the text one line long, over the panel's edge and off the screen.
 //!
@@ -12,7 +15,7 @@
 use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::{PointerId, PointerLocation};
 use bevy::prelude::*;
-use bevy::ui::{UiTransform, Val2};
+use bevy::ui::{UiGlobalTransform, UiTransform, Val2};
 use bevy::window::PrimaryWindow;
 use bevy_markup::prelude::{HtmlElement, HtmlStylesheet, HtmlUi, TemplateContext};
 
@@ -39,6 +42,13 @@ const BEFORE: f32 = 8.0;
 /// The least room between the panel and the window's edges.
 const MARGIN: f32 = 4.0;
 
+/// How long a hint stays after the pointer moved away from where it opened and off the
+/// panel (real seconds).
+pub(crate) const HINT_LINGER_SECS: f64 = 2.0;
+
+/// Where a hint waits until it has been laid out once (it has no size before).
+const OFF_SCREEN: f32 = -100_000.0;
+
 /// The hint's longest text, in characters (the attribute is the overlay's own, but kept
 /// bounded all the same).
 const MAX_HINT_CHARS: usize = 240;
@@ -52,16 +62,21 @@ type Viewport<'w, 's> = (
 
 /// A hint's root, and the element it is for.
 #[derive(Component)]
-pub(super) struct Hint {
+pub(crate) struct Hint {
     element: Entity,
-    /// The pointer resting on it, in logical pixels of the window.
+    /// Where the pointer was when it opened, in logical pixels of the window: the panel is
+    /// placed from it and stays there.
     pointer: Vec2,
+    /// Since when the pointer has moved and is off the panel (real seconds).
+    leaving: Option<f64>,
 }
 
-/// The overlay element under the pointer that has a hint, and since when (real seconds).
+/// The overlay element under the pointer that has a hint, and since when (real seconds);
+/// the element whose hint went by itself (shown again once the pointer leaves it).
 #[derive(Resource, Default)]
 struct Hovered {
     at: Option<(Entity, f64)>,
+    dismissed: Option<Entity>,
 }
 
 pub(super) fn install(app: &mut App) {
@@ -86,7 +101,41 @@ fn hinted(
         })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// The pointer's position in the window (logical px): the mouse's, else the first pointer
+/// that has one.
+fn pointer_position(pointers: &Query<(&PointerId, &PointerLocation)>) -> Option<Vec2> {
+    let at = |(_, location): (&PointerId, &PointerLocation)| {
+        location.location.as_ref().map(|location| location.position)
+    };
+    pointers
+        .iter()
+        .find(|(id, _)| **id == PointerId::Mouse)
+        .and_then(at)
+        .or_else(|| pointers.iter().find_map(at))
+}
+
+/// Whether a hint stays: the pointer hasn't moved since it opened, or is on it; else it
+/// goes [`HINT_LINGER_SECS`] after the pointer first was neither. `leaving` keeps when that
+/// was; `true` when the hint should go now.
+pub(crate) fn hint_expired(
+    anchor: Vec2,
+    panel: Option<Rect>,
+    pointer: Option<Vec2>,
+    leaving: &mut Option<f64>,
+    now: f64,
+) -> bool {
+    let still = pointer.is_some_and(|at| at.distance(anchor) < 0.5);
+    let over = pointer
+        .zip(panel)
+        .is_some_and(|(at, panel)| panel.contains(at));
+    if still || over {
+        *leaving = None;
+        return false;
+    }
+    now - *leaving.get_or_insert(now) >= HINT_LINGER_SECS
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn show_hints(
     mut commands: Commands,
@@ -95,60 +144,86 @@ fn show_hints(
     elements: Query<(&HtmlElement, Has<HarnessUi>)>,
     parents: Query<&ChildOf>,
     mut hovered: ResMut<Hovered>,
-    mut hints: Query<(Entity, &mut Hint, &mut TemplateContext)>,
+    mut hints: Query<(
+        Entity,
+        &mut Hint,
+        &mut TemplateContext,
+        &ComputedNode,
+        &UiGlobalTransform,
+    )>,
     pointers: Query<(&PointerId, &PointerLocation)>,
     assets: Res<AssetServer>,
     (scale, cameras, windows): Viewport,
 ) {
     let now = time.elapsed_secs_f64();
+    let pointer = pointer_position(&pointers);
     let under = hover_map.as_ref().and_then(|map| {
-        map.iter().find_map(|(pointer, hits)| {
-            hits.keys()
-                .find_map(|&hit| hinted(hit, &elements, &parents))
-                .map(|(element, text)| (element, text, *pointer))
-        })
+        map.values()
+            .flat_map(|hits| hits.keys())
+            .find_map(|&hit| hinted(hit, &elements, &parents))
     });
-    let at = |pointer: PointerId| {
-        pointers
-            .iter()
-            .find(|(id, _)| **id == pointer)
-            .and_then(|(_, location)| location.location.as_ref())
-            .map(|location| location.position)
-    };
-    let under = under.map(|(element, text, pointer)| (element, text, at(pointer)));
-    // The rest starts over on another element.
+    // The rest starts over on another element; a dismissed hint shows again only after
+    // the pointer has left its element.
     match (&under, hovered.at) {
-        (Some((element, ..)), Some((was, _))) if *element == was => {}
-        (Some((element, ..)), _) => hovered.at = Some((*element, now)),
+        (Some((element, _)), Some((was, _))) if *element == was => {}
+        (Some((element, _)), _) => hovered.at = Some((*element, now)),
         (None, _) => hovered.at = None,
     }
-    let wanted = under.filter(|_| {
-        hovered
-            .at
-            .is_some_and(|(_, since)| now - since >= f64::from(HINT_DELAY_SECS))
+    if hovered.dismissed.is_some()
+        && under.as_ref().map(|(element, _)| *element) != hovered.dismissed
+    {
+        hovered.dismissed = None;
+    }
+    let wanted = under.filter(|(element, _)| {
+        hovered.dismissed != Some(*element)
+            && hovered
+                .at
+                .is_some_and(|(_, since)| now - since >= f64::from(HINT_DELAY_SECS))
     });
     let mut shown = false;
-    for (entity, mut hint, mut context) in &mut hints {
-        match &wanted {
-            Some((element, text, pointer)) if hint.element == *element => {
-                shown = true;
-                if let Some(pointer) = pointer
-                    && hint.pointer != *pointer
-                {
-                    hint.pointer = *pointer;
-                }
-                if context.get("text").and_then(|value| value.as_str()) != Some(text.as_str()) {
-                    context.insert("text", text);
-                }
-            }
-            _ => commands.entity(entity).despawn(),
+    for (entity, mut hint, mut context, node, at) in &mut hints {
+        // Another element's rest is done: its hint replaces this one.
+        if wanted
+            .as_ref()
+            .is_some_and(|(element, _)| *element != hint.element)
+        {
+            commands.entity(entity).despawn();
+            continue;
+        }
+        // Its element gone (an update replaced it): the hint goes with it.
+        let Some(text) = elements
+            .get(hint.element)
+            .ok()
+            .and_then(|(element, _)| element.dataset.get("hint"))
+            .map(|text| text.trim().chars().take(MAX_HINT_CHARS).collect::<String>())
+            .filter(|text| !text.is_empty())
+        else {
+            commands.entity(entity).despawn();
+            continue;
+        };
+        let size = node.size() * node.inverse_scale_factor();
+        let panel = (size != Vec2::ZERO)
+            .then(|| Rect::from_center_size(at.translation * node.inverse_scale_factor(), size));
+        let anchor = hint.pointer;
+        if hint_expired(anchor, panel, pointer, &mut hint.leaving, now) {
+            hovered.dismissed = Some(hint.element);
+            commands.entity(entity).despawn();
+            continue;
+        }
+        shown |= wanted
+            .as_ref()
+            .is_none_or(|(element, _)| *element == hint.element);
+        if context.get("text").and_then(|value| value.as_str()) != Some(text.as_str()) {
+            context.insert("text", &text);
         }
     }
-    if let (Some((element, text, pointer)), false) = (wanted, shown) {
+    if let (Some((element, text)), false) = (wanted, shown) {
         commands.spawn((
             Hint {
                 element,
+                // Pinned where it opened: the pointer can go onto it.
                 pointer: pointer.unwrap_or_default(),
+                leaving: None,
             },
             OverlayRoot,
             HarnessUi,
@@ -164,18 +239,19 @@ fn show_hints(
                         text_width(viewport, scale.0)
                     }),
             ),
-            // The hint never takes the pointer: it would end its own hover.
-            Pickable::IGNORE,
             // Laid out at the window's corner, so its size never depends on where it is,
-            // and moved by its transform ([`place_hints`]); hidden until it has a size.
+            // and moved by its transform ([`place_hints`]); off the screen until it has a
+            // size (`hide_for_capture` owns every overlay root's `Visibility`).
             Node {
                 position_type: PositionType::Absolute,
                 left: Val::Px(0.0),
                 top: Val::Px(0.0),
                 ..default()
             },
-            UiTransform::IDENTITY,
-            Visibility::Hidden,
+            UiTransform {
+                translation: Val2::px(OFF_SCREEN, OFF_SCREEN),
+                ..UiTransform::IDENTITY
+            },
         ));
     }
 }
@@ -206,27 +282,21 @@ pub(crate) fn place(pointer: Vec2, size: Vec2, viewport: Vec2, scale: f32) -> Ve
 }
 
 /// `PostUpdate`, before layout: each hint's text width for the window (`width` in its
-/// template), and its panel by the pointer at the size it was laid out at last frame —
-/// shown once it has one.
+/// template), and its panel by where it opened at the size it was laid out at last frame —
+/// on the screen once it has one.
 #[allow(clippy::type_complexity)]
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 fn place_hints(
     scale: Res<OverlayScale>,
     cameras: Query<(&Camera, Has<bevy::ui::IsDefaultUiCamera>)>,
     windows: Query<&Window, With<PrimaryWindow>>,
-    mut hints: Query<(
-        &Hint,
-        &ComputedNode,
-        &mut UiTransform,
-        &mut Visibility,
-        &mut TemplateContext,
-    )>,
+    mut hints: Query<(&Hint, &ComputedNode, &mut UiTransform, &mut TemplateContext)>,
 ) {
     let Some(viewport) = super::overlay_viewport(&cameras, &windows) else {
         return;
     };
     let width = text_width(viewport, scale.0);
-    for (hint, node, mut transform, mut visibility, mut context) in &mut hints {
+    for (hint, node, mut transform, mut context) in &mut hints {
         if context.get("width").and_then(|w| w.as_f64()) != Some(f64::from(width)) {
             context.insert("width", &width);
         }
@@ -238,9 +308,6 @@ fn place_hints(
         let translation = Val2::px(at.x, at.y);
         if transform.translation != translation {
             transform.translation = translation;
-        }
-        if *visibility != Visibility::Inherited {
-            *visibility = Visibility::Inherited;
         }
     }
 }
@@ -281,5 +348,53 @@ mod tests {
         assert_eq!(text_width(Vec2::new(1280.0, 800.0), 1.0), HINT_TEXT_WIDTH);
         let narrow = text_width(Vec2::new(300.0, 800.0), 1.0);
         assert!(narrow + HINT_CHROME + 2.0 * MARGIN <= 300.0, "{narrow}");
+    }
+}
+
+#[cfg(test)]
+mod linger_tests {
+    use super::*;
+
+    #[test]
+    fn a_hint_stays_while_the_pointer_is_still_or_on_it() {
+        let anchor = Vec2::new(100.0, 100.0);
+        let panel = Some(Rect::new(114.0, 120.0, 400.0, 160.0));
+        let mut leaving = None;
+        // Not moved: stays however long.
+        assert!(!hint_expired(
+            anchor,
+            panel,
+            Some(anchor),
+            &mut leaving,
+            0.0
+        ));
+        assert!(!hint_expired(
+            anchor,
+            panel,
+            Some(anchor),
+            &mut leaving,
+            60.0
+        ));
+        // Moved, off the panel: goes two seconds later, not before.
+        let away = Some(Vec2::new(50.0, 50.0));
+        assert!(!hint_expired(anchor, panel, away, &mut leaving, 61.0));
+        assert!(!hint_expired(anchor, panel, away, &mut leaving, 62.9));
+        // Onto the panel in time: stays, and the clock starts over.
+        let on = Some(Vec2::new(200.0, 140.0));
+        assert!(!hint_expired(anchor, panel, on, &mut leaving, 62.95));
+        assert_eq!(leaving, None);
+        assert!(!hint_expired(anchor, panel, on, &mut leaving, 100.0));
+        assert!(!hint_expired(anchor, panel, away, &mut leaving, 101.0));
+        assert!(hint_expired(anchor, panel, away, &mut leaving, 103.0));
+        // No pointer at all (it left the window): as moved away.
+        let mut leaving = None;
+        assert!(!hint_expired(anchor, panel, None, &mut leaving, 0.0));
+        assert!(hint_expired(
+            anchor,
+            panel,
+            None,
+            &mut leaving,
+            HINT_LINGER_SECS
+        ));
     }
 }

@@ -1142,14 +1142,30 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   Every overlay button has a `data-hint` (what it does, its key; rebindable keys from the
   context): `hints.rs` shows it after a 0.45 s rest (real time) by the pointer
   (`hints::place`: below-right of it, left of it at the right edge, above it at the foot,
-  clamped into the window), `hint.html`, an `OverlayRoot` (hidden in captures) that takes
-  no pointer. It is laid out at the window's corner and moved by its `UiTransform`
-  (`place_hints`, before layout, at last frame's size; hidden until it has one), so its
-  size never depends on where it is; its text wraps at a `max-width` the template is given
+  clamped into the window), `hint.html`, an `OverlayRoot` (hidden in captures). It stays
+  where it opened and takes the pointer: it stays while the pointer hasn't moved since it
+  opened or is on it, and goes `HINT_LINGER_SECS` (2 s) after it is neither
+  (`hint_expired`); another button's rest replaces it, and one that went by itself shows
+  again only once the pointer has left its button (`Hovered::dismissed`). It is laid out
+  at the window's corner and moved by its `UiTransform` (`place_hints`, before layout, at
+  last frame's size; off screen until it has one: `hide_for_capture` owns every overlay
+  root's `Visibility`), so its size never depends on where it is; its text wraps at a `max-width` the template is given
   (`text_width`: 322 px × scale, or what a narrow window leaves). A width the panel only
   clamped (CSS `max-width` on the root) left the text measured one line long: over the
   panel's edge and off the screen. Not
   bevy_markup's `data-tooltip`: `HtmlTooltips` is one global resource, the game's.
+  Copy on click (`copy.rs`): a primary click (`PointerClick` messages) on an overlay text
+  block copies its text, unless something from the hit up does something else with it (a
+  click binding other than enter/leave, a `<button>`, link, field). The nearest element
+  with `data-copy` copies that text instead (a capture's component printout: its title and
+  Markdown); a hint copies its whole text. Zero-width spaces (`runs::breakable`) are
+  removed. Copies go to Bevy's `Clipboard` (`bevy_clipboard` with `system_clipboard` +
+  `wayland`, a dependency of the `overlay` feature; created on the first copy if the game
+  has none) or, under `cfg(test)`, to `CopyTarget::memory`: the tests never touch the
+  desktop's clipboard. Feedback: the block's `TextColor`s mix toward green for
+  `FLASH_SECS` (`flash_copied`, after the build, re-reading a color a restyle wrote) and one
+  `CopyNotice` ("Copied to clipboard", or the error) sits above it for `NOTICE_SECS`; a
+  click while it is up moves and re-arms it (never a second notice).
   Clicks in the overlay's text fields (`text_clicks.rs`): bevy_picking counts every press on
   an entity within 500 ms as the next of a multi-click wherever it lands, and Bevy's text
   input selects a word on the second, all on the third; `recount_presses` (PreUpdate, after

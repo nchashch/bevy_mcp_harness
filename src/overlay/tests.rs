@@ -348,9 +348,9 @@ fn a_typed_note_reaches_the_agent() {
     assert_eq!(again["notes"], json!([]), "read once: {again}");
 }
 
-/// A button's hint shows after the pointer rests on it, below the pointer, and goes when the pointer
-/// leaves; it never takes the pointer, and a game's tooltips (bevy_markup's resource) are
-/// left alone.
+/// A button's hint shows after the pointer rests on it, below the pointer, and goes a while
+/// after the pointer leaves; it doesn't cover the pointer, and a game's tooltips
+/// (bevy_markup's resource) are left alone.
 #[test]
 fn buttons_show_their_hints_after_a_rest() {
     let mut app = app();
@@ -412,7 +412,15 @@ fn buttons_show_their_hints_after_a_rest() {
         json!({"input": "move_to", "x": 2.0, "y": 2000.0}),
     );
     frames(&mut app, 3);
-    assert!(hint(&mut app).is_none(), "gone with the pointer");
+    assert!(
+        hint(&mut app).is_some(),
+        "the pointer moved off: it lingers a while"
+    );
+    std::thread::sleep(std::time::Duration::from_secs_f64(
+        super::hints::HINT_LINGER_SECS + 0.1,
+    ));
+    frames(&mut app, 3);
+    assert!(hint(&mut app).is_none(), "then goes");
 }
 
 /// N writes a note on what the overlay shows: on the main panel, the run being played (no
@@ -2273,6 +2281,22 @@ fn an_ids_view_makes_picking_pixel_exact() {
             .is_some_and(|html| html.contains("<strong>Enemy</strong>")),
         "{groups}"
     );
+    // A click anywhere on the printout copies it whole, as Markdown under its title.
+    until(&mut app, "the printout", |app| {
+        let world = app.world_mut();
+        let mut values = world.query::<(&HtmlElement, &ComputedNode)>();
+        values.iter(world).any(|(element, node)| {
+            element.dataset.contains_key("copy") && node.size() != Vec2::ZERO
+        })
+    });
+    frames(&mut app, 3);
+    let on_value = label(&mut app, "speed").expect("a value line").1;
+    click_at(&mut app, on_value);
+    assert_eq!(
+        copies(&app),
+        ["barrel — from goblin\n\n**Enemy**\n\n- speed: `2.5`\n\n**Health**: `0`"]
+    );
+    assert_eq!(copy_notices(&mut app), ["Copied to clipboard"]);
     // The outliner (review_0003 F01): the barrel's place in its tree, the way to it opened.
     let outliner = |app: &mut App| -> Vec<String> {
         state(app)["note"]["outliner"]["rows"]
@@ -3998,6 +4022,16 @@ fn check_hints(app: &mut App, viewport: Rect) {
             "game/mouse",
             json!({"input": "move_to", "x": 2.0, "y": 2.0}),
         );
+        // The last button's hint would linger over this one (it stays while the pointer is
+        // on it): this test is about each one's layout.
+        let world = app.world_mut();
+        let open: Vec<Entity> = world
+            .query_filtered::<Entity, With<super::hints::Hint>>()
+            .iter(world)
+            .collect();
+        for hint in open {
+            world.entity_mut(hint).despawn();
+        }
         frames(app, 3);
         call(
             app,
@@ -4032,4 +4066,181 @@ fn check_hints(app: &mut App, viewport: Rect) {
             "#{id}: the panel {panel:?} leaves the pointer {at} free"
         );
     }
+}
+
+fn click_at(app: &mut App, at: Vec2) {
+    call(
+        app,
+        "game/mouse",
+        json!({"input": "move_to", "x": at.x, "y": at.y}),
+    );
+    frames(app, 2);
+    call(
+        app,
+        "game/mouse",
+        json!({"input": "button", "button": "Left", "pressed": true}),
+    );
+    app.update();
+    call(
+        app,
+        "game/mouse",
+        json!({"input": "button", "button": "Left", "pressed": false}),
+    );
+    frames(app, 2);
+}
+
+fn copies(app: &App) -> Vec<String> {
+    app.world()
+        .resource::<super::copy::CopyTarget>()
+        .memory
+        .clone()
+        .expect("tests copy to memory")
+}
+
+fn copy_notices(app: &mut App) -> Vec<String> {
+    let world = app.world_mut();
+    let mut notices = world
+        .query_filtered::<&bevy_markup::prelude::TemplateContext, With<super::copy::CopyNotice>>();
+    notices
+        .iter(world)
+        .map(|context| {
+            context
+                .get("text")
+                .and_then(|t| t.as_str().map(str::to_owned))
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The center of the first overlay text block whose text contains `needle`, and its color.
+fn label(app: &mut App, needle: &str) -> Option<(Entity, Vec2, Color)> {
+    let world = app.world_mut();
+    let mut blocks = world.query::<(
+        Entity,
+        &bevy::ui::widget::Text,
+        &bevy::text::TextColor,
+        &ComputedNode,
+        &bevy::ui::UiGlobalTransform,
+    )>();
+    let mut spans = world.query::<(&bevy::text::TextSpan, &ChildOf)>();
+    let found = blocks
+        .iter(world)
+        .filter(|(.., node, _)| node.size() != Vec2::ZERO)
+        .map(|(entity, text, color, _, at)| (entity, text.0.clone(), color.0, at.translation))
+        .collect::<Vec<_>>();
+    found.into_iter().find_map(|(entity, text, color, at)| {
+        let all = std::iter::once(text)
+            .chain(
+                spans
+                    .iter(world)
+                    .filter(|(_, parent)| parent.parent() == entity)
+                    .map(|(span, _)| span.0.clone()),
+            )
+            .collect::<String>();
+        all.contains(needle).then_some((entity, at, color))
+    })
+}
+
+/// A click on a label copies its text; the label flashes and one notice says so; spamming
+/// the click keeps that one notice and flashes again; a button's click copies nothing.
+#[test]
+fn clicking_a_label_copies_it_with_one_notice() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "step").is_some()
+    });
+    frames(&mut app, 5);
+    // A label: the panel's title.
+    let (block, at, before) = label(&mut app, "Playtest").expect("the overlay's title");
+    let title = "Playtest";
+    click_at(&mut app, at);
+    assert_eq!(copies(&app), [title]);
+    assert_eq!(copy_notices(&mut app), ["Copied to clipboard"]);
+    let shown = app
+        .world()
+        .get::<bevy::text::TextColor>(block)
+        .map(|color| color.0);
+    assert!(
+        shown.is_some_and(|color| color != before),
+        "the label flashes: {shown:?} vs {before:?}"
+    );
+    // Spam: one notice still, one copy per click.
+    for _ in 0..6 {
+        click_at(&mut app, at);
+    }
+    assert_eq!(copies(&app).len(), 7);
+    assert_eq!(copy_notices(&mut app).len(), 1, "one notice, re-armed");
+    // A button does what it does, and copies nothing.
+    click(&mut app, "display");
+    assert_eq!(copies(&app).len(), 7, "{:?}", copies(&app));
+    // The flash and the notice end.
+    std::thread::sleep(std::time::Duration::from_secs_f64(
+        super::copy::NOTICE_SECS + 0.1,
+    ));
+    frames(&mut app, 3);
+    assert!(copy_notices(&mut app).is_empty());
+    assert_eq!(
+        app.world()
+            .get::<bevy::text::TextColor>(block)
+            .map(|color| color.0),
+        Some(before),
+        "the label's own color back"
+    );
+}
+
+/// A hint stays where it opened: the pointer can go onto it and it stays, and a click there
+/// copies its text; off it, it goes after a while.
+#[test]
+fn a_hint_holds_still_under_the_pointer_and_copies_on_click() {
+    let mut app = app();
+    press_key(&mut app, "F4");
+    until(&mut app, "the controls", |app| {
+        element_center(app, "step").is_some()
+    });
+    let step = element_center(&mut app, "step").unwrap();
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": step.x, "y": step.y}),
+    );
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    until(&mut app, "the hint", |app| hint_layout(app).is_some());
+    frames(&mut app, 3);
+    let (panel, ..) = hint_layout(&mut app).unwrap();
+    let text = hint_text(&mut app).unwrap()["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    // Onto the panel, by a path off the button.
+    let on = panel.center();
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": on.x, "y": on.y}),
+    );
+    frames(&mut app, 3);
+    std::thread::sleep(std::time::Duration::from_secs_f64(
+        super::hints::HINT_LINGER_SECS + 0.2,
+    ));
+    frames(&mut app, 3);
+    let (still, ..) = hint_layout(&mut app).expect("stays while the pointer is on it");
+    assert_eq!(still, panel, "where it opened");
+    click_at(&mut app, on);
+    assert_eq!(copies(&app), [text]);
+    assert_eq!(copy_notices(&mut app), ["Copied to clipboard"]);
+    assert!(hint_layout(&mut app).is_some(), "a click keeps it");
+    // Off it and off the button: gone after the linger.
+    call(
+        &mut app,
+        "game/mouse",
+        json!({"input": "move_to", "x": 2.0, "y": 2000.0}),
+    );
+    frames(&mut app, 3);
+    assert!(hint_layout(&mut app).is_some());
+    std::thread::sleep(std::time::Duration::from_secs_f64(
+        super::hints::HINT_LINGER_SECS + 0.1,
+    ));
+    frames(&mut app, 3);
+    assert!(hint_layout(&mut app).is_none());
 }

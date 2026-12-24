@@ -82,6 +82,10 @@ overlay = [
     "tokio/sync",
     "dep:bevy_markup",
     "bevy_markup/text-input",
+    # A click on an overlay label or tooltip copies its text (`overlay/copy.rs`): the OS
+    # clipboard, X11 and Wayland. The crate is Bevy's own (bevy_text depends on it), so the
+    # game's text fields share it.
+    "dep:bevy_clipboard",
     "dep:tar",
     "dep:zstd",
     "dep:nucleo-matcher",
@@ -128,6 +132,10 @@ pulldown-cmark = { version = "0.13.5", default-features = false, features = ["ht
 tar = { version = "0.4", optional = true, default-features = false }
 # The capture modal's fuzzy entity search (Helix's matcher; `overlay/runs/search.rs`).
 nucleo-matcher = { version = "0.3.1", optional = true }
+bevy_clipboard = { version = "0.20", optional = true, default-features = false, features = [
+    "system_clipboard",
+    "wayland",
+] }
 hotpath = { version = "0.33", optional = true }
 # The overlay's settings file (keys, sizes): already in the tree through Bevy's shaders.
 toml = { version = "1.2", optional = true }

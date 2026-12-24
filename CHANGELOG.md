@@ -55,6 +55,14 @@ The design history behind these changes lives in
 
 ### Added
 
+- **Copy from the overlay with a click**: a click on any label (text that isn't a button,
+  link or field), on a tooltip, or on a capture's component printout copies it to the
+  clipboard, without the invisible break characters long words carry. A printout copies
+  whole, its entity's name and its components as Markdown, ready for a chat, a message or
+  a comment. The text flashes green and one "Copied to clipboard" notice shows above it
+  (clicking again re-arms that notice instead of adding more). The `overlay` feature now
+  enables Bevy's OS clipboard (`bevy_clipboard`'s `system_clipboard` and `wayland`).
+
 - **The overlay's Tools menu** (F4 → Tools…): every MCP tool the game serves, grouped as an
   agent finds them, with its description, arguments and schema and the server's
   instructions; call any tool with JSON arguments and read its answer. It is an MCP client of
@@ -270,7 +278,9 @@ The design history behind these changes lives in
 - **The overlay's tooltips are readable wherever their button is**: the text wraps inside
   the panel (a long one ran over the panel's edge and off the screen) at any UI and text
   size, and the panel follows the pointer: below and right of it, left of it at the
-  window's right edge, above it at the foot, never off the window.
+  window's right edge, above it at the foot, never off the window. A
+  tooltip stays where it opened: the pointer can go onto it, and it stays while the
+  pointer hasn't moved since it opened or is on it, going 2 s after it is neither.
 
 - **A replayed click reaches the UI**: replay now also writes the input as the window events
   picking reads, so clicks and hovers on UI and picked meshes happen in the replay too.

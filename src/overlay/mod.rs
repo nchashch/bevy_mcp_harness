@@ -40,6 +40,7 @@
 //! ([`check_panel_sources`]).
 
 mod bindings;
+pub(crate) mod copy;
 mod dialogs;
 mod display;
 mod hints;
@@ -398,6 +399,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     embedded_asset!(app, "capture_note.html");
     embedded_asset!(app, "capture_nav.html");
     embedded_asset!(app, "hint.html");
+    embedded_asset!(app, "copy_notice.html");
     embedded_asset!(app, "keys.html");
     embedded_asset!(app, "overlay.css");
     // The person's sizes (the Display section) if saved, else the config's; the stylesheet at
@@ -464,6 +466,7 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
     runs::install(app);
     dialogs::install(app);
     hints::install(app);
+    copy::install(app);
     text_clicks::install(app);
     tools::install(app);
     app.add_systems(Update, bindings::escape_closes_the_menu)

@@ -46,7 +46,7 @@
     {% if values and not linking %}
     <p class="section">Values in this capture</p>
     {% for group in values %}
-    <div class="values">
+    <div class="values"{% if group.copy %} data-copy="{{ group.copy }}"{% endif %}>
       <p class="label">{{ group.title }}</p>
       {% if group.html %}{{ group.html | safe }}{% endif %}
       {# The zero-width spaces let the attribute wrap: unbroken, it ran under the scrollbar. #}{% if group.none %}<p id="values-none" class="hint">Nothing kept: mark its components with #[reflect(​@bevy_​mcp_​harness::​Salient)].</p>{% endif %}

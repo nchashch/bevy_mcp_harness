@@ -1519,7 +1519,15 @@ fn value_groups(sidecar: Option<&Value>, picked: &[Pick]) -> Option<Vec<Value>> 
             // Pretty-printed: each component's name, its fields as a nested list.
             let markdown = super::super::markdown::values_markdown(values);
             let html = super::super::markdown::note_html(&markdown);
-            groups.push(json!({"title": breakable(&title), "markdown": markdown, "html": html}));
+            // A click on the group copies all of it (`overlay/copy.rs`, `data-copy`): the
+            // printout as Markdown, for a chat, a message or a comment.
+            let copy = format!("{title}\n\n{}", markdown.trim_end());
+            groups.push(json!({
+                "title": breakable(&title),
+                "markdown": markdown,
+                "html": html,
+                "copy": copy,
+            }));
         }
         if !any {
             groups.push(json!({

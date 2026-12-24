@@ -794,9 +794,9 @@ button.off {
   text-align: center;
 }
 
-/* A button's hint (hints.rs): what it does and its key, beside it; never takes the pointer. */
+/* A button's hint (hints.rs): what it does and its key, by the pointer. It takes the pointer:
+   it stays while the pointer is on it, and a click copies its text (copy.rs). */
 .hint-root {
-  pointer-events: none;
   padding: 5px 8px;
   background-color: #0d1117;
   border: 1px solid #3a4a5a;
@@ -806,6 +806,19 @@ button.off {
 /* Its width comes from the template (`hints.rs`): the window's, at most 322px × scale. */
 .hint-text {
   color: #c9d1d9;
+}
+
+/* "Copied to clipboard" (copy.rs): one at a time, by what was copied. */
+.copy-notice-root {
+  pointer-events: none;
+  padding: 4px 8px;
+  background-color: #0f1f14;
+  border: 1px solid #3fb950;
+  border-radius: 4px;
+}
+
+.copy-notice-text {
+  color: #7ee787;
 }
 
 /* The Tools menu (overlay/tools.rs): descriptions, schemas and answers wrap. */
