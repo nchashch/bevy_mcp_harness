@@ -104,6 +104,7 @@ fn main() -> AppExit {
             // The app's name on the stamp of every annotated image (`headless at <commit>`).
             // Unset, it is the executable's name — the same here; a game sets its own.
             app_name: Some("headless".to_owned()),
+            game_build: Some(bevy_mcp_harness::game_build!()),
             // Game-specific MCP tool served alongside the harness's built-ins (see
             // `register_game_methods` below for the method it calls).
             extra_tools: vec![describe_button_tool()],

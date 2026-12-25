@@ -16,9 +16,9 @@ use serde_json::{Value, json};
 use super::RunRecord;
 
 /// How the game was shown: `windowed`, `offscreen` (rendered without a window) or
-/// `headless` (`--no-render`: nothing rendered).
-pub(crate) fn display(config: &crate::McpHarnessConfig) -> &'static str {
-    if config.no_render {
+/// `headless` (`--no-render` or no `RenderPlugin`: nothing rendered).
+pub(crate) fn display(config: &crate::McpHarnessConfig, rendering: bool) -> &'static str {
+    if config.no_render || !rendering {
         "headless"
     } else if matches!(config.offscreen, crate::OffscreenMode::Windowed) {
         "windowed"

@@ -78,7 +78,7 @@ pub(crate) async fn run(
     };
     let (outcome, session, client) = match connect(&tools, &loaded).await {
         Ok((client, session, specs)) => {
-            let outcome = play(&client, &loaded, &specs, &mut state, started).await;
+            let outcome = play(&client, &loaded, specs, &mut state, started).await;
             (outcome, Some(session), Some(client))
         }
         Err(error) => (
@@ -172,6 +172,14 @@ pub(crate) async fn run(
             }
         }
         let _ = client.cancel().await;
+    } else if loaded.definition.end.exit_game {
+        // `connect()` failed before an MCP session existed: still end headless games with
+        // the blocked exit code via the in-process dispatch channel (review_0005 E05).
+        let code = outcome.exit_code();
+        let dispatch = crate::HarnessClient::new(tools.sender.clone());
+        if let Err(error) = dispatch.call("game/exit", json!({"code": code})).await {
+            bevy::log::warn!("playtest: game/exit failed: {error}");
+        }
     }
     outcome
 }
@@ -226,26 +234,7 @@ async fn connect(
             return Err(format!("enable_tools: {answer}"));
         }
     }
-    let listed = client
-        .list_all_tools()
-        .await
-        .map_err(|error| format!("tools/list: {error}"))?;
-    let mut specs: Vec<ToolSpec> = listed
-        .into_iter()
-        .filter(|tool| tool.name != "identify")
-        .filter(|tool| {
-            definition
-                .tools
-                .allow
-                .as_ref()
-                .is_none_or(|allow| allow.iter().any(|name| name == tool.name.as_ref()))
-        })
-        .map(|tool| ToolSpec {
-            name: tool.name.to_string(),
-            description: tool.description.as_deref().unwrap_or_default().to_owned(),
-            input_schema: Value::Object((*tool.input_schema).clone()),
-        })
-        .collect();
+    let specs = fetch_specs(&client, definition.tools.allow.as_deref()).await?;
     if let Some(allow) = &definition.tools.allow {
         let missing: Vec<&String> = allow
             .iter()
@@ -258,17 +247,79 @@ async fn connect(
             ));
         }
     }
-    specs.push(report_tool());
     Ok((client, session, specs))
+}
+
+/// Lists the session's tools, applies `tools.allow` when present, and appends `submit_report`.
+async fn fetch_specs(
+    client: &Client,
+    allow: Option<&[String]>,
+) -> Result<Vec<ToolSpec>, String> {
+    let listed = client
+        .list_all_tools()
+        .await
+        .map_err(|error| format!("tools/list: {error}"))?;
+    let mut specs: Vec<ToolSpec> = listed
+        .into_iter()
+        .filter(|tool| tool.name != "identify")
+        .filter(|tool| {
+            allow.is_none_or(|allow| allow.iter().any(|name| name == tool.name.as_ref()))
+        })
+        .map(|tool| ToolSpec {
+            name: tool.name.to_string(),
+            description: tool.description.as_deref().unwrap_or_default().to_owned(),
+            input_schema: Value::Object((*tool.input_schema).clone()),
+        })
+        .collect();
+    specs.push(report_tool());
+    Ok(specs)
 }
 
 /// The turns, until a report, the budget or an error.
 async fn play(
     client: &Client,
     loaded: &Loaded,
-    specs: &[ToolSpec],
+    mut specs: Vec<ToolSpec>,
     state: &mut State,
     started: Instant,
+) -> Outcome {
+    let mut messages = vec![Message::User {
+        text: loaded.definition.playtest.goal.clone(),
+    }];
+    let mut written = 0;
+    let mut last_turn = 0;
+    let outcome = play_turns(
+        client,
+        loaded,
+        &mut specs,
+        state,
+        started,
+        &mut messages,
+        &mut written,
+        &mut last_turn,
+    )
+    .await;
+    // Flush any tool results produced on the final turn, whatever ended the loop
+    // (submit_report, max_turns, max_tokens, deadline, or a model error on the next turn).
+    if last_turn > 0 && written < messages.len() {
+        state.transcript.write(&json!({
+            "turn": last_turn,
+            "new_messages": &messages[written..],
+        }));
+    }
+    outcome
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn play_turns(
+    client: &Client,
+    loaded: &Loaded,
+    specs: &mut Vec<ToolSpec>,
+    state: &mut State,
+    started: Instant,
+    messages: &mut Vec<Message>,
+    written: &mut usize,
+    last_turn: &mut u32,
 ) -> Outcome {
     let definition = &loaded.definition;
     let budget = &definition.budget;
@@ -281,10 +332,6 @@ async fn play(
         Ok(model) => model,
         Err(error) => return blocked(error),
     };
-    let mut messages = vec![Message::User {
-        text: definition.playtest.goal.clone(),
-    }];
-    let mut written = 0;
     let mut tokens: u64 = 0;
     for turn_number in 1..=budget.max_turns {
         if Instant::now() >= deadline {
@@ -295,7 +342,7 @@ async fn play(
         }
         let request = Request {
             system: &system,
-            messages: &messages,
+            messages,
             tools: specs,
         };
         let left = deadline.saturating_duration_since(Instant::now());
@@ -312,9 +359,10 @@ async fn play(
         // The transcript: what this request added to the conversation, then the answer.
         state.transcript.write(&json!({
             "turn": turn_number,
-            "new_messages": messages[written..],
+            "new_messages": &messages[*written..],
             "answer": turn,
         }));
+        *last_turn = turn_number;
         tokens += turn.usage.input_tokens.unwrap_or(0) + turn.usage.output_tokens.unwrap_or(0);
         state.turns.push(turn_usage(turn_number, &turn.usage));
         let Turn { text, calls, .. } = turn;
@@ -323,11 +371,12 @@ async fn play(
             calls: calls.clone(),
         });
         // The answer is in this turn's line; what follows it goes in the next.
-        written = messages.len();
+        *written = messages.len();
         if calls.is_empty() {
             return blocked("the model ended its turn without calling submit_report".into());
         }
         let mut reported = false;
+        let mut timed_out = false;
         for tool_call in calls {
             let (text, is_error) = if reported {
                 ("not run: the report was already submitted".to_owned(), true)
@@ -341,6 +390,7 @@ async fn play(
                     Err(problems) => (problems, true),
                 }
             } else if specs.iter().all(|spec| spec.name != tool_call.name) {
+                state.tool_calls += 1;
                 (
                     format!(
                         "{} isn't one of your tools; you have: {}",
@@ -351,15 +401,45 @@ async fn play(
                 )
             } else {
                 state.tool_calls += 1;
-                match tokio::time::timeout(
-                    CALL_TIMEOUT,
-                    call(client, &tool_call.name, tool_call.arguments.clone()),
-                )
-                .await
-                {
-                    Ok(Ok((ok, answer))) => (model_text(&answer), !ok),
-                    Ok(Err(error)) => (error, true),
-                    Err(_) => (format!("no answer in {} s", CALL_TIMEOUT.as_secs()), true),
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    timed_out = true;
+                    (
+                        format!("the time budget ran out ({} s)", budget.max_seconds),
+                        true,
+                    )
+                } else {
+                    let limit = CALL_TIMEOUT.min(left);
+                    match tokio::time::timeout(
+                        limit,
+                        call(client, &tool_call.name, tool_call.arguments.clone()),
+                    )
+                    .await
+                    {
+                        Ok(Ok((ok, answer))) => {
+                            if ok && tool_call.name == "enable_tools" {
+                                match fetch_specs(client, definition.tools.allow.as_deref()).await {
+                                    Ok(updated) => *specs = updated,
+                                    Err(error) => bevy::log::warn!(
+                                        "playtest: refreshing tools after enable_tools failed: {error}"
+                                    ),
+                                }
+                            }
+                            (model_text(&answer), !ok)
+                        }
+                        Ok(Err(error)) => (error, true),
+                        Err(_) => {
+                            if Instant::now() >= deadline {
+                                timed_out = true;
+                                (
+                                    format!("the time budget ran out ({} s)", budget.max_seconds),
+                                    true,
+                                )
+                            } else {
+                                (format!("no answer in {} s", limit.as_secs().max(1)), true)
+                            }
+                        }
+                    }
                 }
             };
             if is_error && tool_call.name != SUBMIT_REPORT && !reported {
@@ -371,12 +451,14 @@ async fn play(
                 text,
                 is_error,
             });
+            if timed_out {
+                return blocked(format!(
+                    "the time budget ran out ({} s)",
+                    budget.max_seconds
+                ));
+            }
         }
         if reported {
-            state.transcript.write(&json!({
-                "turn": turn_number,
-                "new_messages": messages[written..],
-            }));
             let verdict = state.report.as_ref().map_or("blocked", |report| {
                 report["verdict"].as_str().unwrap_or("blocked")
             });

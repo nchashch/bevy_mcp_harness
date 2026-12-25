@@ -2,7 +2,6 @@
 //! provider reported (ADR 0025 decision 6). The scripted model plays the definition's
 //! `[[model.script]]`; the rig-backed providers implement the same trait.
 
-use std::future::Future;
 use std::pin::Pin;
 
 use serde::Serialize;

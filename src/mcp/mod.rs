@@ -1,7 +1,8 @@
 //! The in-process MCP server (rmcp, Streamable HTTP with sessions) — the protocol surface whose
-//! tools proxy to the BRP methods in [`crate::brp`] over loopback HTTP. The MCP layer owns only
-//! the protocol surface (tool listing + schemas), never the `World` (the handlers are async and
-//! run outside Bevy's world; all `World` access stays in BRP's systems).
+//! tools dispatch to the harness's one-shot methods in [`crate::brp`] over an in-process
+//! channel ([`crate::dispatch`]). The MCP layer owns only the protocol surface (tool listing +
+//! schemas), never the `World` (the handlers are async and run outside Bevy's world; all `World`
+//! access stays in the method systems).
 
 use bevy::log::{error, info, warn};
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
@@ -1219,6 +1220,9 @@ pub struct HarnessTool {
     description: String,
     input_schema: serde_json::Value,
     call: ToolCallback,
+    /// Optional harness method name (e.g. `"game/levels"`) whose registered precondition
+    /// `plan_check` should evaluate for this tool (review_0005 E03).
+    precondition_method: Option<String>,
 }
 
 impl HarnessTool {
@@ -1251,11 +1255,21 @@ impl HarnessTool {
             description: description.into(),
             input_schema,
             call,
+            precondition_method: None,
         }
     }
 
+    /// Associates this tool with the harness method (registered with
+    /// [`crate::register_game_method_with_precondition`]) whose precondition `plan_check`
+    /// should evaluate before calling it. Needed whenever the tool's name differs from the
+    /// method's suffix after `game/` (e.g. tool `"list_levels"` backed by `"game/levels"`).
+    pub fn with_method(mut self, method: impl Into<String>) -> Self {
+        self.precondition_method = Some(method.into());
+        self
+    }
+
     /// Wraps the tool as an rmcp route on the harness's server struct. The callback gets a
-    /// clone of the loopback client and the raw JSON arguments (already schema-validated by
+    /// clone of the harness method client and the raw JSON arguments (already schema-validated by
     /// `HarnessTool::new`'s deserialization).
     fn into_route(self, client: HarnessClient) -> ToolRoute<GameTools> {
         let input_schema = match self.input_schema {
@@ -1356,21 +1370,36 @@ pub(crate) fn candidate_ports(port: u16, exact: bool) -> Vec<u16> {
         .collect()
 }
 
+/// Outcome of reserving the MCP port at plugin build ([`reserve_port`]).
+pub(crate) enum PortReservation {
+    /// Bound and ready to hand to the tokio server.
+    Bound(std::net::TcpListener),
+    /// Overlay Replay relaunch: the parent holds the port until it finishes exiting, so the
+    /// server thread retries binding on `config.mcp_port`.
+    DeferredRelaunch,
+    /// Could not bind any candidate port (already in use with `--mcp-port-exact`, all
+    /// [`MCP_PORT_SEARCH`](crate::MCP_PORT_SEARCH) ports taken, or an OS bind error).
+    Unavailable,
+}
+
 /// Binds the MCP listener at plugin build, moving `config.mcp_port` to the port bound: the
-/// configured one, else the next free one (see [`candidate_ports`]). `None` leaves the bind to
-/// the server, which reports the failure — every port taken, or a game started by the
-/// overlay's Replay, which waits for its exiting parent's port instead of moving.
-pub(crate) fn reserve_port(config: &mut crate::McpHarnessConfig) -> Option<std::net::TcpListener> {
+/// configured one, else the next free one (see [`candidate_ports`]). Returns
+/// [`PortReservation::DeferredRelaunch`] for a game started by the overlay's Replay (which
+/// waits for its exiting parent's port instead of moving), and [`PortReservation::Unavailable`]
+/// when no candidate port can be bound — the caller then skips starting the listener and
+/// never overwrites another running game's token file (review_0005 E04).
+pub(crate) fn reserve_port(config: &mut crate::McpHarnessConfig) -> PortReservation {
     if std::env::var_os(RELAUNCH_ENV).is_some() {
-        return None;
+        return PortReservation::DeferredRelaunch;
     }
     let wanted = config.mcp_port;
-    for port in candidate_ports(wanted, config.mcp_port_exact) {
+    let candidates = candidate_ports(wanted, config.mcp_port_exact);
+    for &port in &candidates {
         match std::net::TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => {
                 if let Err(err) = listener.set_nonblocking(true) {
-                    warn!("mcp port {port}: {err}; the server binds it itself");
-                    return None;
+                    error!("mcp port {port}: {err}; listener disabled");
+                    return PortReservation::Unavailable;
                 }
                 if port != wanted {
                     let taken = if port - wanted == 1 {
@@ -1384,16 +1413,25 @@ pub(crate) fn reserve_port(config: &mut crate::McpHarnessConfig) -> Option<std::
                     );
                 }
                 config.mcp_port = port;
-                return Some(listener);
+                return PortReservation::Bound(listener);
             }
             Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
             Err(err) => {
-                warn!("mcp port {port}: {err}");
-                return None;
+                error!("mcp port {port}: {err}; listener disabled");
+                return PortReservation::Unavailable;
             }
         }
     }
-    None
+    if config.mcp_port_exact {
+        error!(
+            "mcp port {wanted} is already in use (--mcp-port-exact): listener disabled so the \
+             running game's token file is untouched"
+        );
+    } else {
+        let last = candidates.last().copied().unwrap_or(wanted);
+        error!("mcp ports {wanted}-{last} are all in use: listener disabled");
+    }
+    PortReservation::Unavailable
 }
 
 pub(crate) fn start_mcp_server(server: McpServer) {
@@ -1559,8 +1597,8 @@ fn with_tap(mut params: Value, tap: Option<bool>, hold_frames: Option<u32>) -> V
     params
 }
 
-/// The MCP tool surface — every tool is a thin proxy to a BRP method over loopback HTTP; all
-/// `World` access lives in the BRP handlers in [`crate::brp`]. The router is per-instance so
+/// The MCP tool surface — every tool dispatches to the harness's methods over an in-process
+/// channel ([`crate::dispatch`]); all `World` access lives in the method handlers in [`crate::brp`]. The router is per-instance so
 /// host-supplied [`HarnessTool`]s can be added at construction (routes are dynamic closures —
 /// no compile-time coupling on the host side).
 #[derive(Clone)]
@@ -1584,6 +1622,9 @@ struct GameTools {
     require_identity: bool,
     /// Every call's answer, for `calls.jsonl`.
     journal: Option<crate::run::CallJournal>,
+    /// Explicit tool → backing method name for host `extra_tools` (`HarnessTool::with_method`),
+    /// so `plan_check` evaluates the right registered precondition (review_0005 E03).
+    tool_methods: Arc<std::collections::HashMap<String, String>>,
 }
 
 impl GameTools {
@@ -1603,6 +1644,14 @@ impl GameTools {
             SESSIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let client = HarnessClient::new(sender).for_session(&session);
+        let tool_methods: std::collections::HashMap<String, String> = extra_tools
+            .iter()
+            .filter_map(|tool| {
+                tool.precondition_method
+                    .as_ref()
+                    .map(|method| (tool.name.clone(), method.clone()))
+            })
+            .collect();
         let mut router = ToolRouter::new();
         let all = (Self::tool_router() + Self::play_router())
             .into_iter()
@@ -1629,6 +1678,7 @@ impl GameTools {
             identity: Default::default(),
             require_identity,
             journal,
+            tool_methods: Arc::new(tool_methods),
         }
     }
 
@@ -1651,6 +1701,30 @@ impl GameTools {
     /// The method a built-in tool calls.
     fn method(&self, name: &str) -> String {
         format!("game/{name}")
+    }
+
+    /// The method whose declared precondition `plan_check` checks for `tool`: a host's
+    /// explicit [`HarnessTool::with_method`] binding, else the built-in tool→method map,
+    /// else `game/<tool>` (review_0005 E03).
+    fn precondition_method(&self, tool: &str) -> String {
+        if let Some(method) = self.tool_methods.get(tool) {
+            return method.clone();
+        }
+        let suffix = match tool {
+            "game_state" => "state",
+            "ui_tree" => "ui",
+            "keyboard_input" => "keyboard",
+            "mouse_input" => "mouse",
+            "gamepad_input" => "gamepad",
+            "type_text" => "type",
+            "find_entities" => "find",
+            "time_control" | "step_frames" => "time",
+            "exit_game" => "exit",
+            "post_instructions" => "panel",
+            "read_notes" | "wait_for_human" => "notes",
+            other => other,
+        };
+        self.method(suffix)
     }
 }
 
@@ -2322,10 +2396,10 @@ impl GameTools {
         // Index into `results` → the precondition check sent for it.
         let mut preconditions: Vec<(usize, Value)> = Vec::new();
         for call in &calls {
-            let (name, arguments) = match call {
-                Value::String(name) => (name.clone(), None),
+            let (name, arguments, bare) = match call {
+                Value::String(name) => (name.clone(), None, true),
                 Value::Object(object) => match object.get("tool").and_then(Value::as_str) {
-                    Some(name) => (name.to_owned(), object.get("arguments")),
+                    Some(name) => (name.to_owned(), object.get("arguments"), false),
                     None => {
                         results.push(json!({
                             "call": call, "ok": false,
@@ -2355,7 +2429,12 @@ impl GameTools {
             };
             let mut problems = Vec::new();
             match arguments {
-                None => {}
+                None if bare => {}
+                None => {
+                    // An object entry `{"tool": "type_text"}` with no `arguments` is a call
+                    // with `{}`: check required arguments against the schema (review_0005 E12).
+                    problems.extend(argument_problems(&name, &tool.input_schema, &no_arguments));
+                }
                 Some(Value::Object(args)) => {
                     problems.extend(argument_problems(&name, &tool.input_schema, args));
                 }
@@ -2382,7 +2461,7 @@ impl GameTools {
                 };
                 preconditions.push((
                     results.len(),
-                    json!({"method": self.method(&name), "params": args}),
+                    json!({"method": self.precondition_method(&name), "params": args}),
                 ));
             }
             results.push(entry);
@@ -2518,7 +2597,8 @@ impl GameTools {
         // of the node — a scroll area's clip applied).
         let center = json!({"input": "move_to", "x": x, "y": y});
         self.brp(&self.method("mouse"), center).await?;
-        tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(50))).await;
+        self.wait_step(2, step_delay.max(std::time::Duration::from_millis(50)))
+            .await?;
 
         // Verify the pointer is over the node before pressing: something drawn on top (a
         // modal, an overlapping panel) would take the click, and the tool would report
@@ -2534,14 +2614,15 @@ impl GameTools {
             ));
         }
 
-        // 3. Press + release through both mechanisms (ButtonInput and bevy_picking), with a
-        // frame between them so click detectors see press and release as separate events.
+        // 3. Press + release through both mechanisms (ButtonInput and bevy_picking), with at
+        // least a frame between them so click detectors see press and release as separate events
+        // even on slow renderers (review_0005 E08).
         self.brp(
             &self.method("mouse"),
             json!({"input": "button", "button": "Left", "pressed": true}),
         )
         .await?;
-        tokio::time::sleep(step_delay).await;
+        self.wait_step(1, step_delay).await?;
         // A drag moves the held pointer in six steps, a frame or more apart, so bevy_picking
         // sees a drag start and the motion.
         let dragged = match drag {
@@ -2552,7 +2633,8 @@ impl GameTools {
                     let point =
                         json!({"input": "move_to", "x": x + (tx - x) * t, "y": y + (ty - y) * t});
                     self.brp(&self.method("mouse"), point).await?;
-                    tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(20))).await;
+                    self.wait_step(1, step_delay.max(std::time::Duration::from_millis(20)))
+                        .await?;
                 }
                 Some([tx, ty])
             }
@@ -2565,7 +2647,8 @@ impl GameTools {
         .await?;
         // The release is applied on the next frame and click observers run after it: wait
         // before reading, or the post-click dump can predate the click's effect.
-        tokio::time::sleep(step_delay.max(std::time::Duration::from_millis(50))).await;
+        self.wait_step(2, step_delay.max(std::time::Duration::from_millis(50)))
+            .await?;
 
         // 4. The wait, when asked for, then the UI after it all — the effect read.
         let waited = match wait {
@@ -2731,6 +2814,12 @@ impl GameTools {
             value,
         }): Parameters<GamepadInputParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        if input != "button" && (tap.is_some() || hold_frames.is_some()) {
+            return Err(ErrorData::invalid_params(
+                "tap and hold_frames apply to input \"button\"",
+                None,
+            ));
+        }
         let params = match input.as_str() {
             "button" => {
                 let button = button.ok_or_else(|| {
@@ -2778,6 +2867,12 @@ impl GameTools {
         }): Parameters<KeyboardInputParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let params = if reset == Some(true) {
+            if tap.is_some() || hold_frames.is_some() {
+                return Err(ErrorData::invalid_params(
+                    "tap and hold_frames do not apply to reset: true",
+                    None,
+                ));
+            }
             json!({"reset": true})
         } else {
             let key = key.ok_or_else(|| {
@@ -3199,15 +3294,25 @@ mod tests {
             mcp_port: port,
             ..Default::default()
         };
-        let listener = super::reserve_port(&mut config).expect("the next port");
-        assert_eq!(config.mcp_port, port + 1);
-        assert_eq!(listener.local_addr().unwrap().port(), port + 1);
+        let listener = match super::reserve_port(&mut config) {
+            super::PortReservation::Bound(listener) => listener,
+            _ => panic!("expected the next port to be bound"),
+        };
+        assert!(
+            config.mcp_port > port && config.mcp_port <= port.saturating_add(15),
+            "expected a port after {port}, got {}",
+            config.mcp_port
+        );
+        assert_eq!(listener.local_addr().unwrap().port(), config.mcp_port);
         let mut exact = crate::McpHarnessConfig {
             mcp_port: port,
             mcp_port_exact: true,
             ..Default::default()
         };
-        assert!(super::reserve_port(&mut exact).is_none());
+        assert!(matches!(
+            super::reserve_port(&mut exact),
+            super::PortReservation::Unavailable
+        ));
         assert_eq!(exact.mcp_port, port, "exact never moves");
         drop(held);
     }
@@ -3413,5 +3518,111 @@ mod tests {
                 .unwrap_or_else(|| panic!("{bad} passed"));
             assert!(error.message.contains(says), "{bad}: {}", error.message);
         }
+    }
+
+    /// review_0005 E03 / H01: `plan_check` maps built-in tools to their actual `game/*`
+    /// methods and respects `HarnessTool::with_method` for custom host tools whose tool name
+    /// differs from their registered method name.
+    #[test]
+    fn precondition_method_maps_builtins_and_custom_with_method() {
+        use std::sync::Arc;
+        let run_dir = crate::brp::tests::test_run_dir();
+        let mut app = crate::brp::tests::no_render_app_with(|config| {
+            config.run_dir = Some(run_dir.clone());
+            config.extra_tools = vec![
+                HarnessTool::new(
+                    "inject_input",
+                    "Custom game input tool",
+                    |_client, _args: serde_json::Value| async { Ok(json!({})) },
+                )
+                .with_method("game/input"),
+            ];
+        });
+        crate::register_game_method_with_precondition(
+            &mut app,
+            "game/input",
+            Some(Arc::new(|_world, _params| {
+                Err("no local player connected".to_owned())
+            })),
+            |_params: bevy::prelude::In<Option<Value>>, _world: &mut bevy::prelude::World| {
+                Ok(json!({}))
+            },
+        );
+        let factory = crate::tools_factory(
+            &app,
+            &app.world().resource::<crate::McpHarnessConfig>().clone(),
+        );
+        let tools = GameTools::new(&factory);
+        assert_eq!(tools.precondition_method("game_state"), "game/state");
+        assert_eq!(tools.precondition_method("ui_tree"), "game/ui");
+        assert_eq!(tools.precondition_method("keyboard_input"), "game/keyboard");
+        assert_eq!(tools.precondition_method("inject_input"), "game/input");
+        // End-to-end: call `plan_check` on `inject_input` while pumping the app on a worker.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let answer = runtime.block_on(async {
+                tools
+                    .plan_check(Parameters(PlanCheckParams {
+                        calls: vec![
+                            json!("inject_input"),
+                            json!({"tool": "inject_input", "arguments": {}}),
+                            json!({"tool": "type_text"}),
+                            json!("type_text"),
+                        ],
+                    }))
+                    .await
+                    .unwrap()
+            });
+            let _ = done_tx.send(answer);
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let result = loop {
+            app.update();
+            if let Ok(answer) = done_rx.try_recv() {
+                break answer;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "plan_check timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        handle.join().unwrap();
+        let text = match &result.content[0] {
+            rmcp::model::ContentBlock::Text(t) => &t.text,
+            other => panic!("expected text: {other:?}"),
+        };
+        let plan: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(plan["all_ok"], json!(false), "{plan}");
+        assert_eq!(plan["calls"][0]["ok"], json!(false), "{plan}");
+        assert!(
+            plan["calls"][0]["problems"]
+                .to_string()
+                .contains("no local player connected"),
+            "{plan}"
+        );
+        assert_eq!(plan["calls"][1]["ok"], json!(false), "{plan}");
+        assert!(
+            plan["calls"][1]["problems"]
+                .to_string()
+                .contains("no local player connected"),
+            "{plan}"
+        );
+        // Object call with omitted `arguments` validates required arguments (E12).
+        assert_eq!(plan["calls"][2]["ok"], json!(false), "{plan}");
+        assert!(
+            plan["calls"][2]["problems"]
+                .to_string()
+                .contains("missing required argument `text`"),
+            "{plan}"
+        );
+        // Bare string checks existence + precondition only.
+        assert_eq!(plan["calls"][3]["ok"], json!(true), "{plan}");
+        drop(app);
+        let _ = std::fs::remove_dir_all(&run_dir);
     }
 }

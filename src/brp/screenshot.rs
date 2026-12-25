@@ -181,6 +181,22 @@ fn record_capture(world: &mut World, path: &Path) {
         "components": components,
         "hierarchy": hierarchy,
     });
+    // Collect set-of-marks on the capture frame itself (not at request time), so deferred
+    // captures' marks match the frame the GPU actually drew (review_0005 E12).
+    let marks_camera = world
+        .get_resource::<LastCaptureParams>()
+        .filter(|last| last.path == path && last.wants_marks)
+        .map(|last| last.marks_camera);
+    if let Some(camera) = marks_camera {
+        let (marks, table) = collect_marks(world, camera);
+        if let Some(mut last) = world.get_resource_mut::<LastCaptureParams>()
+            && last.path == path
+        {
+            last.marks = marks;
+            last.marks_table = Some(json!(table));
+            last.wants_marks = false;
+        }
+    }
     let mut records = world.get_resource_or_init::<CaptureRecords>();
     records.0.retain(|(recorded, _)| recorded != path);
     records.0.push_back((path.to_owned(), record));
@@ -277,6 +293,18 @@ pub(crate) struct CaptureInFlight {
     view: String,
 }
 
+#[cfg(test)]
+impl CaptureInFlight {
+    /// A capture in flight started on `since_frame`, for unit tests.
+    pub(crate) fn for_test_at(path: PathBuf, since_frame: u32) -> Self {
+        Self {
+            path,
+            since_frame,
+            view: "plain".to_owned(),
+        }
+    }
+}
+
 #[cfg(all(test, feature = "overlay"))]
 impl CaptureInFlight {
     /// A plain capture in flight, for tests of what hides during one.
@@ -309,6 +337,26 @@ fn finish_in_flight(path: PathBuf) -> impl FnMut(On<ScreenshotCaptured>, Command
             }
         });
     }
+}
+
+/// Removes a [`CaptureInFlight`] that never completed after [`MAX_IN_FLIGHT_FRAMES`] (and
+/// undoes its camera capture, if any), so the capture curtain cannot stay blacked out forever
+/// when no subsequent capture request arrives (review_0005 E12).
+pub(crate) fn expire_stale_in_flight(world: &mut World) -> bool {
+    let stale = world.get_resource::<CaptureInFlight>().and_then(|in_flight| {
+        let age = frame_now(world).wrapping_sub(in_flight.since_frame);
+        (age >= MAX_IN_FLIGHT_FRAMES).then(|| (in_flight.path.clone(), age))
+    });
+    let Some((path, age)) = stale else {
+        return false;
+    };
+    warn!(
+        "screenshot: {} never completed after {age} frames; clearing in-flight state",
+        path.display()
+    );
+    undo_camera_capture(world);
+    world.remove_resource::<CaptureInFlight>();
+    true
 }
 
 /// The error for a request made while [`CaptureInFlight`] holds a capture (`None`: free, or
@@ -363,6 +411,16 @@ pub(crate) fn screenshot_precondition(
         return Err(
             "no rendering enabled (no_render): screenshots are unavailable; use ui_tree for \
              on-screen content and game_state for ground truth"
+                .to_owned(),
+        );
+    }
+    if world
+        .get_resource::<crate::RenderAvailable>()
+        .is_some_and(|available| !available.0)
+    {
+        return Err(
+            "no rendering enabled (RenderPlugin not installed): screenshots are unavailable; \
+             use ui_tree for on-screen content and game_state for ground truth"
                 .to_owned(),
         );
     }
@@ -470,6 +528,15 @@ pub(crate) fn screenshot_start_method(
              ui_tree for on-screen content and game_state for ground truth",
         ));
     }
+    if world
+        .get_resource::<crate::RenderAvailable>()
+        .is_some_and(|available| !available.0)
+    {
+        return Err(MethodError::internal(
+            "no rendering enabled (RenderPlugin not installed): screenshots are unavailable; use \
+             ui_tree for on-screen content and game_state for ground truth",
+        ));
+    }
     // Everything is validated before the world is touched: a rejected request changes nothing.
     let params: ScreenshotParams = parse_params(params.0)?;
     let (crop, max_dimension) = params.view();
@@ -503,19 +570,17 @@ pub(crate) fn screenshot_start_method(
     };
 
     let path = next_screenshot_path(&dir, params.label.as_deref());
-    // Persist the encode geometry for the poll handler (see [`LastCaptureParams`]).
-    let (marks, marks_table) = if params.marks == Some(true) {
-        let (marks, table) = collect_marks(world, capture_camera);
-        (marks, Some(json!(table)))
-    } else {
-        (Vec::new(), None)
-    };
+    // Persist the encode geometry for the poll handler (see [`LastCaptureParams`]). Marks are
+    // collected in `record_capture` on the frame the capture actually spawns so deferred
+    // captures stay aligned with moving entities (review_0005 E12).
     world.insert_resource(LastCaptureParams {
         path: path.clone(),
         crop,
         max_dimension,
-        marks,
-        marks_table,
+        wants_marks: params.marks == Some(true),
+        marks_camera: capture_camera,
+        marks: Vec::new(),
+        marks_table: None,
     });
     // The accessibility option: a debug view's frames go to an image, the window goes black.
     super::curtain::raise_for(world, &debug_view.name());
@@ -867,6 +932,9 @@ pub(crate) struct LastCaptureParams {
     pub(crate) path: PathBuf,
     pub(crate) crop: Option<[u32; 4]>,
     pub(crate) max_dimension: Option<u32>,
+    /// Collect marks in `record_capture` when this capture actually spawns (review_0005 E12).
+    pub(crate) wants_marks: bool,
+    pub(crate) marks_camera: Option<Entity>,
     /// Boxes to draw on the served view (`marks: true`), in capture pixels.
     pub(crate) marks: Vec<Mark>,
     /// The poll's `marks` table.
@@ -910,7 +978,6 @@ pub(crate) fn abort_request(world: &mut World) {
 }
 
 /// [`restore_camera_order`]'s work from `&mut World`, for a capture that will never complete.
-#[cfg(any(feature = "render_debug", physics_view))]
 pub(crate) fn undo_camera_capture(world: &mut World) {
     let Some(restore) = world.remove_resource::<CameraCaptureRestore>() else {
         return;

@@ -2078,7 +2078,11 @@ fn annotate_until_ready(
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
     let started = super::annotate_method(In(Some(params)), world).map_err(|err| err.message)?;
-    for _ in 0..600 {
+    // Generous wall-clock budget: in a combined test binary where overlay tests initialize
+    // `AsyncComputeTaskPool`, debug-mode `resvg` + system font loading under parallel test
+    // load can take more than a few seconds (review_0005 E13).
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
         let polled = super::annotate_get_method(In(Some(json!({"path": started["path"]}))), world)
             .map_err(|err| err.message)?;
         if polled["ready"] == json!(true) {
@@ -3218,4 +3222,224 @@ fn entity_ids_read_the_display_form() {
             "{bad}"
         );
     }
+}
+
+/// review_0005 E10: resetting a device cancels any pending tap releases queued for it so a
+/// fresh press afterwards is not prematurely released by the stale tap.
+#[test]
+fn reset_cancels_pending_taps() {
+    let mut app = no_render_app();
+    app.update();
+    // Queue a long keyboard tap, reset keyboard, then press the same key normally.
+    crate::dispatch::run(
+        app.world_mut(),
+        "game/keyboard",
+        Some(json!({"key": "KeyW", "tap": true, "hold_frames": 5})),
+    )
+    .unwrap();
+    app.update();
+    assert!(
+        !app.world().resource::<super::PendingTaps>().is_empty(),
+        "tap queued"
+    );
+    crate::dispatch::run(
+        app.world_mut(),
+        "game/keyboard",
+        Some(json!({"reset": true})),
+    )
+    .unwrap();
+    assert!(
+        app.world().resource::<super::PendingTaps>().is_empty(),
+        "keyboard reset cancels pending keyboard taps"
+    );
+    // Reject tap/hold_frames on keyboard reset.
+    assert!(
+        crate::dispatch::run(
+            app.world_mut(),
+            "game/keyboard",
+            Some(json!({"reset": true, "tap": true})),
+        )
+        .is_err()
+    );
+    // Fresh press must remain held past the old tap's hold_frames.
+    crate::dispatch::run(
+        app.world_mut(),
+        "game/keyboard",
+        Some(json!({"key": "KeyW", "pressed": true})),
+    )
+    .unwrap();
+    for _ in 0..8 {
+        app.update();
+    }
+    assert!(
+        app.world()
+            .resource::<ButtonInput<KeyCode>>()
+            .pressed(KeyCode::KeyW),
+        "fresh KeyW press was prematurely released by cancelled tap"
+    );
+
+    // Same for mouse and gamepad resets.
+    crate::dispatch::run(
+        app.world_mut(),
+        "game/mouse",
+        Some(json!({"input": "button", "button": "Left", "tap": true, "hold_frames": 5})),
+    )
+    .unwrap();
+    app.update();
+    crate::dispatch::run(
+        app.world_mut(),
+        "game/mouse",
+        Some(json!({"input": "reset"})),
+    )
+    .unwrap();
+    assert!(app.world().resource::<super::PendingTaps>().is_empty());
+
+    crate::dispatch::run(
+        app.world_mut(),
+        "game/gamepad",
+        Some(json!({"input": "button", "button": "South", "tap": true, "hold_frames": 5})),
+    )
+    .unwrap();
+    app.update();
+    crate::dispatch::run(
+        app.world_mut(),
+        "game/gamepad",
+        Some(json!({"input": "reset"})),
+    )
+    .unwrap();
+    assert!(app.world().resource::<super::PendingTaps>().is_empty());
+}
+
+/// review_0005 E12: `find_method` and `inspect_method` return a clean error rather than
+/// panicking on a world without `AppTypeRegistry`.
+#[test]
+fn find_and_inspect_return_errors_without_type_registry() {
+    let mut world = World::new();
+    let entity = world.spawn_empty().id();
+    let find_err = super::find_method(In(Some(json!({}))), &mut world).unwrap_err();
+    assert!(
+        find_err.message.contains("AppTypeRegistry"),
+        "{}",
+        find_err.message
+    );
+    let inspect_err = super::inspect_method(
+        In(Some(json!({"entity": entity.to_bits()}))),
+        &mut world,
+    )
+    .unwrap_err();
+    assert!(
+        inspect_err.message.contains("AppTypeRegistry"),
+        "{}",
+        inspect_err.message
+    );
+}
+
+/// review_0005 E12: `curtain::lower_when_idle` expires a stalled `CaptureInFlight` past
+/// `MAX_IN_FLIGHT_FRAMES` so a windowed blackout curtain cannot stay black forever if a
+/// screenshot observer never fires.
+#[test]
+fn curtain_expires_stale_in_flight_capture() {
+    let (mut world, dir) = capture_world("curtain-expire");
+    // Windowed mode (no offscreen CaptureTarget): curtain raises for debug views.
+    world.remove_resource::<crate::headless::CaptureTarget>();
+    world.init_resource::<Assets<Image>>();
+    world.insert_resource(bevy::diagnostic::FrameCount(1));
+    world.insert_resource(super::curtain::CaptureBlackout(true));
+    let _window = world
+        .spawn((
+            bevy::window::Window::default(),
+            bevy::window::PrimaryWindow,
+        ))
+        .id();
+    let cam = world.spawn((Camera2d, bevy::camera::RenderTarget::default())).id();
+    super::curtain::raise_for(&mut world, "depth");
+    assert!(
+        world.contains_resource::<super::curtain::Curtain>(),
+        "curtain raised"
+    );
+    world.insert_resource(super::CaptureInFlight::for_test_at(
+        dir.join("stalled.png"),
+        1,
+    ));
+    // Still fresh: curtain stays up.
+    world.resource_mut::<bevy::diagnostic::FrameCount>().0 = 10;
+    super::curtain::lower_when_idle(&mut world);
+    assert!(world.contains_resource::<super::CaptureInFlight>());
+    assert!(world.contains_resource::<super::curtain::Curtain>());
+
+    // Past MAX_IN_FLIGHT_FRAMES: stale capture expires and curtain lowers after GRACE_FRAMES.
+    world.resource_mut::<bevy::diagnostic::FrameCount>().0 = 1 + super::MAX_IN_FLIGHT_FRAMES + 1;
+    for _ in 0..=super::curtain::GRACE_FRAMES {
+        super::curtain::lower_when_idle(&mut world);
+    }
+    assert!(
+        !world.contains_resource::<super::CaptureInFlight>(),
+        "stale CaptureInFlight expired"
+    );
+    assert!(
+        !world.contains_resource::<super::curtain::Curtain>(),
+        "curtain lowered once stale capture expired"
+    );
+    assert!(
+        matches!(
+            world.get::<bevy::camera::RenderTarget>(cam),
+            Some(bevy::camera::RenderTarget::Window(
+                bevy::window::WindowRef::Primary
+            ))
+        ),
+        "window camera restored"
+    );
+}
+
+/// review_0005 E12: deferred captures (waiting for pipeline warm-up) collect `marks` on the
+/// capture frame, not the request frame, matching `record_capture`.
+#[test]
+fn deferred_capture_collects_marks_on_capture_frame() {
+    let (mut world, _dir) = capture_world("deferred-marks");
+    projection_camera(&mut world);
+    let mover = aabb_entity(
+        &mut world,
+        "mover",
+        Vec3::new(0.0, 0.0, -10.0),
+        Vec3::ZERO,
+        1.0,
+    );
+    // Simulate pipelines still compiling so the plain capture is deferred.
+    let pending = super::PendingPipelines::default();
+    pending
+        .waiting
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    pending.rendered.store(
+        super::RENDER_STARTUP_FRAMES,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    world.insert_resource(pending.clone());
+
+    let _path = start_capture(&mut world, json!({"marks": true})).unwrap();
+    assert!(
+        world.contains_resource::<super::PendingPlainCapture>(),
+        "capture deferred while pipelines compile"
+    );
+    assert!(
+        world.resource::<super::LastCaptureParams>().marks.is_empty(),
+        "marks not collected yet on request frame"
+    );
+
+    // Move the entity before the capture actually fires.
+    *world.get_mut::<GlobalTransform>(mover).unwrap() =
+        GlobalTransform::from_translation(Vec3::new(4.0, 0.0, -10.0));
+    let expected = visible_entities(&mut world);
+    let expected_box = expected[0].2.map(|v| v as f32);
+
+    // Finish pipeline warm-up and run the deferred capture runner.
+    pending
+        .waiting
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    super::plain_capture_runner(&mut world);
+    let marks = &world.resource::<super::LastCaptureParams>().marks;
+    assert_eq!(marks.len(), 1);
+    assert_eq!(
+        marks[0].rect, expected_box,
+        "marks reflect capture-frame position, not request-frame position"
+    );
 }

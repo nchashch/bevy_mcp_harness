@@ -212,3 +212,146 @@ fn a_definition_that_cant_be_read_ends_the_game_blocked() {
     let _ = std::fs::remove_dir_all(&run_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// review_0005 E05: calling `enable_tools` refreshes the runner's `specs` so newly enabled
+/// tools work on the very next turn, and `tools.allow` accepts `"submit_report"`.
+#[test]
+fn enable_tools_refreshes_specs_and_allows_submit_report_in_allow() {
+    let dir = std::env::temp_dir().join(format!(
+        "bevy_mcp_harness-agent-enable-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let definition = dir.join("enable_and_find.toml");
+    std::fs::write(
+        &definition,
+        r#"[playtest]
+name = "enable-and-find"
+goal = "Enable world tools and call find_entities."
+
+[model]
+provider = "scripted"
+model = "scripted"
+
+[[model.script]]
+calls = [{ tool = "enable_tools", arguments = { groups = ["world"] } }]
+
+[[model.script]]
+calls = [{ tool = "find_entities", arguments = { limit = 2 } }]
+
+[[model.script]]
+calls = [{ tool = "submit_report", arguments = { verdict = "pass", summary = "find_entities ran" } }]
+"#,
+    )
+    .unwrap();
+    let (code, run_dir) = play(&definition);
+    assert_eq!(code, Some(0), "run dir: {}", run_dir.display());
+    let agent = read_json(&run_dir.join("agent/agent.json"));
+    assert_eq!(agent["tool_calls"], json!(2), "{agent}");
+    assert_eq!(agent["tool_errors"], json!(0), "{agent}");
+    assert_eq!(agent["verdict"], json!("pass"), "{agent}");
+
+    // Also check `tools.allow` accepting `"submit_report"`.
+    let allow_def = dir.join("allow_submit.toml");
+    std::fs::write(
+        &allow_def,
+        r#"[playtest]
+name = "allow-submit"
+goal = "Submit immediately."
+
+[tools]
+allow = ["game_state", "submit_report"]
+
+[model]
+provider = "scripted"
+model = "scripted"
+
+[[model.script]]
+calls = [{ tool = "submit_report", arguments = { verdict = "pass", summary = "allowed" } }]
+"#,
+    )
+    .unwrap();
+    let (code2, run_dir2) = play(&allow_def);
+    assert_eq!(code2, Some(0), "run dir: {}", run_dir2.display());
+    let _ = std::fs::remove_dir_all(&run_dir);
+    let _ = std::fs::remove_dir_all(&run_dir2);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// review_0005 E05: when `connect()` fails (e.g. unknown group in `tools.enable_groups`), the
+/// runner still exits the headless game with code 2 instead of hanging forever.
+#[test]
+fn connect_failure_exits_headless_game_blocked() {
+    let dir = std::env::temp_dir().join(format!(
+        "bevy_mcp_harness-agent-connect-fail-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let definition = dir.join("bad_group.toml");
+    std::fs::write(
+        &definition,
+        r#"[playtest]
+name = "bad-group"
+goal = "Fail in connect()."
+
+[tools]
+enable_groups = ["nonexistent_group"]
+
+[model]
+provider = "scripted"
+model = "scripted"
+
+[[model.script]]
+calls = [{ tool = "game_state", arguments = {} }]
+"#,
+    )
+    .unwrap();
+    let (code, run_dir) = play(&definition);
+    assert_eq!(code, Some(2), "connect() error must exit blocked (code 2)");
+    let report = read_json(&run_dir.join("agent/report.json"));
+    assert_eq!(report["verdict"], json!("blocked"), "{report}");
+    let _ = std::fs::remove_dir_all(&run_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// review_0005 E05: when `max_turns` runs out before `submit_report`, the final turn's tool
+/// results are still flushed to `agent/transcript.jsonl`.
+#[test]
+fn budget_exhaustion_flushes_final_turn_tool_results() {
+    let dir = std::env::temp_dir().join(format!(
+        "bevy_mcp_harness-agent-flush-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let definition = dir.join("budget_flush.toml");
+    std::fs::write(
+        &definition,
+        r#"[playtest]
+name = "budget-flush"
+goal = "Run one tool and hit max_turns."
+
+[budget]
+max_turns = 1
+
+[model]
+provider = "scripted"
+model = "scripted"
+
+[[model.script]]
+calls = [{ tool = "game_state", arguments = {} }]
+"#,
+    )
+    .unwrap();
+    let (code, run_dir) = play(&definition);
+    assert_eq!(code, Some(2));
+    let transcript = std::fs::read_to_string(run_dir.join("agent/transcript.jsonl")).unwrap();
+    let lines: Vec<Value> = transcript
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 2, "turn 1 answer + flushed tool result: {transcript}");
+    assert_eq!(lines[1]["new_messages"][0]["role"], json!("tool"), "{transcript}");
+    assert_eq!(lines[1]["new_messages"][0]["name"], json!("game_state"), "{transcript}");
+    let _ = std::fs::remove_dir_all(&run_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}

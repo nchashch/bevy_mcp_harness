@@ -125,7 +125,10 @@ pub(crate) fn find_method(
         .name_contains
         .as_deref()
         .map(|n| n.trim().to_lowercase());
-    let registry = world.resource::<AppTypeRegistry>().clone();
+    let registry = world
+        .get_resource::<AppTypeRegistry>()
+        .ok_or_else(|| MethodError::internal("no AppTypeRegistry in this world"))?
+        .clone();
     let registry = registry.read();
     let required: Vec<std::any::TypeId> = params
         .with
@@ -268,7 +271,10 @@ pub(crate) fn inspect_method(
         component: None,
         ..params
     };
-    let registry = world.resource::<AppTypeRegistry>().clone();
+    let registry = world
+        .get_resource::<AppTypeRegistry>()
+        .ok_or_else(|| MethodError::internal("no AppTypeRegistry in this world"))?
+        .clone();
     let registry = registry.read();
     match (params.entity, params.resource) {
         (Some(_), Some(_)) => Err(invalid_params("pass entity or resource, not both")),
@@ -360,7 +366,8 @@ fn inspect_entity(
             .map(short_name)
             .collect();
         return Err(invalid_params(format!(
-            "entity {entity} has no {missing:?}"
+            "entity {} has no {missing:?}",
+            super::entity_label(entity)
         )));
     }
     let total = entity_ref.archetype().component_count();

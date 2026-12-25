@@ -739,8 +739,10 @@ impl GameTools {
                 json!({"input": "move_to", "x": x, "y": y}),
             )
             .await?;
-            // Picking updates the hover map on the next frames.
-            tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+            // Picking updates the hover map on the next frames (wait by updates so slow
+            // renderers don't check hover before the move lands — review_0005 E08).
+            self.wait_step(2, std::time::Duration::from_millis(80))
+                .await?;
             if skip_hover_check == Some(true) {
                 clicked_at = Some([x, y]);
                 break;
@@ -784,9 +786,11 @@ impl GameTools {
         let press =
             |pressed: bool| json!({"input": "button", "button": button, "pressed": pressed});
         self.brp(&self.method("mouse"), press(true)).await?;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        self.wait_step(1, std::time::Duration::from_millis(50))
+            .await?;
         self.brp(&self.method("mouse"), press(false)).await?;
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        self.wait_step(2, std::time::Duration::from_millis(50))
+            .await?;
         let state = self.brp(&self.method("state"), json!({})).await?;
         Self::text_result(json!({"clicked": true, "entity": target, "at": [x, y], "state": state}))
     }
@@ -932,18 +936,21 @@ impl GameTools {
 }
 
 impl GameTools {
-    /// The app's current frame number (`game/time` status).
+    /// The app's current update frame count (`FrameCount`: advances on every app update, even
+    /// while `Time<Virtual>` is paused — see `crate::game_frame` and review_0005 E02). Falls
+    /// back to `"frame"` if `"updates"` is absent.
     pub(super) async fn frame(&self) -> Result<u64, ErrorData> {
         let status = self
             .brp(&self.method("time"), json!({"action": "status"}))
             .await?;
         Ok(status
-            .get("frame")
+            .get("updates")
             .and_then(Value::as_u64)
+            .or_else(|| status.get("frame").and_then(Value::as_u64))
             .unwrap_or_default())
     }
 
-    /// Waits until `frames` frames have run after `since` (at most 2 s plus 50 ms a frame).
+    /// Waits until `frames` app updates have run after `since` (at most 2 s plus 50 ms a frame).
     pub(super) async fn wait_frames(&self, since: u64, frames: u64) -> Result<(), ErrorData> {
         let deadline = std::time::Instant::now()
             + std::time::Duration::from_secs(2)
@@ -954,6 +961,27 @@ impl GameTools {
                 return Ok(());
             }
         }
+    }
+
+    /// Waits for at least `frames` app updates AND at least `min_delay` wall time
+    /// (review_0005 E08): slow renderers (2–5 fps offscreen/lavapipe) never collapse
+    /// move→hover or press→release into a single frame, while fast headless loops still honor
+    /// `min_delay`.
+    pub(super) async fn wait_step(
+        &self,
+        frames: u64,
+        min_delay: std::time::Duration,
+    ) -> Result<(), ErrorData> {
+        let started = std::time::Instant::now();
+        if let Ok(since) = self.frame().await {
+            let _ = self.wait_frames(since, frames).await;
+        }
+        if let Some(remaining) = min_delay.checked_sub(started.elapsed())
+            && !remaining.is_zero()
+        {
+            tokio::time::sleep(remaining).await;
+        }
+        Ok(())
     }
 
     /// Polls a running `game/time` step until it ends; returns its report and the clock.

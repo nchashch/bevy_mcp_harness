@@ -205,10 +205,12 @@ Both work after the plugin was added as a normal cargo dependency — no forking
   `.single()`.
 - **Custom MCP tools**: `McpHarnessConfig::extra_tools: Vec<HarnessTool>`. `HarnessTool::new`
   generates the input schema from the args struct (schemars), deserializes/validates arguments
-  before invoking, and hands the callback a `HarnessClient`. Conventional shape: the callback
-  calls the host's own custom method. Returning `Ok(json)` serves compact JSON text
-  content; `Err(msg)` becomes a tool error. The host needs `serde`, `schemars`, `serde_json`
-  (and `rmcp` only to name rmcp types) as direct dependencies.
+  before invoking, and hands the callback a `HarnessClient`. Call `.with_method("game/x")`
+  when the tool name differs from the underlying method so `plan_check` runs that method's
+  declared precondition. Conventional shape: the callback calls the host's own custom method.
+  Returning `Ok(json)` serves compact JSON text content; `Err(msg)` becomes a tool error. The
+  host needs `serde`, `schemars`, `serde_json` (and `rmcp` only to name rmcp types) as direct
+  dependencies.
 
 ## Commands
 

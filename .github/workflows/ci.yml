@@ -122,8 +122,13 @@ jobs:
           # An f64 avian3d game: the same code on avian3d's parry-f64 backend.
           cargo test --lib --features physics_debug_f64 physics
 
-      - name: Publish dry-run (standalone compile, package contents)
-        run: cargo publish --dry-run
+      - name: Publish dry-run (standalone compile, package contents, optional features)
+        run: |
+          cargo publish --dry-run
+          # `cargo publish --dry-run` builds default features only, so check the unpacked
+          # package with the optional asset-embedding features too (review_0005 E01).
+          cargo check --manifest-path target/package/bevy_mcp_harness-*/Cargo.toml --features playtest,agent
+          cargo check --manifest-path target/package/bevy_mcp_harness-*/Cargo.toml --features physics_debug
 
   # The GPU capture path, on lavapipe (Mesa's software Vulkan): tests/render.rs runs the
   # rendered examples and checks the captures' pixels — the plain capture at start-up, the

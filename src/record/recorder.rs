@@ -21,7 +21,7 @@ use serde_json::Value;
 use super::format::{self, Entry, FrameRecord, RecordedInput, SessionHeader};
 use bevy::input::ButtonState;
 
-use super::{FrameLog, OverlayHasInput, Phase, RecordSeed, RecordSystems, exit_with, recording};
+use super::{FrameLog, OverlayHasInput, Phase, RecordSeed, RecordSystems, recording};
 use crate::dispatch::{DispatchRun, DispatchedRequest, HarnessDispatch};
 
 /// Mixed into a session's start time for its seed.
@@ -54,24 +54,18 @@ impl Drop for LineWriter {
 
 pub(super) fn install(app: &mut App, dir: &Path, app_name: &str) {
     let started_unix_ms = unix_ms();
-    let header = SessionHeader {
-        format: format::FORMAT_VERSION,
-        game: app_name.to_owned(),
-        build: format::build_id()
-            .unwrap_or_else(|err| exit_with(&format!("hashing the executable: {err}"))),
-        seed: started_unix_ms ^ SEED_MIX,
-        started_unix_ms,
-        digest_every: DIGEST_EVERY,
+    let seed = started_unix_ms ^ SEED_MIX;
+    let (header, writer) = match open_session(dir, app_name, seed, started_unix_ms) {
+        Ok(opened) => opened,
+        Err(err) => {
+            // Recording is on by default: an unwritable directory or I/O failure should not
+            // kill the host game during plugin build (review_0005 E09).
+            error!("recording disabled ({}): {err}", dir.display());
+            app.insert_resource(RecordSeed(seed))
+                .insert_resource(Phase::Off);
+            return;
+        }
     };
-    std::fs::create_dir_all(dir)
-        .and_then(|()| {
-            std::fs::write(
-                dir.join("session.json"),
-                serde_json::to_vec_pretty(&header)?,
-            )
-        })
-        .unwrap_or_else(|err| exit_with(&format!("{}: {err}", dir.display())));
-    let writer = spawn_line_writer(dir.join("frames.jsonl"));
 
     app.insert_resource(RecordSeed(header.seed))
         .insert_resource(Phase::Recording)
@@ -107,6 +101,30 @@ pub(super) fn install(app: &mut App, dir: &Path, app_name: &str) {
             flush_frame.after(DispatchRun).run_if(recording),
         );
     info!("recording the session to {}", dir.display());
+}
+
+fn open_session(
+    dir: &Path,
+    app_name: &str,
+    seed: u64,
+    started_unix_ms: u64,
+) -> Result<(SessionHeader, LineWriter), String> {
+    let build = format::build_id().map_err(|err| format!("hashing the executable: {err}"))?;
+    let header = SessionHeader {
+        format: format::FORMAT_VERSION,
+        game: app_name.to_owned(),
+        build,
+        seed,
+        started_unix_ms,
+        digest_every: DIGEST_EVERY,
+    };
+    let encoded = serde_json::to_vec_pretty(&header)
+        .map_err(|err| format!("encoding session header: {err}"))?;
+    std::fs::create_dir_all(dir)
+        .and_then(|()| std::fs::write(dir.join("session.json"), encoded))
+        .map_err(|err| format!("{}: {err}", dir.display()))?;
+    let writer = spawn_line_writer(dir.join("frames.jsonl"))?;
+    Ok((header, writer))
 }
 
 /// Whether the app has every message [`WindowInputs`] reads: an app without `InputPlugin` or
@@ -160,6 +178,11 @@ pub(super) struct WindowInputs<'w, 's> {
 pub(super) struct InputTrack {
     /// The overlay had the input last frame.
     overlay: bool,
+    /// Keys down in the recording, so a release during the overlay is recorded only for a key
+    /// that was held in the game (not keys typed into the overlay's note editor, review_0005 E12).
+    keys: std::collections::HashSet<KeyCode>,
+    /// Mouse buttons down in the recording, for the same reason.
+    buttons: std::collections::HashSet<MouseButton>,
     /// Fingers down in the recording, so a lift during the overlay is recorded only for a
     /// finger whose touch was.
     fingers: std::collections::HashSet<u64>,
@@ -191,31 +214,28 @@ fn collect_inputs(
     }
     if overlay.0 {
         // The person is using the overlay: the game sees nothing (`overlay::isolate_input`),
-        // so nothing is the game's input except releases — keys, buttons and lifted fingers
-        // (the overlay releases what is held when it opens, by real messages).
-        inputs.extend(
-            input
-                .keyboard
-                .read()
-                .filter(|key| key.state == ButtonState::Released)
-                .map(|key| RecordedInput::Key {
+        // so nothing is the game's input except releases of keys, buttons and fingers that
+        // were already held in the game (the overlay releases what is held when it opens, by
+        // real messages; keys/buttons pressed while typing in the overlay stay out).
+        for key in input.keyboard.read() {
+            if key.state == ButtonState::Released && track.keys.remove(&key.key_code) {
+                inputs.push(RecordedInput::Key {
                     code: key.key_code,
                     logical: key.logical_key.clone(),
                     state: key.state,
                     text: None,
                     repeat: false,
-                }),
-        );
-        inputs.extend(
-            input
-                .buttons
-                .read()
-                .filter(|button| button.state == ButtonState::Released)
-                .map(|button| RecordedInput::MouseButton {
+                });
+            }
+        }
+        for button in input.buttons.read() {
+            if button.state == ButtonState::Released && track.buttons.remove(&button.button) {
+                inputs.push(RecordedInput::MouseButton {
                     button: button.button,
                     state: button.state,
-                }),
-        );
+                });
+            }
+        }
         for touch in input.touches.read() {
             if matches!(touch.phase, TouchPhase::Ended | TouchPhase::Canceled)
                 && track.fingers.remove(&touch.id)
@@ -237,22 +257,37 @@ fn collect_inputs(
         input.files.clear();
         return;
     }
-    inputs.extend(input.keyboard.read().map(|key| RecordedInput::Key {
-        code: key.key_code,
-        logical: key.logical_key.clone(),
-        state: key.state,
-        text: key.text.as_ref().map(ToString::to_string),
-        repeat: key.repeat,
-    }));
-    inputs.extend(
-        input
-            .buttons
-            .read()
-            .map(|button| RecordedInput::MouseButton {
-                button: button.button,
-                state: button.state,
-            }),
-    );
+    for key in input.keyboard.read() {
+        match key.state {
+            ButtonState::Pressed => {
+                track.keys.insert(key.key_code);
+            }
+            ButtonState::Released => {
+                track.keys.remove(&key.key_code);
+            }
+        }
+        inputs.push(RecordedInput::Key {
+            code: key.key_code,
+            logical: key.logical_key.clone(),
+            state: key.state,
+            text: key.text.as_ref().map(ToString::to_string),
+            repeat: key.repeat,
+        });
+    }
+    for button in input.buttons.read() {
+        match button.state {
+            ButtonState::Pressed => {
+                track.buttons.insert(button.button);
+            }
+            ButtonState::Released => {
+                track.buttons.remove(&button.button);
+            }
+        }
+        inputs.push(RecordedInput::MouseButton {
+            button: button.button,
+            state: button.state,
+        });
+    }
     inputs.extend(
         input
             .motion
@@ -267,12 +302,10 @@ fn collect_inputs(
         y: wheel.y,
         phase: wheel.phase,
     }));
-    inputs.extend(
-        input
-            .focus_lost
-            .read()
-            .map(|_| RecordedInput::KeyboardFocusLost),
-    );
+    for _ in input.focus_lost.read() {
+        track.keys.clear();
+        inputs.push(RecordedInput::KeyboardFocusLost);
+    }
     inputs.extend(input.cursor.read().map(|moved| RecordedInput::CursorMoved {
         position: moved.position,
         delta: moved.delta,
@@ -442,9 +475,9 @@ fn flush_frame(
 ) {
     let tools: Vec<Entry> = requests
         .read()
-        // Reads aren't events of the session: polling notes or the log every frame would
-        // bury what happened.
-        .filter(|request| !is_read_only(&request.method))
+        // Reads aren't events of the session: polling notes, state, ui, time status or the
+        // log every frame would bury what happened.
+        .filter(|request| !is_read_only(&request.method, request.params.as_ref()))
         .map(|request| Entry::Tool {
             by: request.by.clone(),
             method: request.method.clone(),
@@ -466,16 +499,30 @@ fn flush_frame(
 }
 
 /// Polls and reads that change nothing in the game.
-pub(crate) fn is_read_only(method: &str) -> bool {
-    matches!(
-        method,
+pub(crate) fn is_read_only(method: &str, params: Option<&Value>) -> bool {
+    match method {
         "game/notes"
-            | "game/logs"
-            | "game/screenshot/get"
-            | "game/annotate/get"
-            | "game/client_info"
-            | "game/plan_check"
-    )
+        | "game/logs"
+        | "game/screenshot/get"
+        | "game/annotate/get"
+        | "game/client_info"
+        | "game/plan_check"
+        | "game/state"
+        | "game/ui"
+        | "game/cameras"
+        | "game/entities_on_screen"
+        | "game/find"
+        | "game/inspect" => true,
+        "game/time" => match params
+            .and_then(Value::as_object)
+            .and_then(|object| object.get("action"))
+        {
+            None | Some(Value::Null) => true,
+            Some(Value::String(action)) => matches!(action.as_str(), "status" | "report"),
+            _ => false,
+        },
+        _ => false,
+    }
 }
 
 fn send_line(writer: &LineWriter, index: u64, frame: &FrameRecord) {
@@ -492,10 +539,10 @@ fn send_line(writer: &LineWriter, index: u64, frame: &FrameRecord) {
 
 /// Writes each line as it comes and flushes when the channel is empty, so a crash loses at
 /// most the frame being written.
-fn spawn_line_writer(path: PathBuf) -> LineWriter {
+fn spawn_line_writer(path: PathBuf) -> Result<LineWriter, String> {
     let (sender, receiver) = channel::<String>();
-    let file = std::fs::File::create(&path)
-        .unwrap_or_else(|err| exit_with(&format!("{}: {err}", path.display())));
+    let file =
+        std::fs::File::create(&path).map_err(|err| format!("{}: {err}", path.display()))?;
     let thread = std::thread::Builder::new()
         .name("session-writer".into())
         .spawn(move || {
@@ -517,11 +564,11 @@ fn spawn_line_writer(path: PathBuf) -> LineWriter {
                 }
             }
         })
-        .unwrap_or_else(|err| exit_with(&format!("starting the session writer: {err}")));
-    LineWriter {
+        .map_err(|err| format!("starting the session writer: {err}"))?;
+    Ok(LineWriter {
         sender: Some(sender),
         thread: Some(thread),
-    }
+    })
 }
 
 pub(super) fn unix_ms() -> u64 {

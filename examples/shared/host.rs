@@ -162,6 +162,7 @@ fn finish(
     // The name annotated images are stamped with (`<app_name> at <commit>`): this example's
     // — the file is compiled into each demo, so this is that demo's binary name.
     config.app_name = Some(env!("CARGO_BIN_NAME").to_owned());
+    config.game_build = Some(bevy_mcp_harness::game_build!());
     customize(&mut config);
     app.add_plugins(BevyMcpHarnessPlugin { config });
     app

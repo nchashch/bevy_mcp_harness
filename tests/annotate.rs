@@ -512,3 +512,20 @@ fn a_style_declaration_overrides_its_attribute_once() {
         );
     }
 }
+
+/// review_0005 E11: `e:` and `ui:` anchors accept Bevy's `NvG` display entity-id form in
+/// addition to raw `u64` bits.
+#[test]
+fn anchors_accept_display_entity_ids() {
+    let e_bits = 4_294_966_683_u64; // 612v0
+    let ui_bits = 8_589_933_367_u64; // 1224v1
+    let sidecar = json!({
+        "entities": [{"entity": e_bits, "name": "crate", "bounding_box": [10, 20, 30, 40]}],
+        "ui": [{"entity": ui_bits, "text": "Play", "rect": [100, 200, 80, 40]}],
+    });
+    assert_eq!(
+        fuzz::expand_anchors("{{e:612v0.cx}},{{ui:1224v1.right}}", [1280, 800], Some(&sidecar))
+            .unwrap(),
+        ("25,180".to_owned(), 2)
+    );
+}

@@ -923,3 +923,181 @@ fn an_app_without_window_input_records_its_frames() {
     assert!(frames.lines().count() >= 5, "{frames}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// review_0005 E07: read-only inspection/poll methods (`game/state`, `game/ui`, `game/time`
+/// status/report, `game/find`, `game/inspect`, `game/cameras`, `game/entities_on_screen`) are
+/// excluded from `frames.jsonl` `Entry::Tool` records and `run.json` `summary.tool_calls`.
+#[test]
+fn read_only_methods_and_time_status_are_not_recorded_or_counted() {
+    for (method, params) in [
+        ("game/state", None),
+        ("game/ui", Some(json!({}))),
+        ("game/cameras", None),
+        ("game/entities_on_screen", None),
+        ("game/find", Some(json!({}))),
+        ("game/inspect", Some(json!({"resource": "Time<Virtual>"}))),
+        ("game/time", None),
+        ("game/time", Some(json!({}))),
+        ("game/time", Some(json!({"action": "status"}))),
+        ("game/time", Some(json!({"action": "report"}))),
+    ] {
+        assert!(
+            super::recorder::is_read_only(method, params.as_ref()),
+            "{method} ({params:?}) should be read-only"
+        );
+    }
+    for (method, params) in [
+        ("game/time", Some(json!({"action": "pause"}))),
+        ("game/time", Some(json!({"action": "resume"}))),
+        ("game/time", Some(json!({"action": "speed", "speed": 2.0}))),
+        ("game/time", Some(json!({"action": "step", "frames": 1}))),
+        ("game/keyboard", Some(json!({"key": "KeyW"}))),
+        ("game/screenshot", Some(json!({}))),
+    ] {
+        assert!(
+            !super::recorder::is_read_only(method, params.as_ref()),
+            "{method} ({params:?}) mutates state and must be recorded"
+        );
+    }
+
+    let run_dir = crate::brp::tests::test_run_dir();
+    let rec_dir = run_dir.join("recording");
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(run_dir.clone());
+        config.record = RecordMode::Record {
+            dir: Some(rec_dir.clone()),
+        };
+    });
+    app.update();
+    // Run several read-only polls and one mutating call.
+    for (method, params) in [
+        ("game/state", json!({})),
+        ("game/ui", json!({})),
+        ("game/time", json!({"action": "status"})),
+        ("game/find", json!({})),
+        ("game/time", json!({"action": "pause"})),
+    ] {
+        crate::dispatch::run_as(app.world_mut(), method, Some(params), Some("mcp-1")).unwrap();
+    }
+    app.update();
+    drop(app);
+
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(run_dir.join("run.json")).unwrap()).unwrap();
+    assert_eq!(
+        record["summary"]["tool_calls"],
+        json!({"mcp-1": 1}),
+        "only the mutating pause call should be counted: {record}"
+    );
+    let frames = std::fs::read_to_string(rec_dir.join("frames.jsonl")).unwrap();
+    let tool_methods: Vec<String> = frames
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .flat_map(|frame| {
+            frame["entries"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+        })
+        .filter(|entry| entry["entry"] == json!("tool"))
+        .filter_map(|entry| entry["method"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(tool_methods, vec!["game/time"], "{frames}");
+    let _ = std::fs::remove_dir_all(&run_dir);
+}
+
+/// review_0005 E09: an unwritable recording directory degrades default recording to `Phase::Off`
+/// instead of calling `std::process::exit(2)`.
+#[test]
+fn unwritable_recording_dir_degrades_to_off_instead_of_exiting() {
+    let base = crate::brp::tests::test_run_dir();
+    std::fs::create_dir_all(&base).unwrap();
+    // A regular file where a directory is expected forces `create_dir_all` to fail.
+    let blocker = base.join("not-a-dir");
+    std::fs::write(&blocker, b"file").unwrap();
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.run_dir = Some(base.join("run"));
+        config.record = RecordMode::Record {
+            dir: Some(blocker.join("recording")),
+        };
+    });
+    assert_eq!(*app.world().resource::<super::Phase>(), super::Phase::Off);
+    assert!(app.world().contains_resource::<super::RecordSeed>());
+    app.update();
+    drop(app);
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+/// review_0005 E12: while `OverlayHasInput(true)` is active, releases are recorded only for
+/// keys/buttons that were held in the game before the overlay opened — keys typed into the
+/// overlay do not leak stray `Released` events into `frames.jsonl`.
+#[test]
+fn typing_in_overlay_does_not_leak_stray_key_releases() {
+    use bevy::input::ButtonState;
+    use bevy::input::keyboard::{Key, KeyboardInput};
+
+    let dir = session_dir("overlay_releases");
+    let mut app = crate::brp::tests::no_render_app_with(|config| {
+        config.record = RecordMode::Record {
+            dir: Some(dir.clone()),
+        };
+    });
+    let window = app
+        .world_mut()
+        .spawn((Window::default(), bevy::window::PrimaryWindow))
+        .id();
+    let key_msg = |code: KeyCode, state: ButtonState| KeyboardInput {
+        key_code: code,
+        logical_key: Key::Character("w".into()),
+        state,
+        text: None,
+        repeat: false,
+        window,
+    };
+
+    // Frame 0: hold KeyW in normal gameplay.
+    app.world_mut()
+        .write_message(key_msg(KeyCode::KeyW, ButtonState::Pressed));
+    app.update();
+
+    // Frame 1: overlay opens (releases held KeyW) and user types KeyA inside the overlay.
+    app.world_mut().resource_mut::<super::OverlayHasInput>().0 = true;
+    app.world_mut()
+        .write_message(key_msg(KeyCode::KeyW, ButtonState::Released));
+    app.world_mut()
+        .write_message(key_msg(KeyCode::KeyA, ButtonState::Pressed));
+    app.world_mut()
+        .write_message(key_msg(KeyCode::KeyA, ButtonState::Released));
+    app.update();
+    drop(app);
+
+    let frames = std::fs::read_to_string(dir.join("frames.jsonl")).unwrap();
+    let key_events: Vec<(String, String)> = frames
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .flat_map(|frame| {
+            frame["inputs"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+        })
+        .filter(|input| input["input"] == json!("key"))
+        .map(|input| {
+            (
+                input["code"].as_str().unwrap_or_default().to_owned(),
+                input["state"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        key_events,
+        vec![
+            ("KeyW".to_owned(), "Pressed".to_owned()),
+            ("KeyW".to_owned(), "Released".to_owned()),
+        ],
+        "KeyA typed in overlay must not leak a Released event: {frames}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -887,8 +887,8 @@ pub(crate) fn install(
     }
 }
 
-/// Prints `message` and exits: a session that can't be written or replayed is not a game to
-/// play on silently.
+/// Prints `message` and exits: an explicit `--replay` that can't be read or verified should
+/// fail loudly rather than run live silently.
 pub(crate) fn exit_with(message: &str) -> ! {
     eprintln!("bevy_mcp_harness: {message}");
     std::process::exit(2)

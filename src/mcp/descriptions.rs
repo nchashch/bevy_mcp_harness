@@ -16,7 +16,9 @@ pub(super) const INSTRUCTIONS: &str = "\
     scene (cameras, entities_on_screen, click_entity, aim_at), world (find_entities, inspect), \
     time (time_control, step_frames: pause, step exact frames with scripted input), \
     input (gamepad_input, input_sequence), checks (game_assert, plan_check), report (annotate: \
-    draw on a screenshot for a human). Several games on one machine listen on consecutive \
+    draw on a screenshot for a human, utc_now), human (post_instructions, read_notes, \
+    wait_for_human: collaborate with a person in the playtest overlay). Several games on one \
+    machine listen on consecutive \
     ports from 15710 (a game whose port is taken takes the next free one, a server as a \
     client): client_info's app_name, role (client, server, …) and mcp_port say which one \
     this is.";

@@ -4,7 +4,7 @@ version = "0.5.0"
 edition = "2024"
 # Bevy 0.20's own minimum.
 rust-version = "1.97.1"
-description = "Localhost MCP + BRP tool surface for agent-driven QA playtesting of Bevy apps"
+description = "Localhost MCP tool surface for agent-driven QA playtesting of Bevy apps"
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/nchashch/bevy_mcp_harness"
@@ -20,8 +20,14 @@ include = [
     "/src/**/*.rs",
     # The ids view's shader (`embedded_asset!`, feature `render_debug`).
     "/src/**/*.wesl",
+    # The playtest overlay's templates and stylesheet (`embedded_asset!`, feature `overlay`).
+    "/src/**/*.html",
+    "/src/**/*.css",
     "!/src/brp/tests.rs",
     "!/src/brp/proptests.rs",
+    "!/src/overlay/tests.rs",
+    "!/src/record/tests.rs",
+    "!/src/record/bench.rs",
     "/build.rs",
     "/assets/fonts/*",
     "/examples/headless.rs",

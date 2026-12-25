@@ -70,6 +70,10 @@ The design history behind these changes lives in
 
 ### Added
 
+- **`HarnessTool::with_method(name)`**: associates a custom host MCP tool with the
+  `register_game_method_with_precondition` method it calls, so `plan_check` runs the
+  declared precondition even when the tool name differs from the method name (e.g.
+  `inject_input` → `game/input`).
 - **A game whose MCP port is taken listens on the next free one**, of 16 from the configured
   port (15710-15725 by default, never 15703), and says so in its log; the token file, the run
   folder's name, `run.json` and `client_info`'s `mcp_port` carry the port bound. A second game
@@ -352,6 +356,54 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- **Packaged crate now includes overlay `.html`/`.css` assets** (review_0005 E01):
+  `Cargo.toml`'s `include` list omitted `src/**/*.html` and `src/**/*.css`, breaking
+  downstream `--features overlay`/`playtest` builds from crates.io, and packaged
+  `src/overlay/tests.rs`, `src/record/tests.rs` and `src/record/bench.rs`. CI's
+  `Publish dry-run` job now unpacks the `.crate` archive and checks it with
+  `--features playtest,agent` and `--features physics_debug`.
+- **Paused games no longer stall `wait_frames`, taps, `type_text {clear}` or `scroll_into_view`**
+  (review_0005 E02): `GameTools::frame()` now reads `game/time`'s `updates` (`FrameCount`,
+  which advances while virtual time is paused) instead of `frame` (`GameFrame`), and
+  `game_frame::install` ensures `FrameCountPlugin` is present.
+- **`plan_check` runs preconditions for built-in and custom host tools** (review_0005 E03,
+  E12): built-in tool names map explicitly to their `game/*` methods, custom tools bind
+  their method via `HarnessTool::with_method`, and object entries with omitted `arguments`
+  (`{"tool": "type_text"}`) validate required arguments against `{}`.
+- **Port-reservation failure never overwrites a running game's token file** (review_0005 E04):
+  `reserve_port` returns a typed `PortReservation`, and on `Unavailable` (e.g.
+  `--mcp-port-exact` on a taken port) `BevyMcpHarnessPlugin::build` disables `mcp_listener`
+  before `install`/`resolve_token`, leaving the existing game's token file intact and
+  recording `mcp_port: null` in `run.json`.
+- **In-process playtest agent (`--playtest`) fixes** (review_0005 E05): `enable_tools`
+  refreshes the runner's active `specs` so newly enabled tools work immediately; `connect()`
+  failures exit headless games with code 2 via `game/exit` instead of hanging; final-turn
+  tool results flush to `agent/transcript.jsonl` on every exit path; tool-call timeouts are
+  capped to the remaining wall-clock budget; `tools.allow` accepts `"submit_report"`; and
+  unknown-tool errors count consistently in `tool_calls`.
+- **Headless servers without `RenderPlugin` report headless** (review_0005 E06):
+  `RenderAvailable` detects whether `RenderPlugin`/`RenderApp` is installed (reconciled in
+  `Plugin::finish`), so dedicated servers on `MinimalPlugins` report `rendering: false`,
+  `screenshots_available: false`, `display: "headless"` in `run.json`, and fail
+  `game/screenshot` in `plan_check`.
+- **Read-only polls no longer bloat `frames.jsonl` or `summary.tool_calls`** (review_0005 E07):
+  `recorder::is_read_only` now excludes `game/state`, `game/ui`, `game/cameras`,
+  `game/entities_on_screen`, `game/find`, `game/inspect`, and `game/time` `status`/`report`.
+- **`click_node` and `click_entity` synchronize steps on frames** (review_0005 E08): steps
+  wait on update frames (with `step_delay_ms` as an optional minimum wall-clock floor) rather
+  than fixed 50–80 ms sleeps that raced on slow/software renderers.
+- **Default recording I/O errors no longer abort startup with `exit(2)`** (review_0005 E09):
+  unwritable recording paths log an `error!` and degrade to `Phase::Off` (explicit `--replay`
+  still exits with code 2 on failure).
+- **Input validation, entity-id consistency, and edge-case fixes** (review_0005 E10–E14):
+  `gamepad_input` and `keyboard_input` reject `tap`/`hold_frames` on non-button/reset calls;
+  device resets cancel queued `PendingTaps`; `inspect` missing-component errors use
+  `entity_label` (`bits (NvG)`); `annotate` `e:`/`ui:` anchors accept `NvG` ids; `curtain`
+  expires stalled `CaptureInFlight` entries past `MAX_IN_FLIGHT_FRAMES`; deferred captures
+  collect `marks` on the capture frame; typing in the overlay no longer leaks stray
+  `Released` events into recordings; `find_method`/`inspect_method` return errors instead of
+  panicking when `AppTypeRegistry` is absent; `INSTRUCTIONS` mentions the `human` tool group;
+  examples populate `game_build!()`.
 - **Notes can be typed over a game's modal menu**: while the overlay is open, the game's
   `HtmlModal` roots aren't modal (closing gives the marker back). A visible modal kept
   bevy_markup's focus inside it, so the note box lost the focus every frame and took no

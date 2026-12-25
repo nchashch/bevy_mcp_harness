@@ -160,13 +160,18 @@ impl Anchors {
         let (kind, key) = reference.split_once(':').ok_or_else(|| {
             format!("anchor {reference:?}: expected e:<entity id or name>, ui:<id, name or text>, m:<mark> or image")
         })?;
-        let id = key.parse::<u64>().ok();
+        // Entity anchors accept both raw `to_bits` decimals and Bevy's `612v0` logs form
+        // (review_0005 E11); mark numbers stay plain u64.
+        let entity_id = crate::brp::entity_bits_from_text(key);
+        let mark_id = key.parse::<u64>().ok();
         match kind {
             "e" => {
                 let found: Vec<&(u64, Option<String>, [f64; 4])> = self
                     .entities
                     .iter()
-                    .filter(|(entity, name, _)| Some(*entity) == id || name.as_deref() == Some(key))
+                    .filter(|(entity, name, _)| {
+                        Some(*entity) == entity_id || name.as_deref() == Some(key)
+                    })
                     .collect();
                 pick(
                     reference,
@@ -189,7 +194,7 @@ impl Anchors {
                     .ui
                     .iter()
                     .filter(|(entity, name, _, _)| {
-                        Some(*entity) == id || name.as_deref() == Some(key)
+                        Some(*entity) == entity_id || name.as_deref() == Some(key)
                     })
                     .collect();
                 let found = if by_id_or_name.is_empty() {
@@ -220,7 +225,7 @@ impl Anchors {
                 let found: Vec<_> = self
                     .marks
                     .iter()
-                    .filter(|(mark, _)| Some(*mark) == id)
+                    .filter(|(mark, _)| Some(*mark) == mark_id)
                     .collect();
                 pick(
                     reference,

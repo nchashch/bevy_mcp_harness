@@ -193,6 +193,19 @@ impl RunRecord {
     pub(crate) fn build(&self) -> &Value {
         &self.record["build"]
     }
+
+    /// Updates `display` once [`crate::BevyMcpHarnessPlugin::finish`] knows whether a renderer
+    /// was installed (reconciling plugins added after the harness).
+    pub(crate) fn set_display(&mut self, display: &'static str) {
+        if self.display == display {
+            return;
+        }
+        self.display = display;
+        self.record["display"] = json!(display);
+        if let Err(error) = write_json(&self.path, &self.record) {
+            warn!("{}: {error}", self.path.display());
+        }
+    }
 }
 
 impl Drop for RunRecord {
@@ -255,7 +268,7 @@ impl Drop for RunRecord {
 /// Creates this run's folder and its `run.json`, and adds the systems that keep the record
 /// and open the log file. A folder that can't be created is logged, not fatal: the game still
 /// runs, and whatever writes into the folder reports its own failure.
-pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
+pub(crate) fn install(app: &mut App, config: &McpHarnessConfig, rendering: bool) -> RunPaths {
     let started = unix_ms();
     let dir = match create_run_dir(config, started) {
         Ok(dir) => dir,
@@ -296,7 +309,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
         "mcp_port": config.mcp_listener.then_some(config.mcp_port),
         // How the game was shown; with who drove it, `kind` at the end: `agent, headless`,
         // `agent, windowed`, `person, windowed`, `agent + person, windowed`, `replay`, …
-        "display": kind::display(config),
+        "display": kind::display(config, rendering),
         "kind": null,
         "participants": null,
         "started_unix_ms": started,
@@ -329,7 +342,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
             paths: paths.clone(),
             tool_calls: cfg!(feature = "record").then(Default::default),
             participation: Default::default(),
-            display: kind::display(config),
+            display: kind::display(config, rendering),
             usage,
             sections,
         })
@@ -485,7 +498,7 @@ fn count_tool_calls(
     };
     for request in requests.read() {
         if let Some(by) = &request.by
-            && !crate::record::recorder::is_read_only(&request.method)
+            && !crate::record::recorder::is_read_only(&request.method, request.params.as_ref())
         {
             *counts.entry(by.to_owned()).or_default() += 1;
         }

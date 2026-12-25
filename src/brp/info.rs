@@ -43,6 +43,10 @@ pub(crate) fn client_info_method(
             "McpHarnessConfig resource missing (was BevyMcpHarnessPlugin built?)",
         ));
     };
+    let rendering = !config.no_render
+        && world
+            .get_resource::<crate::RenderAvailable>()
+            .is_none_or(|available| available.0);
     let mut payload = json!({
         "harness": "bevy_mcp_harness",
         "harness_version": crate::HARNESS_VERSION,
@@ -60,8 +64,8 @@ pub(crate) fn client_info_method(
             .get_resource::<crate::run::RunPaths>()
             .map(|paths| paths.dir.display().to_string()),
         "screenshots_dir": crate::brp::screenshots_dir(world).map(|dir| dir.display().to_string()),
-        "screenshots_available": !config.no_render,
-        "rendering": !config.no_render,
+        "screenshots_available": rendering,
+        "rendering": rendering,
         "target_size": world
             .get_resource::<CaptureTarget>()
             .and_then(|target| {

@@ -309,6 +309,33 @@ Failed once during `cargo test --all-targets --features fuzzing,playtest,agent` 
 | E13 | low | fix (raise `annotate_until_ready` timeout) |
 | E14 | low | fix (docs, `INSTRUCTIONS` `human` group, prelude import, `game_build!` in examples) |
 
+## Fix disposition (2026-12-26)
+
+All 14 findings (`E01`–`E14`) plus `H01` and `H05` were fixed after `62fbdc4`. Each fix has a
+regression test, the packaged `.crate` archive was unpacked and checked with both
+`--features playtest,agent` and `--features physics_debug`, the lavapipe `tests/render.rs`
+suite passed (3/3), and the live MCP probe (`menu_ui` + `quest_3d --offscreen`) re-verified
+`E02`, `E04`, `E05`, `E10`, `E11`, `E12`, and `E14` empirically.
+
+| Item | Fix | Verification |
+|---|---|---|
+| E01, H05 | Added `"/src/**/*.html"` and `"/src/**/*.css"` to `Cargo.toml`'s `include`, excluded test/bench sources (`src/overlay/tests.rs`, `src/record/tests.rs`, `src/record/bench.rs`), updated `description` (removed `+ BRP`), and extended `.github/workflows/ci.yml`'s `Publish dry-run` job to check the unpacked `.crate` with `--features playtest,agent` and `--features physics_debug`. | `cargo package --allow-dirty --offline --no-verify` + unpack + `cargo check` with both feature sets |
+| E02 | `GameTools::frame()` reads `game/time`'s `updates` (`FrameCount`, falling back to `frame`); `game_frame::install` ensures `FrameCountPlugin` is installed. | `network` (`mcp_tools_do_what_they_say`: paused tap < 1 s); live probe (paused tap 100 ms, paused `type_text {clear: true}` 299 ms) |
+| E03, H01 | Added `HarnessTool::with_method(name)` and explicit built-in tool→method mapping (`GameTools::precondition_method`) so `plan_check` evaluates preconditions for built-ins and custom host tools regardless of naming. | `mcp::tests::precondition_method_maps_builtins_and_custom_with_method` |
+| E04 | `reserve_port` returns `PortReservation::{Bound, DeferredRelaunch, Unavailable}`; on `Unavailable`, `BevyMcpHarnessPlugin::build` sets `config.mcp_listener = false` before `install`/`resolve_token`. | `config_tests::port_collision_does_not_clobber_token_or_claim_port`; live probe (token unchanged, `p2` `run.json` `mcp_port: null`) |
+| E05 | `agent::runner`: refresh `specs` via `list_all_tools()` after `enable_tools`, exit via `HarnessClient::new(tools.sender)` on `connect()` error when `end.exit_game` is set, flush remaining `messages[written..]` to `transcript.jsonl` on every exit path, cap tool-call timeout to `deadline`, append `submit_report` before checking `tools.allow`, and count unknown-tool errors in `tool_calls`. | `tests/agent.rs` (`enable_tools_refreshes_specs_and_allows_submit_report_in_allow`, `connect_failure_exits_headless_game_blocked`, `budget_exhaustion_flushes_final_turn_tool_results`); live probe |
+| E06 | Added `RenderAvailable` resource set in `install` and reconciled in `Plugin::finish` (`RenderPlugin`/`RenderApp`); used by `client_info_method`, `screenshot_precondition`, `screenshot_start_method`, and `run::kind::display` (with `RunRecord::set_display`). | `config_tests::minimal_app_without_render_plugin_reports_headless` |
+| E07 | Expanded `recorder::is_read_only(method, params)` to exclude `game/state`, `game/ui`, `game/cameras`, `game/entities_on_screen`, `game/find`, `game/inspect`, and `game/time` `status`/`report` (and omitted action). | `record::tests::read_only_methods_and_time_status_are_not_recorded_or_counted` |
+| E08 | Replaced fixed sleeps in `click_node` and `click_entity` with `GameTools::wait_step(frames, min_delay)` (frame-synchronized via `wait_frames`, keeping `step_delay_ms` as an optional minimum floor). | `tests/network.rs`, `tests/demos.rs`, `tests/agent.rs` |
+| E09 | Refactored `recorder::install` / `spawn_line_writer` to log `error!` and fall back to `Phase::Off` + `RecordSeed` on I/O errors; kept `exit_with` only for explicit `--replay`. | `record::tests::unwritable_recording_dir_degrades_to_off_instead_of_exiting` |
+| E10 | Added `tap`/`hold_frames` guards to `gamepad_input` (non-button) and `keyboard_input`/`keyboard_method` (`reset: true`), and `cancel_pending_taps` on keyboard/mouse/gamepad resets. | `brp::tests::reset_cancels_pending_taps`, `tests/network.rs`, live probe |
+| E11 | Used `entity_label(entity)` in `inspect_entity` missing-component errors and `entity_bits_from_text` in `Anchors::rect` for `e:`/`ui:` anchors. | `tests/network.rs`, `tests/annotate.rs::anchors_accept_display_entity_ids`, live probe |
+| E12 | Validated omitted `arguments` on `plan_check` object calls against `{}`; expired stale `CaptureInFlight` in `curtain::lower_when_idle`; moved `collect_marks` into `record_capture` for deferred captures; tracked held keys/buttons in `InputTrack` while `OverlayHasInput` is active; guarded `AppTypeRegistry` with `get_resource` in `find_method`/`inspect_method`. | `mcp::tests::precondition_method_maps_builtins_and_custom_with_method`, `tests/network.rs`, `brp::tests::curtain_expires_stale_in_flight_capture`, `brp::tests::deferred_capture_collects_marks_on_capture_frame`, `brp::tests::find_and_inspect_return_errors_without_type_registry`, `record::tests::typing_in_overlay_does_not_leak_stray_key_releases` |
+| E13 | Raised `annotate_until_ready` timeout from 6 s to a 30 s wall-clock deadline. | `cargo test --lib --features fuzzing,playtest,agent` |
+| E14 | Added `human` group to `INSTRUCTIONS`; fixed stale BRP/loopback comments in `src/mcp/mod.rs`; removed `use std::future::Future;` in `src/agent/model.rs`; updated fixed headings in `docs/agents/api-friction.md`; set `game_build: Some(bevy_mcp_harness::game_build!())` in `examples/shared/host.rs` and `examples/headless.rs`. | `cargo clippy --all-targets --features fuzzing,playtest,agent -- -D warnings`, live probe (`quest_3d` `game_build`) |
+
+Left as future opportunities (`H02`–`H04`): multi-process instance discovery / stale token cleanup (`H02`), live LLM provider + vision pass-through (`H03`), and optional `post_ui: "diff"` mode for `click_node` (`H04`).
+
 ## Filed
 
 No bug reports were filed; nothing was fixed in the session that wrote this report.

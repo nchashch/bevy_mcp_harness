@@ -18,6 +18,12 @@ use bevy::prelude::*;
 pub struct GameFrame(pub u32);
 
 pub(crate) fn install(app: &mut App) {
+    // Ensure `FrameCount` advances on every app update even in minimal apps without
+    // `DefaultPlugins`, so `game/time`'s `updates` counter (used by `wait_frames`,
+    // `run.json`, and captures) is always present.
+    if !app.is_plugin_added::<bevy::diagnostic::FrameCountPlugin>() {
+        app.add_plugins(bevy::diagnostic::FrameCountPlugin);
+    }
     app.init_resource::<GameFrame>()
         .add_systems(First, count_game_frames.after(bevy::time::TimeSystems));
 }

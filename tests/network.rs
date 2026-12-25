@@ -679,6 +679,8 @@ fn mcp_tools_do_what_they_say() {
                 {"tool": "click_node", "arguments": {"text": "Play", "entity": true}},
                 {"tool": "ui_tree", "arguments": {"clickable_only": true}},
                 {"tool": "type_text", "arguments": {}},
+                {"tool": "type_text"},
+                "type_text",
             ]}),
         )
         .await;
@@ -689,6 +691,8 @@ fn mcp_tools_do_what_they_say() {
         assert!(problems(2).contains("did you mean `text_contains`?") && problems(2).contains("`entity` is boolean"), "{plan}");
         assert_eq!(plan["calls"][3]["ok"], json!(true), "{plan}");
         assert!(problems(4).contains("missing required argument `text`"), "{plan}");
+        assert!(problems(5).contains("missing required argument `text`"), "object call with omitted arguments validates required args: {plan}");
+        assert_eq!(plan["calls"][6]["ok"], json!(true), "bare string checks existence+precondition only: {plan}");
         assert!(!plan.to_string().contains("game/"), "no method names: {plan}");
         // An execution failure is a tool error the agent can read, not an opaque protocol error.
         let shot = mcp.request("tools/call", json!({"name": "screenshot", "arguments": {}})).await;
@@ -750,6 +754,12 @@ fn mcp_tools_do_what_they_say() {
         assert_eq!(call("game/keyboard", json!({"reset": true})).await["released"], json!(0));
         let near = mcp.request("tools/call", json!({"name": "keyboard_input", "arguments": {"key": "Esc", "tap": true}})).await;
         assert!(near["result"]["content"][0]["text"].as_str().unwrap().contains("did you mean `Escape`?"), "{near}");
+        // review_0005 E10: tap/hold_frames are rejected on non-button gamepad inputs and keyboard reset.
+        let bad_pad = mcp.request("tools/call", json!({"name": "gamepad_input", "arguments": {"input": "axis", "axis": "LeftStickX", "value": 0.5, "tap": true}})).await;
+        assert_eq!(bad_pad["result"]["isError"], json!(true), "{bad_pad}");
+        assert!(bad_pad["result"]["content"][0]["text"].as_str().unwrap().contains("tap"), "{bad_pad}");
+        let bad_key_reset = mcp.request("tools/call", json!({"name": "keyboard_input", "arguments": {"reset": true, "tap": true}})).await;
+        assert_eq!(bad_key_reset["result"]["isError"], json!(true), "{bad_key_reset}");
 
         // World access by short names: find, inspect (reading only: no tool writes the world).
         let found = tool(&mut mcp, "find_entities", json!({"name_contains": "FUZZ_CUBE", "with": ["Transform"]})).await;
@@ -763,6 +773,16 @@ fn mcp_tools_do_what_they_say() {
             .request("tools/call", json!({"name": "inspect", "arguments": {"entity": cube, "components": ["NoSuchThing"]}}))
             .await;
         assert_eq!(unknown["result"]["isError"], json!(true), "{unknown}");
+        // review_0005 E11: missing-component error uses `entity_label` (`bits (NvG)`).
+        let absent = mcp
+            .request("tools/call", json!({"name": "inspect", "arguments": {"entity": cube, "components": ["Node"]}}))
+            .await;
+        assert_eq!(absent["result"]["isError"], json!(true), "{absent}");
+        let absent_text = absent["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(
+            absent_text.contains(&cube.to_string()) && absent_text.contains('v'),
+            "expected entity_label with bits and NvG: {absent_text}"
+        );
         let clock = tool(&mut mcp, "inspect", json!({"resource": "Time<Virtual>"})).await;
         assert!(clock["value"]["context"].is_object(), "{clock}");
         let x = tool(&mut mcp, "inspect", json!({"entity": cube, "components": ["Transform"], "path": ".translation.x"})).await;
@@ -785,6 +805,16 @@ fn mcp_tools_do_what_they_say() {
         tool(&mut mcp, "keyboard_input", json!({"key": "KeyW", "pressed": false})).await;
         let state = tool(&mut mcp, "game_state", json!({})).await;
         assert_eq!(state["w_held_secs"].as_f64(), Some(held_before), "paused: no game time passes: {state}");
+        // review_0005 E02: tapping while virtual time is paused waits on `updates`, not `frame`,
+        // so it completes in a few frames instead of stalling for the 2 s timeout.
+        let tap_started = std::time::Instant::now();
+        let paused_tap = tool(&mut mcp, "keyboard_input", json!({"key": "KeyW", "tap": true, "hold_frames": 2})).await;
+        assert!(
+            tap_started.elapsed() < Duration::from_secs(1),
+            "paused tap stalled for {:?}: {paused_tap}",
+            tap_started.elapsed()
+        );
+        assert_eq!(call("game/keyboard", json!({"reset": true})).await["released"], json!(0));
         let before = tool(&mut mcp, "time_control", json!({"action": "status"})).await;
         let stepped = tool(&mut mcp, "step_frames", json!({"frames": 30, "frame_ms": 10, "hold_keys": ["KeyW"]})).await;
         assert_eq!(stepped["time"]["paused"], json!(true), "{stepped}");

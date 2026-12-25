@@ -93,6 +93,14 @@ fn queue_release(world: &mut World, device: &'static str, release: serde_json::V
         });
 }
 
+/// Cancels any queued tap releases for `device` (called on `reset` so a stale tap cannot
+/// prematurely release a later press — review_0005 E10).
+fn cancel_pending_taps(world: &mut World, device: &str) {
+    if let Some(mut pending) = world.get_resource_mut::<PendingTaps>() {
+        pending.0.retain(|tap| tap.device != device);
+    }
+}
+
 /// `HarnessDispatch`, after the frame's requests (and `Last`'s scripted step inputs): counts
 /// the held taps down and lets go of those that are done.
 pub(crate) fn release_taps(world: &mut World) {
@@ -229,6 +237,7 @@ pub(crate) fn gamepad_method(
             Ok(json!({"gamepad_entity": gamepad_entity, "axis": name, "value": value}))
         }
         GamepadInputKind::Reset => {
+            cancel_pending_taps(world, "gamepad");
             let released: Vec<RawGamepadEvent> = effective_gamepad_values(world, gamepad_entity)
                 .into_iter()
                 .filter(|(_, value)| *value != 0.0)
@@ -567,6 +576,8 @@ pub(crate) fn keyboard_method(
     require_messages::<KeyboardInput>(world, "InputPlugin")?;
     let window = input_window(world);
     if params.reset == Some(true) {
+        no_tap(params.tap, params.hold_frames)?;
+        cancel_pending_taps(world, "keyboard");
         let held: Vec<KeyCode> = effective_held::<KeyCode, KeyboardInput>(world, |message| {
             Some((
                 message.key_code,
@@ -1172,6 +1183,7 @@ fn mouse_reset(
     };
     use bevy::picking::pointer::{PointerAction, PointerButton, PointerInput};
     require_messages::<MouseButtonInput>(world, "InputPlugin")?;
+    cancel_pending_taps(world, "mouse");
     let window = input_window(world);
     let held: Vec<MouseButton> =
         effective_held::<MouseButton, MouseButtonInput>(world, |message| {
@@ -1243,7 +1255,7 @@ pub(crate) fn validate_device_call(
         "keyboard" => {
             let params: KeyboardParams = parse_params(params)?;
             if params.reset == Some(true) {
-                return Ok(());
+                return no_tap(params.tap, params.hold_frames);
             }
             let name = params
                 .key

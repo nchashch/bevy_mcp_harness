@@ -209,9 +209,14 @@ fn lower(world: &mut World) {
     }
 }
 
-/// `Last`: lowers the curtain once no capture has been in flight for [`GRACE_FRAMES`].
+/// `Last`: lowers the curtain once no capture has been in flight for [`GRACE_FRAMES`]. Also
+/// expires a stalled [`CaptureInFlight`] past [`super::MAX_IN_FLIGHT_FRAMES`] so the window
+/// cannot stay blacked out forever if a capture never completes (review_0005 E12).
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn lower_when_idle(world: &mut World) {
+    if super::expire_stale_in_flight(world) {
+        // Stale capture cleared; let the grace countdown run and restore the window.
+    }
     let busy = world.contains_resource::<CaptureInFlight>();
     let Some(mut curtain) = world.get_resource_mut::<Curtain>() else {
         return;

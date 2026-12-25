@@ -599,10 +599,37 @@ pub struct BevyMcpHarnessPlugin {
     pub config: McpHarnessConfig,
 }
 
+/// Whether this app actually has rendering available (`!config.no_render` and a Bevy render
+/// plugin / render sub-app is installed). Set in [`install`] and reconciled in
+/// [`BevyMcpHarnessPlugin::finish`] so plugin ordering (`BevyMcpHarnessPlugin` before or after
+/// `DefaultPlugins`) and render-less hosts without `--no-render` (dedicated servers on
+/// `MinimalPlugins`, review_0005 E06) both report accurate `rendering`, `screenshots_available`
+/// and `run.json` `display` values.
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) struct RenderAvailable(pub(crate) bool);
+
 impl Plugin for BevyMcpHarnessPlugin {
     /// Wiring that needs the render sub-app, which other plugins' `build` may add after this
     /// one's.
     fn finish(&self, app: &mut App) {
+        let no_render = app
+            .world()
+            .get_resource::<McpHarnessConfig>()
+            .is_some_and(|config| config.no_render);
+        let rendering = !no_render
+            && (app.is_plugin_added::<bevy::render::RenderPlugin>()
+                || app.get_sub_app(bevy::render::RenderApp).is_some());
+        if let Some(mut available) = app.world_mut().get_resource_mut::<RenderAvailable>() {
+            available.0 = rendering;
+        } else {
+            app.insert_resource(RenderAvailable(rendering));
+        }
+        if let Some(config) = app.world().get_resource::<McpHarnessConfig>().cloned() {
+            let display = run::kind::display(&config, rendering);
+            if let Some(mut record) = app.world_mut().get_resource_mut::<run::RunRecord>() {
+                record.set_display(display);
+            }
+        }
         brp::mirror_pending_pipelines(app);
         #[cfg(any(unix, windows))]
         brp::install_exit_signals(app);
@@ -611,11 +638,21 @@ impl Plugin for BevyMcpHarnessPlugin {
     fn build(&self, app: &mut App) {
         let mut config = self.config.clone();
         // The port first: the run folder's name, `run.json`, the token file and `client_info`
-        // all name the port actually bound.
-        let listener = config
-            .mcp_listener
-            .then(|| mcp::reserve_port(&mut config))
-            .flatten();
+        // all name the port actually bound. If no port could be bound (taken with
+        // `--mcp-port-exact` or all candidate ports busy), leave the listener off so we never
+        // overwrite another running game's token file or claim its port (review_0005 E04).
+        let listener = if config.mcp_listener {
+            match mcp::reserve_port(&mut config) {
+                mcp::PortReservation::Bound(listener) => Some(listener),
+                mcp::PortReservation::DeferredRelaunch => None,
+                mcp::PortReservation::Unavailable => {
+                    config.mcp_listener = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
 
         install(app, &config);
 
@@ -639,7 +676,7 @@ impl Plugin for BevyMcpHarnessPlugin {
                 token,
                 listener,
             });
-        } else {
+        } else if !self.config.mcp_listener {
             info!("mcp listener off (--no-listener): the tools run in-process only");
         }
         #[cfg(feature = "agent")]
@@ -820,9 +857,13 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) {
     app.insert_resource(brp::curtain::CaptureBlackout(config.capture_blackout));
     app.add_systems(Last, brp::curtain::lower_when_idle);
 
+    let rendering = !config.no_render
+        && (app.is_plugin_added::<bevy::render::RenderPlugin>()
+            || app.get_sub_app(bevy::render::RenderApp).is_some());
+    app.insert_resource(RenderAvailable(rendering));
     app.insert_resource(config.clone());
     #[cfg_attr(not(feature = "record"), allow(unused_variables))]
-    let run = run::install(app, config);
+    let run = run::install(app, config, rendering);
     app.init_resource::<brp::LastServedCapture>();
     app.init_resource::<brp::LastUiDump>();
     app.init_resource::<brp::GamePreconditions>();
@@ -988,5 +1029,112 @@ mod config_tests {
             isolated_screenshots_dir(base.clone(), 15800),
             base.join("client-15800")
         );
+    }
+
+    /// review_0005 E04: when port reservation fails (`--mcp-port-exact` on a taken port), the
+    /// plugin disables the listener before `install`/`resolve_token`, so an existing game's
+    /// token file is untouched and `run.json` records `mcp_port: null`.
+    #[test]
+    fn port_collision_does_not_clobber_token_or_claim_port() {
+        let held = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = held.local_addr().unwrap().port();
+        let token_path = mcp::token_path(port);
+        let sentinel = "existing-game-secret-token";
+        if let Some(dir) = token_path.parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(&token_path, sentinel).unwrap();
+
+        let run_dir = crate::brp::tests::test_run_dir();
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            BevyMcpHarnessPlugin {
+                config: McpHarnessConfig {
+                    mcp_port: port,
+                    mcp_port_exact: true,
+                    no_render: true,
+                    run_dir: Some(run_dir.clone()),
+                    #[cfg(feature = "record")]
+                    record: RecordMode::Off,
+                    ..Default::default()
+                },
+            },
+        ));
+        assert!(
+            !app.world().resource::<McpHarnessConfig>().mcp_listener,
+            "listener disabled on port collision"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&token_path).unwrap(),
+            sentinel,
+            "existing game's token file must not be clobbered"
+        );
+        let run_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(run_dir.join("run.json")).unwrap()).unwrap();
+        assert_eq!(
+            run_json["mcp_port"],
+            serde_json::Value::Null,
+            "run.json must not claim the taken port: {run_json}"
+        );
+        drop(app);
+        drop(held);
+        let _ = std::fs::remove_file(&token_path);
+        let _ = std::fs::remove_dir_all(&run_dir);
+    }
+
+    /// review_0005 E06: a headless server (`MinimalPlugins`, no `RenderPlugin`, no
+    /// `--no-render`) must still report `rendering: false`, `screenshots_available: false`,
+    /// `display: "headless"`, and refuse `game/screenshot` in `plan_check`.
+    #[test]
+    fn minimal_app_without_render_plugin_reports_headless() {
+        let run_dir = crate::brp::tests::test_run_dir();
+        let mut app = App::new();
+        app.add_plugins((
+            MinimalPlugins,
+            bevy::asset::AssetPlugin::default(),
+            BevyMcpHarnessPlugin {
+                config: McpHarnessConfig {
+                    no_render: false,
+                    mcp_listener: false,
+                    run_dir: Some(run_dir.clone()),
+                    #[cfg(feature = "record")]
+                    record: RecordMode::Off,
+                    ..Default::default()
+                },
+            },
+        ));
+        app.update();
+        let info = crate::dispatch::run(app.world_mut(), "game/client_info", None).unwrap();
+        assert_eq!(info["rendering"], serde_json::json!(false), "{info}");
+        assert_eq!(
+            info["screenshots_available"],
+            serde_json::json!(false),
+            "{info}"
+        );
+        let plan = crate::dispatch::run(
+            app.world_mut(),
+            "game/plan_check",
+            Some(serde_json::json!({"calls": ["game/screenshot"]})),
+        )
+        .unwrap();
+        assert_eq!(plan["all_ok"], serde_json::json!(false), "{plan}");
+        assert!(
+            plan["calls"][0]["reason"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("RenderPlugin"),
+            "{plan}"
+        );
+        drop(app);
+        let run_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(run_dir.join("run.json")).unwrap()).unwrap();
+        assert_eq!(
+            run_json["display"],
+            serde_json::json!("headless"),
+            "{run_json}"
+        );
+        let _ = std::fs::remove_dir_all(&run_dir);
     }
 }
