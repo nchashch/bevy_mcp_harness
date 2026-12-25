@@ -1343,7 +1343,7 @@ pub(crate) struct McpServer {
 }
 
 /// The port bevy_remote's render sub-app binds in a game that adds it: never the harness's.
-const BRP_RENDER_PORT: u16 = 15703;
+pub(crate) const BRP_RENDER_PORT: u16 = 15703;
 
 /// The ports a game tries for its MCP listener, in order: the configured one, then the next
 /// ones up to [`MCP_PORT_SEARCH`](crate::MCP_PORT_SEARCH) in all (only it with `exact`),
@@ -1366,8 +1366,14 @@ pub(crate) fn reserve_port(config: &mut crate::McpHarnessConfig) -> Option<std::
     }
     let wanted = config.mcp_port;
     for port in candidate_ports(wanted, config.mcp_port_exact) {
+        // A port another game claimed for one of its own listeners (`ports::find_free_port`:
+        // claimed before that game binds it) is skipped, as a bound one is.
+        let Some(claim) = crate::ports::claim_port(port) else {
+            continue;
+        };
         match std::net::TcpListener::bind(("127.0.0.1", port)) {
             Ok(listener) => {
+                claim.keep();
                 if let Err(err) = listener.set_nonblocking(true) {
                     warn!("mcp port {port}: {err}; the server binds it itself");
                     return None;
@@ -3210,6 +3216,22 @@ mod tests {
         assert!(super::reserve_port(&mut exact).is_none());
         assert_eq!(exact.mcp_port, port, "exact never moves");
         drop(held);
+        // A port another game claimed (for its own listener, not bound yet) is skipped too.
+        let free = std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|probe| probe.local_addr())
+            .unwrap()
+            .port();
+        crate::ports::claim_port(free).expect("unclaimed").keep();
+        let mut again = crate::McpHarnessConfig {
+            mcp_port: free,
+            ..Default::default()
+        };
+        let next = super::reserve_port(&mut again);
+        assert_ne!(
+            again.mcp_port, free,
+            "a claimed port is not bound: {next:?}"
+        );
+        drop((listener, next));
     }
 
     #[test]

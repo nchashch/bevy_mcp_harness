@@ -1201,7 +1201,7 @@ fn context_value(view: &RunsView) -> Value {
                 format!("{} notes", s.notes),
                 format!("{} captures", s.captures),
             ];
-            if let Some(log) = s.log
+            if let Some(log) = &s.log
                 && log.errors > 0
             {
                 counts.push(format!("{} errors", log.errors));
@@ -1243,9 +1243,13 @@ fn context_value(view: &RunsView) -> Value {
                     by("human")
                 )
             });
-            let log = s
-                .log
-                .map(|log| format!("log: {} warnings, {} errors", log.warnings, log.errors));
+            let log = s.log.as_ref().map(|log| {
+                let counts = format!("log: {} warnings, {} errors", log.warnings, log.errors);
+                match &log.last_error {
+                    Some(last) => format!("{counts} (last: {last})"),
+                    None => counts,
+                }
+            });
             let packing = view.pack.as_ref().filter(|job| job.dir == entry.dir);
             let pack_label = match packing {
                 Some(job) => format!("Packing {:.0} %", job.progress() * 100.0),

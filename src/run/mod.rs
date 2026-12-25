@@ -224,7 +224,11 @@ impl Drop for RunRecord {
         summary.tool_calls = self.tool_calls.take();
         summary.log = self.log.as_ref().map(|log| {
             let (warnings, errors) = log.counts();
-            summary::LogCounts { warnings, errors }
+            summary::LogCounts {
+                warnings,
+                errors,
+                last_error: log.last_error(),
+            }
         });
         self.record["summary"] = serde_json::to_value(&summary).unwrap_or(Value::Null);
         if let Some(usage) = self.usage.total() {
@@ -281,6 +285,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
     let record = json!({
         "app_name": config.resolved_app_name(),
         "role": config.role,
+        "ports": config.ports,
         "harness_version": crate::HARNESS_VERSION,
         // Which build this run is: the game's crate, version and commit (`build_info.rs`).
         "build": crate::build_info::GameBuild::record(config.game_build.as_ref()),
@@ -622,6 +627,32 @@ mod tests {
 
     fn read_json(path: &Path) -> Value {
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// A game that ends without `AppExit` — bevy quitting on a GPU out-of-memory — names the
+    /// last error it logged in its summary, so the run says why it ended.
+    #[test]
+    fn a_dropped_run_names_its_last_error() {
+        let dir = test_run_dir();
+        let mut app = no_render_app_with(|config| config.run_dir = Some(dir.clone()));
+        let layer = crate::log_capture_layer(&mut app).unwrap();
+        let subscriber = tracing_subscriber::registry().with(layer);
+        tracing::subscriber::with_default(subscriber, || {
+            error!("Caught rendering error: Validation Error");
+            error!("Quitting the application due to OutOfMemory RenderError");
+            app.update();
+            drop(app);
+        });
+        let record = read_json(&dir.join("run.json"));
+        assert_eq!(record["exit"], json!("dropped without AppExit"));
+        let last = record["summary"]["log"]["last_error"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(
+            last.ends_with("Quitting the application due to OutOfMemory RenderError"),
+            "{record}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// One run, one folder: `run.json` from the start, the whole log (lines from before the

@@ -42,6 +42,9 @@ use bevy::prelude::*;
 pub const LOG_CAPACITY: usize = 2000;
 /// The longest message kept, in characters (longer ones are cut, with a marker).
 const MAX_MESSAGE_CHARS: usize = 2000;
+
+/// How much of the last error the run's summary keeps.
+const MAX_LAST_ERROR_CHARS: usize = 300;
 /// Log lines held for the file before it is open; later ones are counted, not kept (a layer
 /// used without the harness would otherwise hold every line forever).
 pub(crate) const MAX_PENDING_LINES: usize = 20_000;
@@ -88,6 +91,9 @@ pub struct LogBuffer {
     /// Warnings and errors logged this run (every target), for the run's summary.
     warnings: Arc<AtomicU64>,
     errors: Arc<AtomicU64>,
+    /// The last error logged (target and message, cut), for the run's summary: a game that
+    /// ends without `AppExit` — bevy quitting on a GPU out-of-memory, say — says why there.
+    last_error: Arc<Mutex<Option<String>>>,
 }
 
 /// Where the layer sends a line for the log file.
@@ -180,6 +186,14 @@ impl LogBuffer {
         )
     }
 
+    /// The last error logged, `target: message`.
+    pub(crate) fn last_error(&self) -> Option<String> {
+        self.last_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
     /// Closes the log file, after the writer wrote everything sent to it. Lines logged later
     /// are dropped.
     pub(crate) fn close_file(&self) {
@@ -259,10 +273,23 @@ impl<S: tracing::Subscriber> Layer<S> for CaptureLayer {
         }
         let frame = self.0.frame.load(Ordering::Relaxed);
         match *metadata.level() {
-            Level::WARN => self.0.warnings.fetch_add(1, Ordering::Relaxed),
-            Level::ERROR => self.0.errors.fetch_add(1, Ordering::Relaxed),
-            _ => 0,
-        };
+            Level::WARN => {
+                self.0.warnings.fetch_add(1, Ordering::Relaxed);
+            }
+            Level::ERROR => {
+                self.0.errors.fetch_add(1, Ordering::Relaxed);
+                let line: String = format!("{target}: {text}")
+                    .chars()
+                    .take(MAX_LAST_ERROR_CHARS)
+                    .collect();
+                *self
+                    .0
+                    .last_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(line);
+            }
+            _ => {}
+        }
         self.0.write_line(format!(
             "{} {:>5} frame={frame} {target}: {text}",
             crate::run::iso_utc(crate::run::unix_ms()),

@@ -44,10 +44,14 @@ pub(crate) struct NoteLine {
     pub(crate) line: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub(crate) struct LogCounts {
     pub(crate) warnings: u64,
     pub(crate) errors: u64,
+    /// The last error logged (`target: message`): why a run that ended without `AppExit`
+    /// ended, when the game logged it (bevy quitting on a render error does).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) last_error: Option<String>,
 }
 
 /// How many notes the folder's notes file holds (lines that parse).

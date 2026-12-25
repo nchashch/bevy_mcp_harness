@@ -333,7 +333,15 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   handed to tokio). `mcp_port_exact` (`--mcp-port-exact`) binds only the configured port;
   a Replay relaunch (`RELAUNCH_ENV`) also keeps its port and waits for its parent's.
   `role: Option<String>` (`"client"`, `"server"`, …) is what tells kinds apart, not a port
-  convention: `client_info` and `run.json` report it.
+  convention: `client_info` and `run.json` report it. `ports: BTreeMap<String, u16>`: the
+  game's own listeners (`"game_udp"`, `"brp"`), reported the same way; `ports::find_free_port`
+  / `choose_port` find them like the MCP port (`ports.rs`). A found port is claimed by an
+  exclusive `File::try_lock` on `<$XDG_RUNTIME_DIR or temp>/bevy_mcp_harness-ports/<port>.lock`,
+  kept in a static for the process's life (the OS drops it at exit): the probe closes its
+  sockets before the game binds, so without the claim games launched together all chose the
+  same port (five p19 clients on BRP 15702). `mcp::reserve_port` skips claimed ports and
+  claims what it binds. `logs.rs` keeps the last error line (`LogBuffer::last_error`, cut at
+  300 chars) for `summary.log.last_error`.
   `mcp_listener: false` (`--no-listener`) opens no port: the methods still run in-process
   (the overlay, the recorder, tests).
 - `auth: McpAuth`: `Token` (default: `BEVY_MCP_HARNESS_TOKEN`, else a random token in

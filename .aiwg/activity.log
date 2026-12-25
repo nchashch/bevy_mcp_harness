@@ -27,3 +27,4 @@
 ## [2026-12-24 23:32] update | Note entity links take the logs' 612v0 form, in game/note and the Runs view
 ## [2026-12-25 00:24] update | Overlay: typing over game HtmlModals, cursor freed while open, input emptied inside InputSystems
 ## [2026-12-25 00:45] update | MCP port: a taken port moves to the next free one (16, skip 15703); --mcp-port-exact; config role in client_info
+## [2026-12-25 01:20] update | Ports API for game listeners with cross-process claims; run.json names the last error of a dropped run

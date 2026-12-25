@@ -816,6 +816,28 @@ input and screenshot tools. A generated token is in the game's working directory
 (the port actually bound); one `BEVY_MCP_HARNESS_TOKEN` serves every game started
 with it.
 
+A game's own listeners (a server's game port, a client's BRP) are found the same way when
+the game uses `bevy_mcp_harness::ports`, and `client_info`'s `ports` names them: read a
+server's game port there and start its clients with it.
+
+**Fleets in practice** (prototype_19, one server and five clients, 2026-12-25): a short
+script of your own is the lifecycle manager — start the processes with a shared
+`BEVY_MCP_HARNESS_TOKEN`, read each one's MCP port from its log line (`listening on
+http://127.0.0.1:N/mcp`; simultaneous starts finish in any order), drive them over MCP,
+and end them with `exit_game` (clients first, then the server) before checking that the
+processes exited — `run.json`'s `exit` is `success` for each. Things that bit:
+
+- **GPU memory.** Each rendered (offscreen) game holds its own GPU context and render
+  targets — ~1.3 GB per prototype_19 client — and a full card kills them mid-run (`Caught
+  rendering error: Out of Memory`, then bevy quits; `run.json`: `dropped without AppExit`,
+  with the error in `summary.log.last_error`). Render one or two, run the rest render-less
+  (`--no-render`); `nvidia-smi` shows what else holds the card.
+- **Probe timeouts.** A probe of 5 s per port can drop a busy game from a scan; give
+  `client_info` more, or read the ports from the logs you started.
+- **A game that leaves a network session** isn't told it is ending: `exit_game` writes
+  `AppExit` and the app ends that frame, so a server's goodbye packets never go out and its
+  clients notice only by timeout (15 s on prototype_19).
+
 A fleet launcher that assigns ports should pin them, so a taken port fails at once
 (`AddrInUse` in the log) instead of moving onto a port another instance was meant to
 get:
