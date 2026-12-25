@@ -77,15 +77,9 @@ The design history behind these changes lives in
   probing from 15710 up (the playtest guide). `--mcp-port-exact`
   (`McpHarnessConfig::mcp_port_exact`) keeps the old behavior, for launchers that assign
   ports: a taken port fails instead of moving. `MCP_PORT_SEARCH` is the count.
-- **Ports for a game's own listeners** (`bevy_mcp_harness::ports`): `find_free_port(preferred,
-  uses)` finds the game's port the way the MCP port is found — the preferred one, else the
-  next free one, for every socket in `uses` (`PortUse::Udp(0)`, `PortUse::Tcp(1)`: a UDP game
-  port with a token endpoint after it) — and `choose_port` takes a port the user named
-  instead. A port found stays claimed for the process's life (a lock file per port in the
-  runtime directory, dropped when the process ends), so games started at the same moment
-  never pick the same one; the MCP listener skips claimed ports too. Record what you got in
-  `McpHarnessConfig::ports` (by name): `client_info` and `run.json` report it, and an agent
-  reads a server's game port there.
+- **`McpHarnessConfig::ports`**: the game's own ports by name (a server's game port, a BRP
+  port), as the game chose them; `client_info` and `run.json` report them, so an agent reads
+  a server's game port over MCP.
 - **A run that ends without `AppExit` names its last error**: `run.json`'s
   `summary.log.last_error` (and the Runs view's detail) holds the last error the game logged
   — bevy quitting on a GPU out-of-memory, say — where it said only "dropped without AppExit".

@@ -141,7 +141,6 @@ mod logs;
 mod mcp;
 #[cfg(feature = "overlay")]
 mod overlay;
-pub mod ports;
 #[cfg(feature = "record")]
 mod record;
 mod run;
@@ -309,8 +308,8 @@ pub struct McpHarnessConfig {
     pub role: Option<String>,
     /// The game's own ports by name (`"game_udp"`, `"token_https"`, `"brp"`), reported by
     /// `client_info` and `run.json` as `ports`: an agent reads a server's game port over MCP
-    /// and starts its clients with it. [`ports::find_free_port`] finds them the way the MCP
-    /// port is found. Empty by default.
+    /// and starts its clients with it. The game chooses them (its own flags and defaults);
+    /// the harness only reports them. Empty by default.
     pub ports: std::collections::BTreeMap<String, u16>,
     /// The game's build — crate name, version, commit — that `run.json` (`build`) and
     /// `game/client_info` (`game_build`) report: set it with [`game_build!`]. `None` (the

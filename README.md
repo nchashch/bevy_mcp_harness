@@ -482,9 +482,8 @@ Bevy; no audio is ever started.
   non-default port gets its own token file (`mcp_token-<port>`); every run has its own folder
   anyway. A launcher that assigns ports passes `--mcp-port N --mcp-port-exact`: a taken port
   then fails instead of moving.
-- **The game's own ports** (a server's game port, BRP): `bevy_mcp_harness::ports::find_free_port`
-  finds them the same way, claimed across processes so games started together never collide;
-  put them in `McpHarnessConfig::ports` and `client_info` reports them.
+- **The game's own ports** (a server's game port, BRP) are the game's to choose; put them in
+  `McpHarnessConfig::ports` and `client_info` reports them.
 
 ## Security
 

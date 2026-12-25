@@ -816,9 +816,10 @@ input and screenshot tools. A generated token is in the game's working directory
 (the port actually bound); one `BEVY_MCP_HARNESS_TOKEN` serves every game started
 with it.
 
-A game's own listeners (a server's game port, a client's BRP) are found the same way when
-the game uses `bevy_mcp_harness::ports`, and `client_info`'s `ports` names them: read a
-server's game port there and start its clients with it.
+A game's own listeners (a server's game port, a client's BRP) are the game's own flags and
+defaults, not searched; `client_info`'s `ports` names them when the game reports them. Run
+one server per machine, or give a second one its own game port by hand. Headless clients
+for an agent need no BRP: everything goes through MCP.
 
 **Fleets in practice** (prototype_19, one server and five clients, 2026-12-25): a short
 script of your own is the lifecycle manager — start the processes with a shared
