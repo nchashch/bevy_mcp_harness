@@ -1338,6 +1338,62 @@ pub(crate) struct McpServer {
     pub tools: ToolsFactory,
     pub port: u16,
     pub token: Option<String>,
+    /// The port, bound at plugin build by [`reserve_port`]; `None`: bound by the server.
+    pub listener: Option<std::net::TcpListener>,
+}
+
+/// The port bevy_remote's render sub-app binds in a game that adds it: never the harness's.
+const BRP_RENDER_PORT: u16 = 15703;
+
+/// The ports a game tries for its MCP listener, in order: the configured one, then the next
+/// ones up to [`MCP_PORT_SEARCH`](crate::MCP_PORT_SEARCH) in all (only it with `exact`),
+/// skipping bevy_remote's render port.
+pub(crate) fn candidate_ports(port: u16, exact: bool) -> Vec<u16> {
+    let count = if exact { 1 } else { crate::MCP_PORT_SEARCH };
+    (0..count)
+        .filter_map(|step| port.checked_add(step))
+        .filter(|&candidate| candidate != BRP_RENDER_PORT || candidate == port)
+        .collect()
+}
+
+/// Binds the MCP listener at plugin build, moving `config.mcp_port` to the port bound: the
+/// configured one, else the next free one (see [`candidate_ports`]). `None` leaves the bind to
+/// the server, which reports the failure — every port taken, or a game started by the
+/// overlay's Replay, which waits for its exiting parent's port instead of moving.
+pub(crate) fn reserve_port(config: &mut crate::McpHarnessConfig) -> Option<std::net::TcpListener> {
+    if std::env::var_os(RELAUNCH_ENV).is_some() {
+        return None;
+    }
+    let wanted = config.mcp_port;
+    for port in candidate_ports(wanted, config.mcp_port_exact) {
+        match std::net::TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => {
+                if let Err(err) = listener.set_nonblocking(true) {
+                    warn!("mcp port {port}: {err}; the server binds it itself");
+                    return None;
+                }
+                if port != wanted {
+                    let taken = if port - wanted == 1 {
+                        format!("port {wanted} is")
+                    } else {
+                        format!("ports {wanted}-{} are", port - 1)
+                    };
+                    warn!(
+                        "mcp {taken} taken (other games?): listening on {port} instead \
+                         (--mcp-port-exact refuses to move)"
+                    );
+                }
+                config.mcp_port = port;
+                return Some(listener);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(err) => {
+                warn!("mcp port {port}: {err}");
+                return None;
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn start_mcp_server(server: McpServer) {
@@ -1364,6 +1420,7 @@ async fn serve_mcp(server: McpServer) -> Result<(), Box<dyn std::error::Error + 
         tools,
         port: mcp_port,
         token,
+        listener,
     } = server;
     let session_manager: std::sync::Arc<LocalSessionManager> = Default::default();
     let service = StreamableHttpService::new(
@@ -1378,7 +1435,10 @@ async fn serve_mcp(server: McpServer) -> Result<(), Box<dyn std::error::Error + 
             require_token,
         ));
     }
-    let listener = bind_listener(mcp_port).await?;
+    let listener = match listener {
+        Some(listener) => tokio::net::TcpListener::from_std(listener)?,
+        None => bind_listener(mcp_port).await?,
+    };
     info!("mcp tool server listening on http://127.0.0.1:{mcp_port}/mcp");
     axum::serve(listener, router).await?;
     Ok(())
@@ -3102,6 +3162,55 @@ impl GameTools {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A taken port moves to the next ones, never onto bevy_remote's render port; exact
+    /// tries only the configured one.
+    #[test]
+    fn a_taken_port_moves_to_the_next_ones() {
+        assert_eq!(
+            super::candidate_ports(15710, false),
+            (15710..15726).collect::<Vec<_>>()
+        );
+        assert_eq!(super::candidate_ports(15710, true), [15710]);
+        let near = super::candidate_ports(15700, false);
+        assert!(!near.contains(&15703) && near.contains(&15704), "{near:?}");
+        assert_eq!(
+            super::candidate_ports(15703, true),
+            [15703],
+            "asked for: kept"
+        );
+        assert_eq!(super::candidate_ports(u16::MAX, false), [u16::MAX]);
+    }
+
+    /// A game whose port another process holds listens on the next free one, and the config
+    /// (which names the run folder and the token file) says so; exact gives the bind up.
+    #[test]
+    fn reserving_skips_a_held_port() {
+        // Two free neighbours: hold the first, the second is where the game goes.
+        let (held, port) = (0..64)
+            .find_map(|_| {
+                let held = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+                let port = held.local_addr().ok()?.port();
+                std::net::TcpListener::bind(("127.0.0.1", port.checked_add(1)?)).ok()?;
+                Some((held, port))
+            })
+            .expect("two free neighbouring ports");
+        let mut config = crate::McpHarnessConfig {
+            mcp_port: port,
+            ..Default::default()
+        };
+        let listener = super::reserve_port(&mut config).expect("the next port");
+        assert_eq!(config.mcp_port, port + 1);
+        assert_eq!(listener.local_addr().unwrap().port(), port + 1);
+        let mut exact = crate::McpHarnessConfig {
+            mcp_port: port,
+            mcp_port_exact: true,
+            ..Default::default()
+        };
+        assert!(super::reserve_port(&mut exact).is_none());
+        assert_eq!(exact.mcp_port, port, "exact never moves");
+        drop(held);
+    }
 
     #[test]
     fn values_equal_is_lenient_on_number_shape_but_exact_on_integers() {

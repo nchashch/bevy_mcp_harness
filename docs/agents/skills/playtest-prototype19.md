@@ -38,8 +38,8 @@ reports the effective flags.
 
 | Process | Binary | Ports |
 |---|---|---|
-| Game server | `target/release/p19-server` | UDP :6000 (game) · HTTPS :6001 (connect-token endpoint) · server QA: BRP :15701 + MCP :15711 (`server/state`) |
-| Client (headless agent host) | `target/debug/p19-client --mcp` | BRP :15702 · MCP :15710 |
+| Game server | `target/release/p19-server` | UDP :6000 (game) · HTTPS :6001 (connect-token endpoint) · server QA: BRP :15701 + MCP on 15710 or the next free port (`role: "server"`) |
+| Client (headless agent host) | `target/debug/p19-client --mcp` | BRP :15702 · MCP on 15710 or the next free port (`role: "client"`) |
 | You (the agent) | shell + curl/python | talks to :15702 |
 
 The server exposes `server/state`: authoritative app state, every connected

@@ -239,6 +239,8 @@ fn spawn_server_at(mcp_port: u16, frame: std::time::Duration) -> ServedApp {
                 crate::BevyMcpHarnessPlugin {
                     config: McpHarnessConfig {
                         mcp_port,
+                        // The caller connects to the port it chose: never another game's.
+                        mcp_port_exact: true,
                         mcp_listener: true,
                         auth: crate::McpAuth::Fixed(SERVED_TOKEN.to_owned()),
                         state_snapshot: Some(std::sync::Arc::new(served_snapshot)),

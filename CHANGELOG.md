@@ -70,6 +70,16 @@ The design history behind these changes lives in
 
 ### Added
 
+- **A game whose MCP port is taken listens on the next free one**, of 16 from the configured
+  port (15710-15725 by default, never 15703), and says so in its log; the token file, the run
+  folder's name, `run.json` and `client_info`'s `mcp_port` carry the port bound. A second game
+  started without flags got no listener at all. An agent finds the games on a machine by
+  probing from 15710 up (the playtest guide). `--mcp-port-exact`
+  (`McpHarnessConfig::mcp_port_exact`) keeps the old behavior, for launchers that assign
+  ports: a taken port fails instead of moving. `MCP_PORT_SEARCH` is the count.
+- **`McpHarnessConfig::role`**: what kind of process the game is (`"client"`, `"server"`, …),
+  reported by `client_info` and recorded in `run.json` as `role`. A server takes its port
+  like any game, so an agent tells it from a client by this, not by a port convention.
 - **Entity ids in the logs' form**: every tool argument that takes an entity (`inspect`,
   `click_entity`, `click_node`, `aim_at`, `wait_until`, `screenshot`/`entities_on_screen`/
   `aim_at` `camera`) and every BRP method's entity param accepts Bevy's `Display` form

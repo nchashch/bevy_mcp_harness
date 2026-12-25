@@ -186,6 +186,10 @@ pub const DEFAULT_OFFSCREEN_SIZE: UVec2 = UVec2::new(1280, 800);
 /// `bevy_render` runs, and an MCP listener there made that bind fail.
 pub const DEFAULT_MCP_PORT: u16 = 15710;
 
+/// How many ports, from the configured one, a game tries when its MCP port is taken: 15710
+/// to 15725 by default. An agent looking for games probes them in order.
+pub const MCP_PORT_SEARCH: u16 = 16;
+
 /// The host-registered `game/state` snapshot: everything an agent needs to reason about *this*
 /// game (app state, the player's entity/position/health, whatever matters here). Called with
 /// `&mut World` from the harness's method systems; return a JSON object. Fused into
@@ -217,8 +221,15 @@ pub type PreconditionFn =
 #[derive(Resource, Clone)]
 pub struct McpHarnessConfig {
     /// The MCP surface's port (default [`DEFAULT_MCP_PORT`]; `--mcp-port N` for fleet testing —
-    /// several clients on one machine, each at its own port).
+    /// several clients on one machine, each at its own port). When it is taken, the next free
+    /// one of the [`MCP_PORT_SEARCH`] ports from it is bound (never 15703), unless
+    /// [`mcp_port_exact`](Self::mcp_port_exact); the token file, the run folder's name,
+    /// `run.json` and `client_info` carry the port actually bound.
     pub mcp_port: u16,
+    /// Bind exactly [`mcp_port`](Self::mcp_port) or fail (`--mcp-port-exact`): for a launcher
+    /// that assigns ports and connects to them. Default `false`: a taken port moves the game
+    /// to the next free one, so a second game started without flags still gets a listener.
+    pub mcp_port_exact: bool,
     /// Whether to open the MCP listener at all (default `true`). `false` (`--no-listener`)
     /// opens no port: the tools still run in-process for the overlay and the recorder (ADR
     /// 0019), and nothing outside the process can reach them — the only acceptable way to hand
@@ -290,6 +301,11 @@ pub struct McpHarnessConfig {
     /// 64 characters, no control characters; a stamp with an invalid one is refused, naming
     /// this field.
     pub app_name: Option<String>,
+    /// What kind of process this game is, for an agent that found it by probing the ports:
+    /// `"client"`, `"server"`, `"editor"`, `"tool"` — the host's word. `client_info` and
+    /// `run.json` report it as `role` (`null` when unset). Every kind takes its port the same
+    /// way (15710 and up), so this, not the port, tells a server from a client.
+    pub role: Option<String>,
     /// The game's build — crate name, version, commit — that `run.json` (`build`) and
     /// `game/client_info` (`game_build`) report: set it with [`game_build!`]. `None` (the
     /// default) reads what `cargo run` gives the process, and the commit from the crate's
@@ -372,6 +388,7 @@ impl Default for McpHarnessConfig {
     fn default() -> Self {
         Self {
             mcp_port: DEFAULT_MCP_PORT,
+            mcp_port_exact: false,
             mcp_listener: true,
             auth: McpAuth::default(),
             run_dir: None,
@@ -388,6 +405,7 @@ impl Default for McpHarnessConfig {
             #[cfg(feature = "agent")]
             playtest: None,
             app_name: None,
+            role: None,
             game_build: None,
             capture_components: CaptureComponents::default(),
             capture_blackout: true,
@@ -446,6 +464,7 @@ impl McpHarnessConfig {
             #[cfg(feature = "agent")]
             playtest: path_flag("--playtest"),
             mcp_listener: !args.iter().any(|arg| arg == "--no-listener"),
+            mcp_port_exact: args.iter().any(|arg| arg == "--mcp-port-exact"),
             no_render: args.iter().any(|arg| arg == "--no-render"),
             capture_blackout: !args.iter().any(|arg| arg == "--no-capture-blackout"),
             #[cfg(feature = "record")]
@@ -584,7 +603,13 @@ impl Plugin for BevyMcpHarnessPlugin {
     }
 
     fn build(&self, app: &mut App) {
-        let config = self.config.clone();
+        let mut config = self.config.clone();
+        // The port first: the run folder's name, `run.json`, the token file and `client_info`
+        // all name the port actually bound.
+        let listener = config
+            .mcp_listener
+            .then(|| mcp::reserve_port(&mut config))
+            .flatten();
 
         install(app, &config);
 
@@ -606,6 +631,7 @@ impl Plugin for BevyMcpHarnessPlugin {
                 tools: tools_factory(app, &config),
                 port: config.mcp_port,
                 token,
+                listener,
             });
         } else {
             info!("mcp listener off (--no-listener): the tools run in-process only");
@@ -895,6 +921,11 @@ mod config_tests {
         assert!(!set.capture_blackout, "--no-capture-blackout turns it off");
         assert!(config(&["game"]).capture_blackout, "on by default");
         assert!(config(&["game", "--capture-blackout"]).capture_blackout);
+        assert!(config(&["game", "--mcp-port-exact"]).mcp_port_exact);
+        assert!(
+            !config(&["game"]).mcp_port_exact,
+            "a taken port moves by default"
+        );
         let default = config(&["game"]);
         assert_eq!(
             (default.mcp_port, default.no_render, default.mcp_listener),

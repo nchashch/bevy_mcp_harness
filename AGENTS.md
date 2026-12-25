@@ -326,7 +326,14 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
 ## Configuration (`McpHarnessConfig`)
 
 - Port: MCP `DEFAULT_MCP_PORT` (15710). **MCP must never bind 15703** — that is
-  `bevy_remote`'s render-subapp BRP port, which a host adding `bevy_remote` binds.
+  `bevy_remote`'s render-subapp BRP port, which a host adding `bevy_remote` binds. A taken
+  port moves to the next free one of `MCP_PORT_SEARCH` (16), skipping 15703
+  (`mcp::reserve_port`, a std bind at plugin `build`, before `install`: the run folder's
+  name, `run.json`, the token file and `client_info` take the port bound; the listener is
+  handed to tokio). `mcp_port_exact` (`--mcp-port-exact`) binds only the configured port;
+  a Replay relaunch (`RELAUNCH_ENV`) also keeps its port and waits for its parent's.
+  `role: Option<String>` (`"client"`, `"server"`, …) is what tells kinds apart, not a port
+  convention: `client_info` and `run.json` report it.
   `mcp_listener: false` (`--no-listener`) opens no port: the methods still run in-process
   (the overlay, the recorder, tests).
 - `auth: McpAuth`: `Token` (default: `BEVY_MCP_HARNESS_TOKEN`, else a random token in

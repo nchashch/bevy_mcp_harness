@@ -476,8 +476,12 @@ Bevy; no audio is ever started.
 
 - **MCP:** 15710, the harness's only port. Change it with `--mcp-port N`. It must never be
   15703, which Bevy's render sub-app uses for BRP in a game that adds `bevy_remote`.
-- **Several game instances on one machine:** give each one its own port. A non-default port
-  also gets its own token file (`mcp_token-<port>`); every run has its own folder anyway.
+- **Several game instances on one machine:** a game whose port is taken listens on the next
+  free one (up to 16 ports from the configured one: 15710-15725), and its log, `client_info`
+  and run folder name say which. An agent finds the games by probing from 15710 up. A
+  non-default port gets its own token file (`mcp_token-<port>`); every run has its own folder
+  anyway. A launcher that assigns ports passes `--mcp-port N --mcp-port-exact`: a taken port
+  then fails instead of moving.
 
 ## Security
 

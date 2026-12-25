@@ -96,7 +96,7 @@ Particularities worth remembering:
 ```sh
 LOG=/tmp/bevy-playtest; mkdir -p "$LOG"   # the redirects below fail if it's missing
 pkill -x <app-binary> 2>/dev/null; sleep 1
-ss -tlnp | grep -E ":15710"                 # harness port free?
+ss -tlnp | grep -E ":157(1[0-9]|2[0-5])"    # games already listening (15710-15725)?
 
 # app under test — put a hard lifetime on it (timeout N) and keep N big enough
 # for the whole test; a dead app answers with connection-refused (silent with -s).
@@ -105,7 +105,8 @@ export BEVY_MCP_HARNESS_TOKEN=$(head -c 24 /dev/urandom | base64)
 (timeout 300 cargo run -q --example headless > "$LOG/app.log" 2>&1 &)
 sleep 5
 
-# sanity: the MCP server must have come up
+# sanity: the MCP server must have come up — and on which port (15710, or the next free
+# one if 15710 was taken)
 grep -i "mcp tool server listening" "$LOG/app.log"
 ```
 
@@ -120,11 +121,11 @@ Hard rules learned the hard way:
 - **Never `pkill -f <partial-path>`** — the pattern can match your *own shell's*
   command line and kills the test command itself (no output, no log file). Use
   `pkill -x <exact-binary-name>`.
-- **Stale processes hold :15710.** Worse, a stale *old* process makes the
-  port-based ready check pass while your freshly launched instance fails its own
-  MCP bind (`AddrInUse` in its log) — so your calls hit the **old binary** and
-  "your change did nothing". Always teardown first, verify with `ss`, and grep
-  the fresh log for the MCP listening line.
+- **Stale processes hold :15710.** Your freshly launched instance then moves to the
+  next free port (`mcp port 15710 is taken … listening on 15711 instead` in its log)
+  while 15710 still answers — so calls to 15710 hit the **old binary** and "your
+  change did nothing". Always teardown first, verify with `ss`, and take the port
+  from the fresh log's listening line (or `client_info`'s `mcp_port` and `run_dir`).
 - A background job of a non-interactive shell starts with SIGINT *ignored*, so SIGINT
   won't stop it. Use `exit_game`, or SIGTERM (`kill <pid>`), which ends it as cleanly.
 - `timeout N` kills the app at N seconds wall-clock *including your thinking
@@ -801,12 +802,27 @@ not on a cropped/downscaled view (`alignment.view` documents a view's scale and 
 
 ## 8. Multi-instance / fleet testing
 
-Every extra headless instance past the first needs its own port (the default
-is a per-host singleton — a second instance on it fails with `AddrInUse`):
+A game whose MCP port is taken listens on the next free one: of 16 ports from the
+configured one (15710-15725 by default), never 15703. So a second game started
+without flags — a person's playtest beside yours, a game started twice — still gets
+a listener, on 15711 (or later). **To find the games on a machine, probe the ports in
+order from 15710**: `ss -tlnp | grep -E ":157(1[0-9]|2[0-5])"` names the process on
+each; over MCP, `identify` then `client_info` (`app_name`, `role`, `mcp_port`, `run_dir`)
+says which game answers. A game's server and its clients take ports the same way, so
+the port says nothing about the kind: `role` (`"server"`, `"client"`, … as the game
+sets `McpHarnessConfig::role`) does, and a server's tool list usually lacks the
+input and screenshot tools. A generated token is in the game's working directory:
+`mcp_harness/mcp_token` on 15710, `mcp_harness/mcp_token-<port>` on any other port
+(the port actually bound); one `BEVY_MCP_HARNESS_TOKEN` serves every game started
+with it.
+
+A fleet launcher that assigns ports should pin them, so a taken port fails at once
+(`AddrInUse` in the log) instead of moving onto a port another instance was meant to
+get:
 
 ```sh
 # instance N: MCP on 1700N (via McpHarnessConfig::from_env flags)
-BEVY_MCP_HARNESS_TOKEN=$TOKEN <app-binary> --mcp-port 1700$N
+BEVY_MCP_HARNESS_TOKEN=$TOKEN <app-binary> --mcp-port 1700$N --mcp-port-exact
 # connect an MCP client to http://127.0.0.1:1700$N/mcp with the token
 ```
 

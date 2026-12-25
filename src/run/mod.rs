@@ -280,6 +280,7 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
     };
     let record = json!({
         "app_name": config.resolved_app_name(),
+        "role": config.role,
         "harness_version": crate::HARNESS_VERSION,
         // Which build this run is: the game's crate, version and commit (`build_info.rs`).
         "build": crate::build_info::GameBuild::record(config.game_build.as_ref()),
@@ -629,7 +630,10 @@ mod tests {
     #[test]
     fn a_run_keeps_its_record_log_and_notes_in_its_folder() {
         let dir = test_run_dir();
-        let mut app = no_render_app_with(|config| config.run_dir = Some(dir.clone()));
+        let mut app = no_render_app_with(|config| {
+            config.run_dir = Some(dir.clone());
+            config.role = Some("server".to_owned());
+        });
         let layer = crate::log_capture_layer(&mut app).unwrap();
         let subscriber = tracing_subscriber::registry().with(layer);
         let long = "x".repeat(3000);
@@ -638,6 +642,7 @@ mod tests {
             let record = read_json(&dir.join("run.json"));
             assert_eq!(record["pid"], json!(std::process::id()));
             assert_eq!(record["mcp_port"], json!(null), "no listener");
+            assert_eq!(record["role"], json!("server"));
             assert_eq!(record["ended_unix_ms"], json!(null));
             assert!(record["started_utc"].as_str().unwrap().ends_with('Z'));
             // Which build: `cargo test` gives the process the crate's env, as `cargo run`
@@ -684,6 +689,7 @@ mod tests {
             }
             let info = crate::dispatch::run(app.world_mut(), "game/client_info", None).unwrap();
             assert_eq!(info["run_dir"], json!(dir.display().to_string()));
+            assert_eq!(info["role"], json!("server"), "what kind of game answers");
             assert_eq!(
                 info["screenshots_dir"],
                 json!(dir.join("captures").display().to_string())

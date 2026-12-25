@@ -47,6 +47,7 @@ pub(crate) fn client_info_method(
         "harness": "bevy_mcp_harness",
         "harness_version": crate::HARNESS_VERSION,
         "app_name": config.resolved_app_name(),
+        "role": config.role,
         // The game's crate, version and commit, as this run's `run.json` records them.
         "game_build": world
             .get_resource::<crate::run::RunRecord>()
