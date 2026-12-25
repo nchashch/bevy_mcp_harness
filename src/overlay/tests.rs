@@ -4342,3 +4342,158 @@ fn a_hint_holds_still_under_the_pointer_and_copies_on_click() {
     frames(&mut app, 3);
     assert!(hint_layout(&mut app).is_none());
 }
+
+/// Whether a game system ordered only after bevy's `InputSystems` (bevy_enhanced_input's sets
+/// are) saw Escape pressed.
+#[derive(Resource, Default)]
+struct EarlyReader {
+    escape: bool,
+}
+
+fn early_reader(keys: Res<ButtonInput<KeyCode>>, mut saw: ResMut<EarlyReader>) {
+    saw.escape |= keys.pressed(KeyCode::Escape);
+}
+
+/// Escape under the open overlay never reaches a game reader ordered after `InputSystems`,
+/// whatever order the scheduler picks against the overlay's own systems: the overlay empties
+/// the input inside that set. Only `.after(InputSystems)`, it lost the race to
+/// bevy_enhanced_input in prototype_19, whose pause menu opened under the overlay.
+#[test]
+fn escape_under_the_overlay_never_reaches_the_games_input() {
+    let mut app = app();
+    app.init_resource::<EarlyReader>()
+        .add_systems(PreUpdate, early_reader.after(bevy::input::InputSystems));
+    press_key(&mut app, "Escape");
+    assert!(
+        app.world().resource::<EarlyReader>().escape,
+        "the reader sees Escape while the overlay is closed"
+    );
+    press_key(&mut app, "F4");
+    until(&mut app, "the overlay opens", |app| {
+        app.world().resource::<Overlay>().open
+    });
+    *app.world_mut().resource_mut::<EarlyReader>() = EarlyReader::default();
+    press_key(&mut app, "Escape");
+    frames(&mut app, 3);
+    assert!(
+        !app.world().resource::<EarlyReader>().escape,
+        "Escape under the overlay reached the game"
+    );
+}
+
+/// A first-person game's locked, hidden cursor is freed and shown while the overlay is open —
+/// even when the game locks it again every frame — and given back as it was when it closes.
+#[test]
+fn the_overlay_frees_a_locked_cursor_and_gives_it_back() {
+    use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+    let mut app = app();
+    let locked = CursorOptions {
+        grab_mode: CursorGrabMode::Locked,
+        visible: false,
+        ..default()
+    };
+    // The app's primary window if it has one (a second would be a second primary window).
+    let existing = app
+        .world_mut()
+        .query_filtered::<Entity, With<PrimaryWindow>>()
+        .iter(app.world())
+        .next();
+    let window = match existing {
+        Some(window) => {
+            app.world_mut().entity_mut(window).insert(locked.clone());
+            window
+        }
+        None => app
+            .world_mut()
+            .spawn((Window::default(), locked.clone(), PrimaryWindow))
+            .id(),
+    };
+    // The game re-locks it every frame, as a mouse-look camera may; switched off before the
+    // overlay closes, so only the overlay's restore can lock it again.
+    #[derive(Resource)]
+    struct Relock(bool);
+    app.insert_resource(Relock(true)).add_systems(
+        Update,
+        |relock: Res<Relock>, mut cursors: Query<&mut CursorOptions>| {
+            for mut cursor in &mut cursors {
+                if relock.0 {
+                    cursor.grab_mode = CursorGrabMode::Locked;
+                    cursor.visible = false;
+                }
+            }
+        },
+    );
+    let cursor = |app: &App| {
+        let cursor = app.world().get::<CursorOptions>(window).unwrap();
+        (cursor.grab_mode, cursor.visible)
+    };
+    press_key(&mut app, "F4");
+    until(&mut app, "the overlay opens", |app| {
+        app.world().resource::<Overlay>().open
+    });
+    frames(&mut app, 3);
+    assert_eq!(cursor(&app), (CursorGrabMode::None, true));
+    app.world_mut().resource_mut::<Relock>().0 = false;
+    press_key(&mut app, "F4");
+    until(&mut app, "the overlay closes", |app| {
+        !app.world().resource::<Overlay>().open
+    });
+    assert_eq!(cursor(&app), (CursorGrabMode::Locked, false));
+}
+
+/// A note can be typed over a game menu that is an `HtmlModal` (prototype_19's pause menu and
+/// option screens): the overlay unmarks the game's modal while it is open, or bevy_markup's
+/// focus repair takes the focus back into the modal every frame, and closing marks it again.
+#[test]
+fn a_note_is_typed_over_a_modal_game_menu() {
+    use bevy::asset::io::embedded::EmbeddedAssetRegistry;
+    use bevy_markup::prelude::{HtmlModal, HtmlUi};
+    let mut app = app();
+    let path = std::path::PathBuf::from("bevy_mcp_harness/test/menu.html");
+    app.world()
+        .resource::<EmbeddedAssetRegistry>()
+        .insert_asset(
+            path.clone(),
+            &path,
+            b"<div id=\"game-resume\" tabindex=\"0\" data-on-click=\"resume\">Resume</div>"
+                .to_vec(),
+        );
+    let template = app
+        .world()
+        .resource::<AssetServer>()
+        .load("embedded://bevy_mcp_harness/test/menu.html");
+    let menu = app
+        .world_mut()
+        .spawn((HtmlUi::new(template), HtmlModal, Node::default()))
+        .id();
+    let game_focused = |app: &mut App| {
+        app.world()
+            .get_resource::<bevy::input_focus::InputFocus>()
+            .and_then(|focus| focus.get())
+            .and_then(|entity| app.world().get::<HtmlElement>(entity))
+            .is_some_and(|element| element.id.as_deref() == Some("game-resume"))
+    };
+    until(
+        &mut app,
+        "the game's modal menu takes the focus",
+        game_focused,
+    );
+    open_editor(&mut app);
+    call(&mut app, "game/type", json!({"text": "over the menu"}));
+    frames(&mut app, 3);
+    assert_eq!(fields(&mut app), [("over the menu".to_owned(), true)]);
+    press_key(&mut app, "Escape");
+    press_key(&mut app, "F4");
+    until(&mut app, "the overlay closes", |app| {
+        !app.world().resource::<Overlay>().open
+    });
+    assert!(
+        app.world().get::<HtmlModal>(menu).is_some(),
+        "closing gives the game its modal back"
+    );
+    until(
+        &mut app,
+        "the focus goes back to the game's menu",
+        game_focused,
+    );
+}

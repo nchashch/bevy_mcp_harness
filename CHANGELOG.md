@@ -336,6 +336,21 @@ The design history behind these changes lives in
 
 ### Fixed
 
+- **Notes can be typed over a game's modal menu**: while the overlay is open, the game's
+  `HtmlModal` roots aren't modal (closing gives the marker back). A visible modal kept
+  bevy_markup's focus inside it, so the note box lost the focus every frame and took no
+  text over a pause menu or an options screen.
+- **The overlay frees the cursor**: opening it unlocks and shows the primary window's
+  cursor, also when the game locks it again every frame, and closing restores what the
+  cursor was. A first-person game's locked cursor couldn't point at the overlay.
+- **Escape (and every other key, button and pad input) under the open overlay never reaches
+  the game's input readers**: the overlay empties the input inside bevy's `InputSystems`,
+  so a reader ordered after that set, as bevy_enhanced_input's are, never sees it. Placed
+  only after the set, the overlay could lose that race, and Escape closed the game's menu
+  under it.
+- A `screenshots_dir` outside the run folder is warned about at startup: the overlay's Runs
+  view, notes about captures and run packs read the run's `captures/`, so they missed such
+  captures without a word.
 - `exit_game` writes its `AppExit` in `Last`, in bevy's
   `ExitSystems`, where a closed window writes its own: a game system ordered after that set
   now sees it before the app ends — to leave a server first, say. It was written after

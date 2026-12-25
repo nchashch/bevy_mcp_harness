@@ -17,9 +17,10 @@
 //!   zeroed. A written message can't be removed — every reader has its own cursor — but it can
 //!   be rewritten (bevy_playtest_recorder's ADR 0001). winit sends each input again inside a
 //!   `WindowEvent`, which bevy_picking reads: rewritten the same way.
-//! - `PreUpdate`, [`isolate_input`]: while open, `ButtonInput<KeyCode>`/`<MouseButton>` are
-//!   emptied after bevy's input systems — the person types into the note box (text input reads
-//!   the messages), the game reads nothing. Opening releases every held key and button with real
+//! - `PreUpdate`, [`isolate_input`] and [`isolate_pads`]: while open, `ButtonInput<KeyCode>`/
+//!   `<MouseButton>`, touches and the gamepads are emptied inside `InputSystems`, right after
+//!   bevy's input systems, so every reader ordered after that set sees nothing — the person
+//!   types into the note box (text input reads the messages), the game reads nothing. Opening releases every held key and button with real
 //!   messages, so the game doesn't keep walking, and a replay sees the same releases.
 //! - `PreUpdate`, [`filter_signals`], after bevy_markup's `HtmlSignalSystems` (by then every
 //!   signal from this frame's pointer input — clicks, submits, enter/leave — is written, and no
@@ -32,6 +33,9 @@
 //!   hidden while a capture is in flight. Plain captures wait a frame while the
 //!   overlay is installed (`DeferPlainCaptures`), so the frame captured is the one where it hid.
 //! - The dispatch schedule, [`run_actions`]: the actions, as method calls.
+//! - `Last`, [`free_cursor`]: while open, the primary window's cursor is unlocked and shown
+//!   (a first-person game's locked cursor couldn't point at the overlay); closing restores
+//!   the cursor options it had when the overlay opened.
 //!
 //! The agent's panel (`game/panel`) is markup the agent sends: written into the embedded asset
 //! source (`embedded://bevy_mcp_harness/panel/<seq>.html`) and loaded by bevy_markup's loader,
@@ -139,6 +143,14 @@ struct Overlay {
     open: bool,
     /// The overlay paused the game when it opened: closing resumes it.
     paused_it: bool,
+    /// The primary window's cursor when the overlay opened: closing puts it back. A game
+    /// that locks and hides the cursor (a first-person camera) left it locked under the
+    /// overlay, which the person then couldn't point at.
+    cursor_before: Vec<(Entity, bevy::window::CursorOptions)>,
+    /// The game's `HtmlModal` roots, unmarked while the overlay is open: a visible modal
+    /// confines bevy_markup's focus to itself, so its repair took the focus off the note box
+    /// every frame and nothing could be typed over a game menu. Closing marks them again.
+    demoted_modals: Vec<Entity>,
     actions: Vec<Action>,
     capture: CaptureJob,
     /// The plain capture of the last finished capture job, for the status line.
@@ -439,7 +451,18 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
         .add_systems(
             PreUpdate,
             (
-                (mirror_keys, isolate_input).chain().after(InputSystems),
+                // Inside `InputSystems`, right after bevy's own input systems: everything
+                // ordered after the set — bevy_enhanced_input's `EnhancedInputSystems` is — sees
+                // the emptied state. Only `.after(InputSystems)`, the order against such a
+                // reader was the scheduler's choice, and Escape under the overlay opened the
+                // game's pause menu when the reader ran first.
+                (mirror_keys, isolate_input, isolate_pads)
+                    .chain()
+                    .in_set(InputSystems)
+                    .after(bevy::input::keyboard::keyboard_input_system)
+                    .after(bevy::input::mouse::mouse_button_input_system)
+                    .after(bevy::input::touch::touch_screen_input_system)
+                    .after(bevy::input::gamepad::gamepad_event_processing_system),
                 filter_signals.after(HtmlSignalSystems),
                 isolate_late_input
                     .after(HtmlSignalSystems)
@@ -461,7 +484,12 @@ pub(crate) fn install(app: &mut App, scale: f32, keys: &OverlayBindings) {
                 hide_for_capture.before(VisibilitySystems::VisibilityPropagate),
             ),
         )
-        .add_systems(HarnessDispatch, run_actions.before(DispatchRun));
+        .add_systems(HarnessDispatch, run_actions.before(DispatchRun))
+        .add_systems(Last, free_cursor)
+        .add_systems(
+            PostUpdate,
+            demote_game_modals.before(bevy_markup::prelude::HtmlUiSystems::Render),
+        );
     scroll::install(app);
     runs::install(app);
     dialogs::install(app);
@@ -707,21 +735,25 @@ fn isolate_input(
     }
 }
 
-/// While open, the logical keys and the gamepads are emptied too, once the overlay's text field,
-/// focus dispatch and picking have read them this frame: a game reading `ButtonInput<Key>` saw
-/// every letter of a note, and a pad's Start opened its menu under the overlay
-/// (review_0003 C02).
+/// While open, the logical keys are emptied too, once the overlay's text field, focus dispatch
+/// and picking have read them this frame: a game reading `ButtonInput<Key>` saw every letter
+/// of a note (review_0003 C02).
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
-fn isolate_late_input(
-    overlay: Res<Overlay>,
-    keys: Option<ResMut<ButtonInput<Key>>>,
-    mut pads: Query<&mut Gamepad>,
-) {
+fn isolate_late_input(overlay: Res<Overlay>, keys: Option<ResMut<ButtonInput<Key>>>) {
     if !overlay.open {
         return;
     }
     if let Some(mut keys) = keys {
         keys.reset_all();
+    }
+}
+
+/// While open, the gamepads hold nothing: a pad's Start opened the game's menu under the
+/// overlay (review_0003 C02). The overlay's own pad bindings read the pad *events*, which stay.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
+fn isolate_pads(overlay: Res<Overlay>, mut pads: Query<&mut Gamepad>) {
+    if !overlay.open {
+        return;
     }
     for mut pad in &mut pads {
         pad.digital_mut().reset_all();
@@ -954,6 +986,12 @@ fn open(world: &mut World) {
         overlay.paused_it = paused_it;
         overlay.status = None;
     }
+    let cursor_before = world
+        .query_filtered::<(Entity, &bevy::window::CursorOptions), With<PrimaryWindow>>()
+        .iter(world)
+        .map(|(window, cursor)| (window, cursor.clone()))
+        .collect();
+    world.resource_mut::<Overlay>().cursor_before = cursor_before;
     world.resource_mut::<OverlayHasInput>().0 = true;
     crate::record::push_entry(world, crate::record::Entry::Overlay { open: true });
     spawn_overlay(world);
@@ -1033,9 +1071,62 @@ fn close(world: &mut World) {
     {
         call(world, "game/time", json!({"action": "resume"}));
     }
+    let demoted = std::mem::take(&mut world.resource_mut::<Overlay>().demoted_modals);
+    for root in demoted {
+        if let Ok(mut entity) = world.get_entity_mut(root) {
+            entity.insert(bevy_markup::prelude::HtmlModal);
+        }
+    }
+    let cursor_before = std::mem::take(&mut world.resource_mut::<Overlay>().cursor_before);
+    for (window, cursor) in cursor_before {
+        if let Some(mut current) = world.get_mut::<bevy::window::CursorOptions>(window) {
+            *current = cursor;
+        }
+    }
     world.resource_mut::<OverlayHasInput>().0 = false;
     crate::record::push_entry(world, crate::record::Entry::Overlay { open: false });
     info!("playtest overlay closed");
+}
+
+/// While open, the primary window's cursor is free and shown, whatever the game set: written
+/// in `Last`, after the game's systems, so a game that re-locks the cursor every frame doesn't
+/// take it back (winit applies the component after `Last`). Only a change is written.
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
+fn free_cursor(
+    overlay: Res<Overlay>,
+    mut cursors: Query<&mut bevy::window::CursorOptions, With<PrimaryWindow>>,
+) {
+    if !overlay.open {
+        return;
+    }
+    for mut cursor in &mut cursors {
+        if cursor.grab_mode != bevy::window::CursorGrabMode::None || !cursor.visible {
+            cursor.grab_mode = bevy::window::CursorGrabMode::None;
+            cursor.visible = true;
+        }
+    }
+}
+
+/// While open, no game root is an `HtmlModal`: the overlay's fields keep the focus the person
+/// gives them. Checked every frame, so a modal the game opens under the overlay is unmarked too;
+/// each goes back on close. Before bevy_markup's focus repair (after its `Build`).
+#[cfg_attr(feature = "hotpath", hotpath::measure)]
+fn demote_game_modals(
+    mut overlay: ResMut<Overlay>,
+    modals: Query<Entity, (With<bevy_markup::prelude::HtmlModal>, Without<HarnessUi>)>,
+    mut commands: Commands,
+) {
+    if !overlay.open {
+        return;
+    }
+    for root in &modals {
+        commands
+            .entity(root)
+            .remove::<bevy_markup::prelude::HtmlModal>();
+        if !overlay.demoted_modals.contains(&root) {
+            overlay.demoted_modals.push(root);
+        }
+    }
 }
 
 fn spawn_overlay(world: &mut World) {

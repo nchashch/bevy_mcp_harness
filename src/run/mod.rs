@@ -260,6 +260,17 @@ pub(crate) fn install(app: &mut App, config: &McpHarnessConfig) -> RunPaths {
             dir
         }
     };
+    if let Some(captures) = &config.screenshots_dir
+        && !captures.starts_with(&dir)
+    {
+        warn!(
+            "screenshots_dir {} is outside the run folder {}: the overlay's Runs view, notes \
+             about captures and run packs read <run>/captures, so they won't see this run's \
+             captures (leave screenshots_dir unset: run folders are per game already)",
+            captures.display(),
+            dir.display()
+        );
+    }
     let paths = RunPaths {
         captures: config
             .screenshots_dir

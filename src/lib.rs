@@ -236,7 +236,9 @@ pub struct McpHarnessConfig {
     /// Where captures land — persistent, NOT consumed on read, so a human can browse
     /// everything the agent saw. `None` (the default) = the run folder's `captures/`. A
     /// directory shared by concurrent games would cross-contaminate them — game A's
-    /// `game/screenshot/get` poll would return game B's capture.
+    /// `game/screenshot/get` poll would return game B's capture. Outside the run folder, the
+    /// run's own readers — the overlay's Runs view, notes about captures, run packs — don't see
+    /// the captures (a warning at startup says so).
     pub screenshots_dir: Option<PathBuf>,
     /// Headless rendering mode (see [`OffscreenMode`]). `Windowed` = captures come from the
     /// primary window; no camera machinery, no cursor overlay.

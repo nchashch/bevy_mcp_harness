@@ -384,7 +384,9 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
 - `screenshots_dir: Option<PathBuf>`: `None` = the run's `captures/`; set it to keep a
   host's own convention (a directory shared by concurrent games would serve one game's
   capture to another's poll — such a host calls the public
-  `isolated_screenshots_dir(base, mcp_port)` for a `client-<port>/` subdirectory).
+  `isolated_screenshots_dir(base, mcp_port)` for a `client-<port>/` subdirectory). Outside
+  the run folder the run's readers (the overlay's Runs view, notes about captures, packs) miss
+  the captures: they read `<run>/captures`; a startup warning says so.
 - `record: RecordMode` (feature `record`): `Off`, `Record { dir }` (`None` = the run's
   `recording/`), `Replay { dir }`.
 - `overlay_scale: f32` (feature `overlay`, default 1, clamped 0.5–4): the playtest
@@ -944,17 +946,25 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   gamepads in `PreUpdate`, above) — keys into `KeyCode::Unidentified`, mouse buttons into
   `MouseButton::Other(u16::MAX)`, wheel events zeroed — their releases too. While open: mouse buttons off the overlay become
   `MouseButton::Other(u16::MAX)` (picking skips it), motion is zeroed, the wheel off the overlay zeroed, and
-  `ButtonInput<KeyCode/MouseButton>` are `reset_all` after `InputSystems` (text input reads
-  messages, so the editor types). **Input isolation** of the rest (review_0003 C02):
-  `ButtonInput<Key>` and every `Gamepad`'s buttons and axes are emptied later in `PreUpdate`
-  (`isolate_late_input`, after `HtmlSignalSystems`, `InputFocusSystems::Dispatch` and
+  `ButtonInput<KeyCode/MouseButton>`, `Touches` and every `Gamepad`'s buttons and axes are
+  emptied *inside* `InputSystems`, after bevy's own input systems (`isolate_input`,
+  `isolate_pads`): a game reader ordered only `.after(InputSystems)` — bevy_enhanced_input's
+  sets are — could run before an isolation placed there too, and Escape under the overlay
+  opened prototype_19's pause menu (text input reads messages, so the editor types).
+  **Input isolation** of the rest (review_0003 C02): `ButtonInput<Key>` is emptied later in
+  `PreUpdate` (`isolate_late_input`, after `HtmlSignalSystems`, `InputFocusSystems::Dispatch` and
   `PickingSystems::Last`): Bevy's text input reads modifiers from `ButtonInput<Key>` in its
   focus-dispatch observers, so it has to be whole until then. Being emptied every frame, it
   would forget a held key; the overlay keeps its own copy from the keyboard messages
   (`OverlayKeys`, `mirror_keys` after `InputSystems`), puts it back into `ButtonInput<Key>`
   each frame while open, and reads modifiers only from it (Ctrl+wheel, Shift+click,
   Ctrl+Enter, Ctrl+0). Tests hold a modifier with `game/keyboard`, not by writing the
-  resource. **`RemSize`** (review_0003 C01): bevy_markup sets the global `RemSize` to each UI's
+  resource. **Game modals and the cursor** while open: the game's `HtmlModal` roots lose the
+  marker (`demote_game_modals`, `PostUpdate` before bevy_markup's focus repair; closing puts
+  it back), since a visible modal confines bevy_markup's focus and its repair took the focus
+  off the note box every frame; and the primary window's `CursorOptions` are unlocked and
+  shown (`free_cursor`, `Last`, after a game that re-locks it each frame), the ones from
+  opening restored on close. **`RemSize`** (review_0003 C01): bevy_markup sets the global `RemSize` to each UI's
   root `font-size` when it builds it, so the overlay's builds resized every `Val::Rem` in the
   game; `restore_rem_size` (after `HtmlUiSystems::Build`) undoes a change this frame to
   exactly the overlay's root size (`ROOT_FONT_PX` × UI × text size). **Notes are written in the editor** (`overlay/dialogs.rs`,
