@@ -51,6 +51,11 @@ pub(crate) fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
 pub(crate) struct PendingPipelines {
     pub(crate) waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) rendered: std::sync::Arc<std::sync::atomic::AtomicU32>,
+    /// Main-world entity bits of every `ExtractedCamera` that completed a `Render` pass
+    /// (after `QueueSweep` and `Render`) with `waiting_pipelines() == 0`. Used by
+    /// `screenshot {view}` to wait for the actual render-ready condition rather than a fixed
+    /// frame count.
+    pub(crate) ready_cameras: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
 }
 
 /// Render frames a capture waits for after start-up, before "no pipelines compiling" is
@@ -58,28 +63,70 @@ pub(crate) struct PendingPipelines {
 pub(crate) const RENDER_STARTUP_FRAMES: u32 = 3;
 
 /// Installs the [`PendingPipelines`] mirror when the app has a render sub-app. Call from
-/// `Plugin::finish` (the render app exists by then). Without it captures don't wait (plain) or
-/// fall back to the fixed warm-up (`debug_view`).
+/// `Plugin::finish` (the render app exists by then). Runs in `RenderSystems::Cleanup` (after
+/// `QueueSweep` and `Render`), so `waiting_pipelines()` reflects every pipeline queued by
+/// newly extracted cameras on that very pass.
 pub(crate) fn mirror_pending_pipelines(app: &mut App) {
-    use bevy::render::{Render, RenderApp, render_resource::PipelineCache};
+    use bevy::render::{
+        Render, RenderApp, RenderSystems, camera::ExtractedCamera, render_resource::PipelineCache,
+        sync_world::MainEntity,
+    };
     let pending = PendingPipelines::default();
     let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
         return;
     };
     render_app.insert_resource(pending.clone()).add_systems(
         Render,
-        |cache: Res<PipelineCache>, pending: Res<PendingPipelines>| {
-            let waiting = cache.waiting_pipelines().count();
-            pending
-                .waiting
-                .store(waiting, std::sync::atomic::Ordering::Relaxed);
-            let rendered = &pending.rendered;
-            if rendered.load(std::sync::atomic::Ordering::Relaxed) < RENDER_STARTUP_FRAMES {
-                rendered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            }
-        },
+        (
+            |cache: Res<PipelineCache>,
+             cameras: Query<&MainEntity, With<ExtractedCamera>>,
+             pending: Res<PendingPipelines>| {
+                let waiting = cache.waiting_pipelines().count();
+                pending
+                    .waiting
+                    .store(waiting, std::sync::atomic::Ordering::Relaxed);
+                let rendered = &pending.rendered;
+                if rendered.load(std::sync::atomic::Ordering::Relaxed) < RENDER_STARTUP_FRAMES {
+                    rendered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+                let mut ready = pending
+                    .ready_cameras
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                ready.clear();
+                if waiting == 0 {
+                    ready.extend(cameras.iter().map(|main| main.id().to_bits()));
+                }
+            },
+        )
+            .in_set(RenderSystems::Cleanup),
     );
     app.insert_resource(pending);
+}
+
+/// Whether `camera` has resolved its render target on the main world AND completed a
+/// `Render` pass (extracted as an `ExtractedCamera`, pipelines queued) with zero pipelines
+/// still compiling. Without a render app (`PendingPipelines` absent, e.g. bare unit tests),
+/// returns `true`.
+fn view_camera_ready(world: &World, camera: Entity) -> bool {
+    let Some(pending) = world.get_resource::<PendingPipelines>() else {
+        return true;
+    };
+    if world
+        .get::<Camera>(camera)
+        .is_none_or(|cam| cam.computed.target_info.is_none())
+    {
+        return false;
+    }
+    if !render_warm(world) {
+        return false;
+    }
+    let bits = camera.to_bits();
+    pending
+        .ready_cameras
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .contains(&bits)
 }
 
 /// Render pipelines still compiling as of the last render frame (0 without a render app).
@@ -108,13 +155,16 @@ fn render_warm(world: &World) -> bool {
 }
 
 /// A plain capture waiting for pipelines to compile or a freshly spawned `view` camera to
-/// propagate transforms/frusta: spawned by [`plain_capture_runner`] once `frames >= min_frames`
-/// and pipelines are warm (or after [`MAX_WARMUP_FRAMES`]).
+/// finish extraction and pipeline compilation: spawned by [`plain_capture_runner`] once ready
+/// (or after [`MAX_WARMUP_FRAMES`]).
 #[derive(Resource)]
 pub(crate) struct PendingPlainCapture {
     path: PathBuf,
     frames: u32,
-    min_frames: u32,
+    /// When `Some`, wait until this freshly spawned `view` camera has resolved `target_info`
+    /// and completed a render-world `Extract` + `QueueSweep` + `Render` pass with zero
+    /// waiting pipelines ([`view_camera_ready`]).
+    wait_camera: Option<Entity>,
 }
 
 /// Present while harness UI is on screen (the playtest overlay, feature `overlay`): a plain
@@ -382,17 +432,22 @@ fn capture_in_flight_error(world: &World) -> Option<MethodError> {
 /// Spawns a [`PendingPlainCapture`] when the pipelines are warm (or the wait ran out).
 #[cfg_attr(feature = "hotpath", hotpath::measure)]
 pub(crate) fn plain_capture_runner(world: &mut World) {
-    let Some(mut pending) = world.get_resource_mut::<PendingPlainCapture>() else {
+    let Some((frames, wait_camera)) = world.get_resource_mut::<PendingPlainCapture>().map(|mut p| {
+        p.frames += 1;
+        (p.frames, p.wait_camera)
+    }) else {
         return;
     };
-    pending.frames += 1;
-    let frames = pending.frames;
-    if frames < pending.min_frames || (!render_warm(world) && frames < MAX_WARMUP_FRAMES) {
+    let ready = match wait_camera {
+        Some(camera) => view_camera_ready(world, camera),
+        None => render_warm(world),
+    };
+    if !ready && frames < MAX_WARMUP_FRAMES {
         return;
     }
-    if !render_warm(world) {
+    if !ready {
         warn!(
-            "screenshot: the renderer is not warm after {frames} frames ({} pipelines \
+            "screenshot: the renderer is not ready after {frames} frames ({} pipelines \
              compiling); capturing anyway",
             pipelines_compiling(world)
         );
@@ -647,13 +702,13 @@ pub(crate) fn screenshot_start_method(
             None
         }
         DebugView::Plain if is_temp_view => {
-            // Wait 2 frames so the temporary camera's `GlobalTransform`, `Frustum`,
-            // `target_info`, host `HarnessCaptureCamera` visibility systems (e.g. revealing
-            // a local FPS avatar), and render-world view extraction all settle.
+            // Wait for the temporary camera to resolve `target_info`, extract into the render
+            // world, and complete a `QueueSweep`/`Render` pass with zero waiting pipelines
+            // (`view_camera_ready`), rather than guessing a fixed frame count.
             world.insert_resource(PendingPlainCapture {
                 path,
                 frames: 0,
-                min_frames: 2,
+                wait_camera: capture_camera,
             });
             None
         }
@@ -662,7 +717,7 @@ pub(crate) fn screenshot_start_method(
             world.insert_resource(PendingPlainCapture {
                 path,
                 frames: 0,
-                min_frames: 0,
+                wait_camera: None,
             });
             None
         }
@@ -670,7 +725,7 @@ pub(crate) fn screenshot_start_method(
             world.insert_resource(PendingPlainCapture {
                 path,
                 frames: 0,
-                min_frames: 0,
+                wait_camera: None,
             });
             response["note"] = json!(
                 "the renderer is still starting or compiling pipelines — the capture waits for \

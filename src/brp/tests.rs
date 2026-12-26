@@ -3589,9 +3589,40 @@ fn view_capture_spawns_temp_camera_and_despawns_on_restore() {
         "view capture defers for camera warm-up"
     );
 
-    // Frame 1: still waiting (min_frames = 2). Frame 2: spawns capture.
+    // With PendingPipelines present, plain_capture_runner waits until the temp camera has
+    // resolved `target_info` AND the render world reports it extracted with 0 waiting pipelines.
+    let pending = super::PendingPipelines::default();
+    pending.rendered.store(
+        super::RENDER_STARTUP_FRAMES,
+        std::sync::atomic::Ordering::Relaxed,
+    );
+    world.insert_resource(pending.clone());
+
+    // Not ready yet: neither `target_info` nor render-world extraction has completed.
     super::plain_capture_runner(&mut world);
     assert!(world.contains_resource::<super::PendingPlainCapture>());
+
+    // Main-world `target_info` resolved, but render world hasn't extracted the camera yet.
+    world.get_mut::<Camera>(temp).unwrap().computed.target_info =
+        Some(bevy::camera::RenderTargetInfo {
+            physical_size: UVec2::new(1280, 800),
+            scale_factor: 1.0,
+        });
+    super::plain_capture_runner(&mut world);
+    assert!(world.contains_resource::<super::PendingPlainCapture>());
+
+    // Render world extracted `temp` with 1 pipeline still compiling: still waits.
+    pending
+        .waiting
+        .store(1, std::sync::atomic::Ordering::Relaxed);
+    super::plain_capture_runner(&mut world);
+    assert!(world.contains_resource::<super::PendingPlainCapture>());
+
+    // Render world completes with 0 waiting pipelines and `temp` in `ready_cameras`: captures!
+    pending
+        .waiting
+        .store(0, std::sync::atomic::Ordering::Relaxed);
+    pending.ready_cameras.lock().unwrap().push(temp.to_bits());
     super::plain_capture_runner(&mut world);
     assert!(!world.contains_resource::<super::PendingPlainCapture>());
 
