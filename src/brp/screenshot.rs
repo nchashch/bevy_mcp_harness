@@ -107,12 +107,14 @@ fn render_warm(world: &World) -> bool {
     render_started(world) && pipelines_compiling(world) == 0
 }
 
-/// A plain capture requested while pipelines were compiling: spawned by
-/// [`plain_capture_runner`] once none are left, or after [`MAX_WARMUP_FRAMES`].
+/// A plain capture waiting for pipelines to compile or a freshly spawned `view` camera to
+/// propagate transforms/frusta: spawned by [`plain_capture_runner`] once `frames >= min_frames`
+/// and pipelines are warm (or after [`MAX_WARMUP_FRAMES`]).
 #[derive(Resource)]
 pub(crate) struct PendingPlainCapture {
     path: PathBuf,
     frames: u32,
+    min_frames: u32,
 }
 
 /// Present while harness UI is on screen (the playtest overlay, feature `overlay`): a plain
@@ -385,7 +387,7 @@ pub(crate) fn plain_capture_runner(world: &mut World) {
     };
     pending.frames += 1;
     let frames = pending.frames;
-    if !render_warm(world) && frames < MAX_WARMUP_FRAMES {
+    if frames < pending.min_frames || (!render_warm(world) && frames < MAX_WARMUP_FRAMES) {
         return;
     }
     if !render_warm(world) {
@@ -539,9 +541,17 @@ pub(crate) fn screenshot_start_method(
     }
     // Everything is validated before the world is touched: a rejected request changes nothing.
     let params: ScreenshotParams = parse_params(params.0)?;
+    if params.camera.is_some() && params.view.is_some() {
+        return Err(invalid_params("pass camera or view, not both"));
+    }
     let (crop, max_dimension) = params.view();
     let debug_view = DebugView::parse(params.debug_view.as_deref())?;
-    let capture_camera = params
+    let validated_view = params
+        .view
+        .as_ref()
+        .map(ValidatedView::parse)
+        .transpose()?;
+    let explicit_camera = params
         .camera
         .map(|EntityParam(entity)| require_camera(world, entity))
         .transpose()?;
@@ -554,12 +564,22 @@ pub(crate) fn screenshot_start_method(
         #[cfg(physics_view)]
         DebugView::Physics => physics_debug::check_available(world)?,
         #[cfg(feature = "render_debug")]
-        DebugView::Overlay { .. } => {
-            render_debug::resolve_camera(world, capture_camera)?;
+        DebugView::Overlay { .. } if validated_view.is_none() => {
+            render_debug::resolve_camera(world, explicit_camera)?;
         }
         #[cfg(feature = "render_debug")]
         DebugView::Ids => {
-            ids_view::check_available(world, capture_camera)?;
+            if validated_view.is_some() {
+                // `spawn_view_camera` spawns a `Camera3d`, so check only the material store.
+                if !world.contains_resource::<Assets<ids_view::IdsMaterial>>() {
+                    return Err(MethodError::internal(
+                        "debug_view \"ids\" needs bevy's PbrPlugin, added before \
+                         bevy_mcp_harness (DefaultPlugins first)",
+                    ));
+                }
+            } else {
+                ids_view::check_available(world, explicit_camera)?;
+            }
         }
         _ => {}
     }
@@ -570,6 +590,22 @@ pub(crate) fn screenshot_start_method(
     };
 
     let path = next_screenshot_path(&dir, params.label.as_deref());
+    // The accessibility option: a debug view's (or temporary third-person `view`'s) frames go
+    // to an image, and the window goes black. Raise BEFORE spawning the temp view camera so it
+    // targets the curtain image when windowed.
+    let debug_view_name = debug_view.name();
+    super::curtain::raise_for(
+        world,
+        if validated_view.is_some() {
+            "view"
+        } else {
+            &debug_view_name
+        },
+    );
+    let (capture_camera, is_temp_view, hide_ui) = match &validated_view {
+        Some(view) => (Some(spawn_view_camera(world, view)), true, view.hide_ui),
+        None => (explicit_camera, false, false),
+    };
     // Persist the encode geometry for the poll handler (see [`LastCaptureParams`]). Marks are
     // collected in `record_capture` on the frame the capture actually spawns so deferred
     // captures stay aligned with moving entities (review_0005 E12).
@@ -582,10 +618,8 @@ pub(crate) fn screenshot_start_method(
         marks: Vec::new(),
         marks_table: None,
     });
-    // The accessibility option: a debug view's frames go to an image, the window goes black.
-    super::curtain::raise_for(world, &debug_view.name());
     if let Some(camera) = capture_camera {
-        begin_camera_capture(world, camera);
+        begin_camera_capture(world, camera, is_temp_view, hide_ui);
     }
     world.insert_resource(CaptureInFlight {
         path: path.clone(),
@@ -601,21 +635,43 @@ pub(crate) fn screenshot_start_method(
     });
     // `(debug_view, note)` for a deferred capture.
     let deferred: Option<(String, &str)> = match debug_view {
-        // Taken now unless the renderer is still starting or compiling pipelines (a fresh 3D
-        // scene's first second): then it waits — see [`PendingPipelines`].
+        // Taken now unless a freshly spawned `view` camera needs frames to propagate
+        // transforms/frusta/avatar visibility, harness UI is hiding, or pipelines are still
+        // compiling (see [`PendingPipelines`]).
         DebugView::Plain
-            if render_warm(world) && !world.contains_resource::<DeferPlainCaptures>() =>
+            if !is_temp_view
+                && render_warm(world)
+                && !world.contains_resource::<DeferPlainCaptures>() =>
         {
             spawn_plain_capture(world, path);
             None
         }
+        DebugView::Plain if is_temp_view => {
+            // Wait 2 frames so the temporary camera's `GlobalTransform`, `Frustum`,
+            // `target_info`, host `HarnessCaptureCamera` visibility systems (e.g. revealing
+            // a local FPS avatar), and render-world view extraction all settle.
+            world.insert_resource(PendingPlainCapture {
+                path,
+                frames: 0,
+                min_frames: 2,
+            });
+            None
+        }
         DebugView::Plain if render_warm(world) => {
             // Harness UI is on screen: one frame for it to hide.
-            world.insert_resource(PendingPlainCapture { path, frames: 0 });
+            world.insert_resource(PendingPlainCapture {
+                path,
+                frames: 0,
+                min_frames: 0,
+            });
             None
         }
         DebugView::Plain => {
-            world.insert_resource(PendingPlainCapture { path, frames: 0 });
+            world.insert_resource(PendingPlainCapture {
+                path,
+                frames: 0,
+                min_frames: 0,
+            });
             response["note"] = json!(
                 "the renderer is still starting or compiling pipelines — the capture waits for \
                  it; the first \
@@ -686,11 +742,146 @@ pub(crate) fn screenshot_start_method(
 pub(crate) struct ScreenshotParams {
     label: Option<String>,
     camera: Option<EntityParam>,
+    view: Option<ScreenshotView>,
     #[serde(default, deserialize_with = "deserialize_crop")]
     crop: Option<[u32; 4]>,
     max_dimension: Option<u64>,
     debug_view: Option<String>,
     marks: Option<bool>,
+}
+
+/// Arbitrary-transform 3D camera specification for `game/screenshot` (`view`).
+#[derive(serde::Deserialize, Clone, Debug)]
+pub(crate) struct ScreenshotView {
+    position: [f64; 3],
+    look_at: [f64; 3],
+    up: Option<[f64; 3]>,
+    fov_deg: Option<f64>,
+    hide_ui: Option<bool>,
+}
+
+struct ValidatedView {
+    position: Vec3,
+    look_at: Vec3,
+    up: Vec3,
+    fov_deg: Option<f32>,
+    hide_ui: bool,
+}
+
+impl ValidatedView {
+    fn parse(raw: &ScreenshotView) -> Result<Self, MethodError> {
+        let vec3 = |parts: [f64; 3], field: &str| -> Result<Vec3, MethodError> {
+            let v = Vec3::new(parts[0] as f32, parts[1] as f32, parts[2] as f32);
+            if parts.iter().any(|n| !n.is_finite()) || !v.is_finite() {
+                return Err(invalid_params(format!(
+                    "{field}: expected three finite numbers [x, y, z]"
+                )));
+            }
+            Ok(v)
+        };
+        let position = vec3(raw.position, "view.position")?;
+        let look_at = vec3(raw.look_at, "view.look_at")?;
+        if position.distance_squared(look_at) < 1e-6 {
+            return Err(invalid_params(
+                "view: position and look_at must not be the same point",
+            ));
+        }
+        let up = match raw.up {
+            Some(up) => vec3(up, "view.up")?,
+            None => Vec3::Y,
+        };
+        if up.length_squared() < 1e-6 {
+            return Err(invalid_params("view.up: must be a non-zero vector"));
+        }
+        let forward = (look_at - position).normalize();
+        if forward.cross(up.normalize()).length_squared() < 1e-6 {
+            return Err(invalid_params(
+                "view.up: must not be parallel to look_at - position",
+            ));
+        }
+        let fov_deg = match raw.fov_deg {
+            Some(deg) if deg.is_finite() && (1.0..=179.0).contains(&deg) => Some(deg as f32),
+            Some(_) => {
+                return Err(invalid_params(
+                    "view.fov_deg: expected a finite angle in 1..=179",
+                ));
+            }
+            None => None,
+        };
+        Ok(Self {
+            position,
+            look_at,
+            up,
+            fov_deg,
+            hide_ui: raw.hide_ui.unwrap_or(true),
+        })
+    }
+}
+
+/// Spawns a temporary `Camera3d` at `view`'s transform for a single capture, copying key
+/// rendering components (`Msaa`, `Projection`, `Exposure`, and under `render_debug`
+/// `Tonemapping`/`DistanceFog`/`Skybox`) from the active scene camera so it matches the game's
+/// look without recompiling unnecessary pipeline variants.
+fn spawn_view_camera(world: &mut World, view: &ValidatedView) -> Entity {
+    let template = default_scene_camera(world);
+    let render_target = super::curtain::capture_image(world)
+        .map(RenderTarget::Image)
+        .unwrap_or(RenderTarget::Window(WindowRef::Primary));
+    let msaa = template.and_then(|cam| world.get::<Msaa>(cam).copied());
+    let exposure = template.and_then(|cam| world.get::<bevy::camera::Exposure>(cam).copied());
+    let projection = match view.fov_deg {
+        Some(deg) => Projection::Perspective(PerspectiveProjection {
+            fov: deg.to_radians(),
+            ..default()
+        }),
+        None => template
+            .and_then(|cam| world.get::<Projection>(cam).cloned())
+            .unwrap_or_default(),
+    };
+    #[cfg(feature = "render_debug")]
+    let (tonemapping, fog, skybox) = (
+        template.and_then(|cam| {
+            world
+                .get::<bevy::core_pipeline::tonemapping::Tonemapping>(cam)
+                .copied()
+        }),
+        template.and_then(|cam| world.get::<bevy::pbr::DistanceFog>(cam).cloned()),
+        template.and_then(|cam| world.get::<bevy::light::Skybox>(cam).cloned()),
+    );
+    let transform = Transform::from_translation(view.position).looking_at(view.look_at, view.up);
+    let mut entity = world.spawn((
+        Camera3d::default(),
+        Camera {
+            order: CAPTURE_CAMERA_ORDER,
+            clear_color: ClearColorConfig::Default,
+            ..default()
+        },
+        render_target,
+        projection,
+        transform,
+        GlobalTransform::from(transform),
+        crate::headless::HarnessCaptureCamera,
+        Name::new("HarnessViewCamera"),
+    ));
+    if let Some(msaa) = msaa {
+        entity.insert(msaa);
+    }
+    if let Some(exposure) = exposure {
+        entity.insert(exposure);
+    }
+    #[cfg(feature = "render_debug")]
+    {
+        if let Some(tonemapping) = tonemapping {
+            entity.insert(tonemapping);
+        }
+        if let Some(fog) = fog {
+            entity.insert(fog);
+        }
+        if let Some(skybox) = skybox {
+            entity.insert(skybox);
+        }
+    }
+    entity.id()
 }
 
 impl ScreenshotParams {
@@ -823,7 +1014,12 @@ fn require_camera(world: &World, entity: Entity) -> Result<Entity, MethodError> 
 /// deactivated for the capture — except the UI camera (the `IsDefaultUiCamera` holder),
 /// which is raised above the requested camera at once so UI and the agent cursor appear in
 /// this very frame's capture, not only after the next `Update`.
-fn begin_camera_capture(world: &mut World, camera_entity: Entity) {
+fn begin_camera_capture(
+    world: &mut World,
+    camera_entity: Entity,
+    despawn_on_restore: bool,
+    hide_ui: bool,
+) {
     let Some(camera) = world.get::<Camera>(camera_entity) else {
         return;
     };
@@ -835,10 +1031,11 @@ fn begin_camera_capture(world: &mut World, camera_entity: Entity) {
         &Camera,
         &RenderTarget,
         Has<bevy::ui::IsDefaultUiCamera>,
+        Has<Camera3d>,
     )>();
     let mut deactivated = Vec::new();
     let mut ui_camera = None;
-    for (entity, camera, target, is_ui) in others.iter(world) {
+    for (entity, camera, target, is_ui, is_3d) in others.iter(world) {
         if entity == camera_entity
             || !camera.is_active
             || !requested_target
@@ -847,8 +1044,11 @@ fn begin_camera_capture(world: &mut World, camera_entity: Entity) {
         {
             continue;
         }
-        if is_ui {
-            ui_camera = Some((entity, camera.order));
+        // Only keep a pure 2D UI camera active on top when `!hide_ui`: a 3D camera carrying
+        // `IsDefaultUiCamera` (e.g. a first-person `Camera3d` that also draws the HUD) would
+        // draw the entire first-person 3D scene over the requested capture camera.
+        if is_ui && !is_3d && !hide_ui {
+            ui_camera = Some((entity, camera.order, camera.clear_color));
         } else {
             deactivated.push(entity);
         }
@@ -858,7 +1058,7 @@ fn begin_camera_capture(world: &mut World, camera_entity: Entity) {
             camera.is_active = false;
         }
     }
-    if let Some((entity, _)) = ui_camera
+    if let Some((entity, _, _)) = ui_camera
         && let Some(mut camera) = world.get_mut::<Camera>(entity)
     {
         camera.order = CAPTURE_CAMERA_ORDER + 1;
@@ -872,6 +1072,7 @@ fn begin_camera_capture(world: &mut World, camera_entity: Entity) {
         entity: camera_entity,
         original_order,
         original_clear,
+        despawn_on_restore,
         deactivated,
         ui_camera,
     });
@@ -895,10 +1096,12 @@ pub(crate) struct CameraCaptureRestore {
     entity: Entity,
     original_order: isize,
     original_clear: ClearColorConfig,
+    /// Temporary `view` camera spawned by `screenshot`: despawn instead of restoring.
+    despawn_on_restore: bool,
     /// Cameras on the same target switched off for the capture, switched back on afterwards.
     deactivated: Vec<Entity>,
-    /// The UI camera raised above the capture camera, with its original order.
-    ui_camera: Option<(Entity, isize)>,
+    /// The UI camera raised above the capture camera, with its original order and clear config.
+    ui_camera: Option<(Entity, isize, ClearColorConfig)>,
 }
 
 /// The draw order a camera-targeted capture raises its camera to (the UI camera goes one
@@ -951,7 +1154,9 @@ pub(crate) fn restore_camera_order(
     mut commands: Commands,
 ) {
     if let Some(restore) = restore {
-        if let Ok(mut camera) = cameras.get_mut(restore.entity) {
+        if restore.despawn_on_restore {
+            commands.entity(restore.entity).despawn();
+        } else if let Ok(mut camera) = cameras.get_mut(restore.entity) {
             camera.order = restore.original_order;
             camera.clear_color = restore.original_clear;
         }
@@ -960,10 +1165,11 @@ pub(crate) fn restore_camera_order(
                 camera.is_active = true;
             }
         }
-        if let Some((entity, order)) = restore.ui_camera
+        if let Some((entity, order, clear)) = restore.ui_camera
             && let Ok(mut camera) = cameras.get_mut(entity)
         {
             camera.order = order;
+            camera.clear_color = clear;
         }
         commands.remove_resource::<CameraCaptureRestore>();
     }
@@ -982,7 +1188,11 @@ pub(crate) fn undo_camera_capture(world: &mut World) {
     let Some(restore) = world.remove_resource::<CameraCaptureRestore>() else {
         return;
     };
-    if let Some(mut camera) = world.get_mut::<Camera>(restore.entity) {
+    if restore.despawn_on_restore {
+        if let Ok(entity) = world.get_entity_mut(restore.entity) {
+            entity.despawn();
+        }
+    } else if let Some(mut camera) = world.get_mut::<Camera>(restore.entity) {
         camera.order = restore.original_order;
         camera.clear_color = restore.original_clear;
     }
@@ -991,10 +1201,11 @@ pub(crate) fn undo_camera_capture(world: &mut World) {
             camera.is_active = true;
         }
     }
-    if let Some((entity, order)) = restore.ui_camera
+    if let Some((entity, order, clear)) = restore.ui_camera
         && let Some(mut camera) = world.get_mut::<Camera>(entity)
     {
         camera.order = order;
+        camera.clear_color = clear;
     }
 }
 

@@ -150,7 +150,9 @@ pub use build_info::GameBuild;
 pub use components::{CaptureComponents, Salient};
 pub use dispatch::{MethodError, MethodResult};
 pub use game_frame::GameFrame;
-pub use headless::{HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget};
+pub use headless::{
+    HarnessCaptureCamera, HeadlessUiCameraBootstrap, NoRenderMode, OffscreenRenderTarget,
+};
 pub use logs::log_capture_layer;
 pub use mcp::{EntityId, HarnessClient, HarnessTool, McpAuth};
 #[cfg(feature = "overlay")]

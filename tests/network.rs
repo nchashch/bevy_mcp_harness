@@ -761,10 +761,17 @@ fn mcp_tools_do_what_they_say() {
         let bad_key_reset = mcp.request("tools/call", json!({"name": "keyboard_input", "arguments": {"reset": true, "tap": true}})).await;
         assert_eq!(bad_key_reset["result"]["isError"], json!(true), "{bad_key_reset}");
 
-        // World access by short names: find, inspect (reading only: no tool writes the world).
-        let found = tool(&mut mcp, "find_entities", json!({"name_contains": "FUZZ_CUBE", "with": ["Transform"]})).await;
+        // World access by short names: find (including inline `values`), inspect (reading only: no tool writes the world).
+        let found = tool(&mut mcp, "find_entities", json!({"name_contains": "FUZZ_CUBE", "with": ["Transform"], "values": ["Transform"]})).await;
         assert_eq!(found["total"], json!(1), "{found}");
+        assert_eq!(found["entities"][0]["values"]["Transform"]["translation"], json!([0.0, 0.0, 0.0]), "{found}");
         let cube = found["entities"][0]["entity"].clone();
+        // `screenshot` refuses camera + view together before touching the world.
+        let both_cam_view = mcp
+            .request("tools/call", json!({"name": "screenshot", "arguments": {"camera": cube, "view": {"position": [0, 2, 5], "look_at": [0, 0, 0]}}}))
+            .await;
+        assert_eq!(both_cam_view["result"]["isError"], json!(true), "{both_cam_view}");
+        assert!(both_cam_view["result"]["content"][0]["text"].as_str().unwrap().contains("not both"), "{both_cam_view}");
         let inspected = tool(&mut mcp, "inspect", json!({"entity": cube, "components": ["Transform"]})).await;
         assert_eq!(inspected["components"]["Transform"]["translation"], json!([0.0, 0.0, 0.0]), "{inspected}");
         let gone = mcp.request("tools/call", json!({"name": "set_value", "arguments": {}})).await;

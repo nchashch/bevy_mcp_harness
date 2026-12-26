@@ -179,12 +179,14 @@ pub fn retarget_cameras_to_offscreen(
     }
 }
 
-/// A camera the harness spawns for one capture (the ids view's copy of the game camera): it
-/// keeps its own order and clear colour, so [`keep_ui_camera_drawn_last`] leaves it out — it
-/// would otherwise hand the copy the game's clear colour, and the ids view's background must
-/// be black.
+/// A camera the harness spawns for one capture (an arbitrary-transform `screenshot {view}`
+/// camera, or the ids view's copy of the game camera): it keeps its own order and clear
+/// colour, so [`keep_ui_camera_drawn_last`] leaves it out. Host apps can query
+/// `With<HarnessCaptureCamera>` to react while an external harness camera is active (for
+/// example, revealing the local player's avatar mesh in a first-person game during a
+/// third-person `view` capture).
 #[derive(Component)]
-pub(crate) struct HarnessCaptureCamera;
+pub struct HarnessCaptureCamera;
 
 /// Marks headless mode's `Startup`-spawned UI camera specifically, distinguishing it from the
 /// app's own content cameras (which may also carry `IsDefaultUiCamera`) so

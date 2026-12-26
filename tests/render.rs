@@ -293,6 +293,24 @@ fn the_capture_path_draws_the_scene() {
     assert!(colours(&through.view) > 1000);
     assert_eq!(cameras(&game), before, "the cameras are put back");
 
+    // Arbitrary-transform `view` capture: renders from a temporary 3D camera, projects
+    // entities from that viewpoint, and despawns the temporary camera afterwards.
+    let from_view = game.capture(json!({
+        "view": {
+            "position": [0.0, 6.0, 6.0],
+            "look_at": [0.0, 0.5, 0.0],
+            "fov_deg": 55.0,
+        }
+    }));
+    assert!(colours(&from_view.view) > 1000, "view capture rendered the scene");
+    assert_ne!(from_view.view, first.view, "view capture shows a different viewpoint");
+    let view_entities = from_view.poll["entities"].as_array().expect("view entities table");
+    assert!(
+        view_entities.iter().any(|row| row["name"] == json!("red_cube")),
+        "red_cube projected from the view camera: {view_entities:?}"
+    );
+    assert_eq!(cameras(&game), before, "the temporary view camera was despawned");
+
     // Marks: numbered boxes on the served view, the file on disk clean.
     let marked = game.capture(json!({"marks": true}));
     let marks = marked.poll["marks"].as_array().expect("a marks table");

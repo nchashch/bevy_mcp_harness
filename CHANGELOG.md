@@ -70,6 +70,16 @@ The design history behind these changes lives in
 
 ### Added
 
+- **`screenshot {view}`**: captures from an arbitrary 3D world-space viewpoint
+  `{position, look_at, up?, fov_deg?, hide_ui?}` by spawning a temporary `Camera3d` tagged
+  with the newly re-exported [`HarnessCaptureCamera`] component for one capture (despawned
+  afterwards), eliminating the need for a separate observer client to take third-person shots.
+  Host apps can query `With<HarnessCaptureCamera>` to reveal first-person-hidden local avatars
+  during the capture.
+- **`find_entities {values}`**: accepts a list of up to 16 short component names (e.g.
+  `["Position", "Rotation", "LinearVelocity"]`) and returns their reflected JSON values inline
+  under each match's `values` map in a single call, enabling low-token vision-free playtesting
+  without `1 + N` `inspect` round-trips.
 - **`HarnessTool::with_method(name)`**: associates a custom host MCP tool with the
   `register_game_method_with_precondition` method it calls, so `plan_check` runs the
   declared precondition even when the tool name differs from the method name (e.g.

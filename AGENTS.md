@@ -60,7 +60,7 @@ file in the same change; do not append changelog entries. Release-facing changes
   `register_game_method*`, `HarnessClient`/`HarnessTool`, `MethodResult`/`MethodError`,
   `McpAuth`, `log_capture_layer`, `CaptureComponents` and the `Salient` attribute, the `record` feature's `RecordMode`/`RecordSeed`/
   `RecordAppExt`, the `overlay` feature's `OverlayBindings`, the headless
-  marker types, the hook type aliases, a few constants; `schemars`/`serde_json`, which the
+  marker types (`HarnessCaptureCamera`, `HeadlessUiCameraBootstrap`, `NoRenderMode`, `OffscreenRenderTarget`), the hook type aliases, a few constants; `schemars`/`serde_json`, which the
   hook and tool signatures use). Every public item is a semver promise: a tool's argument
   struct once was one, so each new argument was formally a breaking change. Make a new item
   public only when a host needs it, and run `cargo semver-checks --only-explicit-features

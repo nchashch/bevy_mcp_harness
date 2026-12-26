@@ -97,20 +97,26 @@ pub(crate) fn resolve_type<'r>(
     }
 }
 
+/// Maximum number of component values requested inline per `game/find` call.
+const MAX_FIND_VALUES: usize = 16;
+
 /// `game/find` params (see [`find_method`]).
 #[derive(serde::Deserialize, Default)]
 pub(crate) struct FindParams {
     name_contains: Option<String>,
     with: Option<Vec<String>>,
     components: Option<bool>,
+    values: Option<Vec<String>>,
     limit: Option<usize>,
 }
 
 /// `game/find` — entities by name and/or components, by short names. Params (all optional):
 /// `name_contains` (case-insensitive substring of the `Name`), `with` (component names that
 /// must all be present), `components: true` (list each match's reflected components by short
-/// name), `limit` (default 50, at most [`MAX_FIND`]). Returns `{total, entities: [{entity,
-/// name?, components?}]}`, entities in id order; `total` counts every match past the limit.
+/// name), `values` (short component names whose reflected values are serialized inline on each
+/// match under `values`, at most [`MAX_FIND_VALUES`]), `limit` (default 50, at most
+/// [`MAX_FIND`]). Returns `{total, entities: [{entity, name?, components?, values?}]}`,
+/// entities in id order; `total` counts every match past the limit.
 /// Resource entities (Bevy keeps each resource on one) are left out. With neither filter, it
 /// adds `common`: the reflected components the most entities carry,
 /// with counts — what to pass as `with` (review_0004 D12: an unfiltered call was a list of
@@ -120,6 +126,15 @@ pub(crate) fn find_method(
     world: &mut World,
 ) -> MethodResult {
     let params: FindParams = parse_params(params.0)?;
+    if params
+        .values
+        .as_ref()
+        .is_some_and(|values| values.len() > MAX_FIND_VALUES)
+    {
+        return Err(invalid_params(format!(
+            "values: at most {MAX_FIND_VALUES} components per find_entities call"
+        )));
+    }
     let limit = params.limit.unwrap_or(50).min(MAX_FIND);
     let needle = params
         .name_contains
@@ -136,6 +151,16 @@ pub(crate) fn find_method(
         .flatten()
         .map(|name| resolve_type(&registry, name, TypeKind::Component).map(|r| r.type_id()))
         .collect::<Result<_, _>>()?;
+    let mut value_types: Vec<&bevy::reflect::TypeRegistration> = Vec::new();
+    for name in params.values.iter().flatten() {
+        let registration = resolve_type(&registry, name, TypeKind::Component)?;
+        if value_types
+            .iter()
+            .all(|seen| seen.type_id() != registration.type_id())
+        {
+            value_types.push(registration);
+        }
+    }
 
     let mut entities: Vec<Entity> = world.query::<Entity>().iter(world).collect();
     entities.sort_unstable();
@@ -201,6 +226,15 @@ pub(crate) fn find_method(
                 .collect();
             names.sort_unstable();
             row.insert("components".into(), json!(names));
+        }
+        if !value_types.is_empty() {
+            let mut values = serde_json::Map::new();
+            for registration in &value_types {
+                if let Some(value) = serialize_component(entity_ref, registration, &registry) {
+                    values.insert(short_name(registration).to_owned(), value);
+                }
+            }
+            row.insert("values".into(), serde_json::Value::Object(values));
         }
         found.push(serde_json::Value::Object(row));
     }
@@ -341,18 +375,9 @@ fn inspect_entity(
         {
             continue;
         }
-        let Some(reflected) = registration
-            .data::<ReflectComponent>()
-            .and_then(|reflect| reflect.reflect(entity_ref))
-        else {
+        let Some(value) = serialize_component(entity_ref, registration, registry) else {
             continue;
         };
-        let serializer = bevy::reflect::serde::TypedReflectSerializer::new(
-            reflected.as_partial_reflect(),
-            registry,
-        );
-        let value = serde_json::to_value(&serializer)
-            .unwrap_or_else(|err| json!(format!("<not serializable: {}>", short_error(&err))));
         components.insert(short_name(registration).to_owned(), value);
         shown += 1;
     }
@@ -379,6 +404,26 @@ fn inspect_entity(
         answer["unreflected"] = json!(total.saturating_sub(shown));
     }
     Ok(answer)
+}
+
+/// Serializes one reflected component on `entity_ref` to JSON; `None` if absent or unreflected.
+fn serialize_component(
+    entity_ref: bevy::ecs::world::EntityRef<'_>,
+    registration: &bevy::reflect::TypeRegistration,
+    registry: &TypeRegistry,
+) -> Option<serde_json::Value> {
+    if !entity_ref.contains_type_id(registration.type_id()) {
+        return None;
+    }
+    let reflected = registration
+        .data::<ReflectComponent>()
+        .and_then(|reflect| reflect.reflect(entity_ref))?;
+    let serializer =
+        bevy::reflect::serde::TypedReflectSerializer::new(reflected.as_partial_reflect(), registry);
+    Some(
+        serde_json::to_value(&serializer)
+            .unwrap_or_else(|err| json!(format!("<not serializable: {}>", short_error(&err)))),
+    )
 }
 
 /// One watched value, as callers name it: a component field (`entity` + `component`) or a

@@ -687,6 +687,9 @@ pub struct FindEntitiesParams {
     pub with: Option<Vec<String>>,
     /// List each match's components by short name.
     pub components: Option<bool>,
+    /// Short component names (e.g. `["Position", "LinearVelocity"]`, at most 16) whose
+    /// reflected values are returned inline under each match's `values` map in one call.
+    pub values: Option<Vec<String>>,
     /// Most entities to list (default 50, at most 500); `total` counts every match.
     pub limit: Option<u32>,
 }
@@ -1874,6 +1877,21 @@ pub(crate) fn compact_schema(
     }
 }
 
+/// Arbitrary-transform 3D camera viewpoint for `screenshot {view}`.
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+pub struct ScreenshotViewParams {
+    /// World-space camera position `[x, y, z]`.
+    pub position: [f64; 3],
+    /// World-space point `[x, y, z]` to look at.
+    pub look_at: [f64; 3],
+    /// Optional world-space up vector `[x, y, z]` (default `[0, 1, 0]`).
+    pub up: Option<[f64; 3]>,
+    /// Optional vertical field of view in degrees (`1..=179`).
+    pub fov_deg: Option<f64>,
+    /// Hide UI during this capture (default `true` so HUD/crosshairs stay out of third-person shots).
+    pub hide_ui: Option<bool>,
+}
+
 /// The `screenshot` tool's parameters — both optional; omit them for a full-frame capture.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct ScreenshotParams {
@@ -1893,8 +1911,11 @@ pub struct ScreenshotParams {
     /// Number on-screen entities and clickable UI on the image; adds a `marks` table.
     pub marks: Option<bool>,
     /// Capture through this camera (an entity id from `cameras`) for one frame; every camera
-    /// is put back afterwards.
+    /// is put back afterwards. Mutually exclusive with `view`.
     pub camera: Option<EntityId>,
+    /// Capture from an arbitrary 3D viewpoint `{position, look_at, up?, fov_deg?, hide_ui?}`
+    /// using a temporary camera for one frame (despawned afterwards). Mutually exclusive with `camera`.
+    pub view: Option<ScreenshotViewParams>,
 }
 
 /// How many times [`GameTools::capture`] polls, and how long it waits between polls.
@@ -2277,11 +2298,21 @@ impl GameTools {
             refresh,
             marks,
             camera,
+            view,
         }): Parameters<ScreenshotParams>,
     ) -> Result<CallToolResult, ErrorData> {
+        if camera.is_some() && view.is_some() {
+            return Err(ErrorData::invalid_params(
+                "pass camera or view, not both".to_owned(),
+                None,
+            ));
+        }
         let mut base_params = json!({});
         if let Some(camera) = camera {
             base_params["camera"] = json!(camera);
+        }
+        if let Some(view) = view {
+            base_params["view"] = json!(view);
         }
         if marks == Some(true) {
             base_params["marks"] = json!(true);
@@ -2988,10 +3019,17 @@ impl GameTools {
             name_contains,
             with,
             components,
+            values,
             limit,
         }): Parameters<FindEntitiesParams>,
     ) -> Result<CallToolResult, ErrorData> {
-        let params = json!({"name_contains": name_contains, "with": with, "components": components, "limit": limit});
+        let params = json!({
+            "name_contains": name_contains,
+            "with": with,
+            "components": components,
+            "values": values,
+            "limit": limit,
+        });
         let result = self.brp(&self.method("find"), params).await?;
         Self::text_result(result)
     }

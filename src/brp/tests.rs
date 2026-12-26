@@ -3443,3 +3443,163 @@ fn deferred_capture_collects_marks_on_capture_frame() {
         "marks reflect capture-frame position, not request-frame position"
     );
 }
+
+/// `game/find` `values` returns requested reflected components inline per matched entity in a
+/// single call (omitting optional components an entity doesn't carry, rejecting unknown names
+/// or > 16 names up front).
+#[test]
+fn find_entities_returns_requested_component_values_inline() {
+    let mut app = no_render_app();
+    app.register_type::<Hp>();
+    let a = app
+        .world_mut()
+        .spawn((
+            Name::new("cube_a"),
+            Transform::from_xyz(1.0, 2.0, 3.0),
+            Hp(50),
+        ))
+        .id();
+    let b = app
+        .world_mut()
+        .spawn((Name::new("cube_b"), Transform::from_xyz(4.0, 5.0, 6.0)))
+        .id();
+    app.update();
+
+    let answer = crate::dispatch::run(
+        app.world_mut(),
+        "game/find",
+        Some(json!({
+            "name_contains": "cube_",
+            "values": ["Transform", "Hp", "Transform"],
+        })),
+    )
+    .unwrap();
+    assert_eq!(answer["total"], json!(2), "{answer}");
+    let rows = answer["entities"].as_array().unwrap();
+    let row_a = rows
+        .iter()
+        .find(|row| row["entity"] == json!(a.to_bits()))
+        .unwrap();
+    let row_b = rows
+        .iter()
+        .find(|row| row["entity"] == json!(b.to_bits()))
+        .unwrap();
+    assert_eq!(
+        row_a["values"]["Transform"]["translation"],
+        json!([1.0, 2.0, 3.0])
+    );
+    assert_eq!(row_a["values"]["Hp"], json!(50));
+    assert_eq!(
+        row_b["values"]["Transform"]["translation"],
+        json!([4.0, 5.0, 6.0])
+    );
+    assert!(
+        row_b["values"].get("Hp").is_none(),
+        "missing optional component is omitted: {row_b}"
+    );
+
+    // Unknown component name fails cleanly even when no entities match.
+    let bad = crate::dispatch::run(
+        app.world_mut(),
+        "game/find",
+        Some(json!({"name_contains": "nobody", "values": ["NotAComponent"]})),
+    )
+    .unwrap_err();
+    assert_eq!(bad.code, crate::MethodError::INVALID_PARAMS);
+
+    // Over 16 requested values fails cleanly.
+    let too_many: Vec<&str> = vec!["Transform"; 17];
+    let over = crate::dispatch::run(
+        app.world_mut(),
+        "game/find",
+        Some(json!({"values": too_many})),
+    )
+    .unwrap_err();
+    assert_eq!(over.code, crate::MethodError::INVALID_PARAMS);
+}
+
+/// `game/screenshot` `view` validates geometry, spawns a temporary `HarnessCaptureCamera`
+/// `Camera3d`, deactivates any existing `Camera3d` (even one holding `IsDefaultUiCamera`),
+/// defers for warm-up frames, and despawns the temporary camera on restore.
+#[test]
+fn view_capture_spawns_temp_camera_and_despawns_on_restore() {
+    let (mut world, _dir) = capture_world("view-capture");
+    // Simulate a first-person Camera3d that ALSO holds IsDefaultUiCamera (like prototype_19).
+    let fps_cam = world
+        .spawn((
+            Camera3d::default(),
+            Camera::default(),
+            bevy::camera::RenderTarget::default(),
+            bevy::ui::IsDefaultUiCamera,
+            Msaa::Off,
+        ))
+        .id();
+
+    // Validation failures leave the world untouched.
+    for bad in [
+        json!({"camera": fps_cam.to_bits(), "view": {"position": [0, 2, 5], "look_at": [0, 0, 0]}}),
+        json!({"view": {"position": [1, 1, 1], "look_at": [1, 1, 1]}}),
+        json!({"view": {"position": [0, 2, 5], "look_at": [0, 0, 0], "up": [0, 0, 0]}}),
+        json!({"view": {"position": [0, 5, 0], "look_at": [0, 0, 0], "up": [0, 1, 0]}}),
+        json!({"view": {"position": [0, 2, 5], "look_at": [0, 0, 0], "fov_deg": 0.0}}),
+        json!({"view": {"position": [0, 2, 5], "look_at": [0, 0, 0], "fov_deg": 180.0}}),
+    ] {
+        let err = super::screenshot_start_method(In(Some(bad.clone())), &mut world).unwrap_err();
+        assert_eq!(err.code, crate::MethodError::INVALID_PARAMS, "{bad}: {}", err.message);
+        assert!(world.get::<Camera>(fps_cam).unwrap().is_active, "{bad}");
+        assert!(
+            world
+                .query_filtered::<Entity, With<crate::HarnessCaptureCamera>>()
+                .iter(&world)
+                .count()
+                == 0,
+            "{bad}"
+        );
+    }
+
+    // Valid view capture spawns HarnessCaptureCamera, deactivates fps_cam, and defers 2 frames.
+    let _path = start_capture(
+        &mut world,
+        json!({
+            "view": {
+                "position": [3.0, 4.0, 5.0],
+                "look_at": [0.0, 1.0, 0.0],
+                "fov_deg": 60.0,
+            }
+        }),
+    )
+    .unwrap();
+    let temp_cams: Vec<Entity> = world
+        .query_filtered::<Entity, With<crate::HarnessCaptureCamera>>()
+        .iter(&world)
+        .collect();
+    assert_eq!(temp_cams.len(), 1, "one temporary capture camera spawned");
+    let temp = temp_cams[0];
+    assert!(
+        !world.get::<Camera>(fps_cam).unwrap().is_active,
+        "3D FPS camera deactivated even though it carries IsDefaultUiCamera"
+    );
+    assert_eq!(
+        world.get::<Msaa>(temp).copied(),
+        Some(Msaa::Off),
+        "cloned Msaa from template camera"
+    );
+    assert!(
+        world.contains_resource::<super::PendingPlainCapture>(),
+        "view capture defers for camera warm-up"
+    );
+
+    // Frame 1: still waiting (min_frames = 2). Frame 2: spawns capture.
+    super::plain_capture_runner(&mut world);
+    assert!(world.contains_resource::<super::PendingPlainCapture>());
+    super::plain_capture_runner(&mut world);
+    assert!(!world.contains_resource::<super::PendingPlainCapture>());
+
+    // Restore despawns the temporary camera and re-activates the FPS camera.
+    super::undo_camera_capture(&mut world);
+    assert!(world.get_entity(temp).is_err(), "temp camera despawned");
+    assert!(
+        world.get::<Camera>(fps_cam).unwrap().is_active,
+        "original FPS camera restored"
+    );
+}

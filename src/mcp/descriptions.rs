@@ -38,7 +38,9 @@ pub(super) const SCREENSHOT: &str = "\
     on-screen entity and clickable UI element and adds a `marks` table (mark → entity, name or \
     text, center) — act on a mark's center instead of estimating pixels. Headless, a crosshair \
     shows your cursor (red idle, yellow hovering, white pressed). `unchanged: true` = no image: \
-    identical to the last one you were served (refresh:true forces it). `debug_views` \
+    identical to the last one you were served (refresh:true forces it). `camera` captures \
+    through an existing camera entity; `view` (`{position, look_at, up?, fov_deg?, hide_ui?}`) \
+    captures from an arbitrary 3D viewpoint for one frame (despawned afterwards). `debug_views` \
     (render_debug builds): depth, normals, wireframe, …; ids: every 3D mesh in a flat false \
     colour, with an `ids` table (row → entity, its pixels in view and their box) — which \
     entity is at a pixel and how much of it shows, exactly; physics (physics_debug builds): \
@@ -230,8 +232,9 @@ pub(super) const TYPE_TEXT: &str = "\
 /// `find_entities`.
 pub(super) const FIND_ENTITIES: &str = "\
     Find entities by `name_contains` and/or `with` (component names, all required); \
-    `components: true` lists each match's components. Only reflected, registered types are \
-    visible.";
+    `components: true` lists each match's component names; `values: [\"Transform\", …]` reads \
+    those components' values inline per match in one call (token-efficient alternative to \
+    screenshots or per-entity inspect loops). Only reflected, registered types are visible.";
 
 /// `inspect`.
 pub(super) const INSPECT: &str = "\
