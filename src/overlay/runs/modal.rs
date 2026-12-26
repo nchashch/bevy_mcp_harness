@@ -2009,17 +2009,18 @@ fn views_of(view: &RunsView, index: usize) -> serde_json::Map<String, Value> {
     else {
         return views;
     };
-    for i in start..(start + MAX_VIEWS).min(view.captures.len()) {
-        let Some(kind) = debug_view(i) else {
+    let end = (start + MAX_VIEWS).min(view.captures.len());
+    for (offset, capture) in view.captures[start..end].iter().enumerate() {
+        let Some(kind) = debug_view(start + offset) else {
             break;
         };
-        if i > start && kind == "plain" {
+        if offset > 0 && kind == "plain" {
             break;
         }
         if views.contains_key(&kind) {
             break;
         }
-        views.insert(kind, json!(view.captures[i].path.display().to_string()));
+        views.insert(kind, json!(capture.path.display().to_string()));
     }
     if !views.contains_key(&debug_view(index).unwrap_or_default()) {
         // The opened capture isn't among them (no plain view before it): no Capture to name.

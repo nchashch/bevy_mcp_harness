@@ -181,7 +181,7 @@ pub fn retarget_cameras_to_offscreen(
 
 /// A camera the harness spawns for one capture (an arbitrary-transform `screenshot {view}`
 /// camera, or the ids view's copy of the game camera): it keeps its own order and clear
-/// colour, so [`keep_ui_camera_drawn_last`] leaves it out. Host apps can query
+/// colour, so `keep_ui_camera_drawn_last` leaves it out. Host apps can query
 /// `With<HarnessCaptureCamera>` to react while an external harness camera is active (for
 /// example, revealing the local player's avatar mesh in a first-person game during a
 /// third-person `view` capture).
