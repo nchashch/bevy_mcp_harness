@@ -1680,6 +1680,58 @@ fn time_method_validates_and_steps_exact_frames() {
     );
 }
 
+#[test]
+fn time_method_triggers_harness_time_events_on_transitions() {
+    #[derive(Resource, Default)]
+    struct Seen(Vec<crate::HarnessTimeEvent>);
+
+    let mut app = booted_app();
+    app.init_resource::<Seen>().add_observer(
+        |event: On<crate::HarnessTimeEvent>, mut seen: ResMut<Seen>| {
+            seen.0.push(*event);
+        },
+    );
+    let call = |app: &mut App, params: serde_json::Value| {
+        super::time_method(In(Some(params)), app.world_mut()).unwrap()
+    };
+
+    // Pause, then redundant pause (fires once).
+    call(&mut app, json!({"action": "pause"}));
+    call(&mut app, json!({"action": "pause"}));
+    // Speed change, then redundant same speed (fires once).
+    call(&mut app, json!({"action": "speed", "speed": 0.5}));
+    call(&mut app, json!({"action": "speed", "speed": 0.5}));
+    // Step 2 frames from paused: Resumed { stepping: true } then Paused { stepping: true }.
+    call(&mut app, json!({"action": "step", "frames": 2}));
+    for _ in 0..3 {
+        app.update();
+    }
+    // Step cancelled by resume: Resumed { stepping: true }, no spurious pause/resume bounce.
+    call(&mut app, json!({"action": "step", "frames": 5}));
+    call(&mut app, json!({"action": "resume"}));
+    // Redundant resume (no-op).
+    call(&mut app, json!({"action": "resume"}));
+    // Step started while running then cancelled by pause: Paused { stepping: false } once.
+    call(&mut app, json!({"action": "step", "frames": 5}));
+    call(&mut app, json!({"action": "pause"}));
+    // Final resume.
+    call(&mut app, json!({"action": "resume"}));
+
+    use crate::HarnessTimeEvent as E;
+    assert_eq!(
+        app.world().resource::<Seen>().0,
+        vec![
+            E::Paused { stepping: false },
+            E::SpeedChanged { speed: 0.5 },
+            E::Resumed { stepping: true },
+            E::Paused { stepping: true },
+            E::Resumed { stepping: true },
+            E::Paused { stepping: false },
+            E::Resumed { stepping: false },
+        ]
+    );
+}
+
 /// A `peek` read (an MCP tool's own check) neither answers `unchanged` nor counts as seen:
 /// the agent's next read still gets the full dump.
 #[test]

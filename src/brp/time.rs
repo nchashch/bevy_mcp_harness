@@ -27,6 +27,46 @@
 use super::*;
 use bevy::time::{TimeUpdateStrategy, Virtual};
 
+/// Triggered whenever the harness changes the game clock (`Time<Virtual>`): from the
+/// `time_control` / `step_frames` MCP tools, the playtest overlay (F4 open/close, Pause,
+/// Resume, Step), or a quick capture (F5).
+///
+/// Observe it with `app.add_observer(|event: On<HarnessTimeEvent>, ...| ...)` to mirror
+/// pause/resume or speed changes outside `Time<Virtual>` — for example, sending a
+/// pause/unpause message to an authoritative game server, or muting real-time audio.
+///
+/// Only actual state transitions fire: `Paused` and `Resumed` strictly track changes of
+/// `Time<Virtual>::is_paused()`, and `SpeedChanged` fires only when the relative speed
+/// changes.
+#[derive(Event, Clone, Copy, Debug, PartialEq)]
+pub enum HarnessTimeEvent {
+    /// The harness paused `Time<Virtual>`. `stepping` is `true` when re-pausing at the end
+    /// of a `step_frames` run.
+    Paused { stepping: bool },
+    /// The harness resumed `Time<Virtual>`. `stepping` is `true` when unpausing only for a
+    /// `step_frames` run.
+    Resumed { stepping: bool },
+    /// The harness changed `Time<Virtual>`'s relative speed (`0.0..=100.0`).
+    SpeedChanged { speed: f64 },
+}
+
+fn set_paused(world: &mut World, paused: bool, stepping: bool) {
+    let mut time = world.resource_mut::<Time<Virtual>>();
+    if time.is_paused() == paused {
+        return;
+    }
+    if paused {
+        time.pause();
+    } else {
+        time.unpause();
+    }
+    world.trigger(if paused {
+        HarnessTimeEvent::Paused { stepping }
+    } else {
+        HarnessTimeEvent::Resumed { stepping }
+    });
+}
+
 /// The most frames one step advances (a minute at 60 fps).
 pub(crate) const MAX_STEP_FRAMES: u32 = 3600;
 /// The most entries one step's input script holds.
@@ -139,12 +179,12 @@ pub(crate) fn time_method(
     match params.action.as_deref().unwrap_or("status") {
         "status" => {}
         "pause" => {
-            end_step(world, "cancelled");
-            world.resource_mut::<Time<Virtual>>().pause();
+            end_step(world, "cancelled", false);
+            set_paused(world, true, false);
         }
         "resume" => {
-            end_step(world, "cancelled");
-            world.resource_mut::<Time<Virtual>>().unpause();
+            end_step(world, "cancelled", false);
+            set_paused(world, false, false);
         }
         "speed" => {
             let speed = params
@@ -154,9 +194,11 @@ pub(crate) fn time_method(
             if !(speed.is_finite() && (0.0..=100.0).contains(&speed)) {
                 return Err(invalid_params(format!("speed: {speed} is not in 0..=100")));
             }
-            world
-                .resource_mut::<Time<Virtual>>()
-                .set_relative_speed_f64(speed);
+            let mut time = world.resource_mut::<Time<Virtual>>();
+            if time.relative_speed_f64() != speed {
+                time.set_relative_speed_f64(speed);
+                world.trigger(HarnessTimeEvent::SpeedChanged { speed });
+            }
         }
         "step" => start_step(world, params)?,
         "report" => {
@@ -259,7 +301,6 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), MethodError> 
     world.insert_resource(TimeUpdateStrategy::ManualDuration(
         std::time::Duration::from_secs_f64(frame_ms / 1000.0),
     ));
-    world.resource_mut::<Time<Virtual>>().unpause();
     world.insert_resource(FrameStep {
         remaining: frames,
         total: frames,
@@ -271,6 +312,7 @@ fn start_step(world: &mut World, params: TimeParams) -> Result<(), MethodError> 
         errors,
         report: None,
     });
+    set_paused(world, false, true);
     Ok(())
 }
 
@@ -325,9 +367,9 @@ fn parse_script(
     Ok(script.into())
 }
 
-/// Finishes a step: pauses the clock, restores the time strategy, releases the held keys, and
-/// files the report. A no-op when no step is running.
-fn end_step(world: &mut World, stopped_by: &str) {
+/// Finishes a step: optionally pauses the clock, restores the time strategy, releases the
+/// held keys, and files the report. A no-op when no step is running.
+fn end_step(world: &mut World, stopped_by: &str, pause: bool) {
     let Some(mut step) = world.get_resource_mut::<FrameStep>() else {
         return;
     };
@@ -364,7 +406,6 @@ fn end_step(world: &mut World, stopped_by: &str) {
     let release = std::mem::take(&mut step.release);
     // `time_system` reads the strategy every frame: never leave it missing.
     world.insert_resource(previous.unwrap_or_default());
-    world.resource_mut::<Time<Virtual>>().pause();
     let window = input_window(world);
     for key in release {
         let name = serde_json::to_value(key)
@@ -372,6 +413,9 @@ fn end_step(world: &mut World, stopped_by: &str) {
             .and_then(|value| value.as_str().map(str::to_owned))
             .unwrap_or_default();
         world.write_message(keyboard_message(key, &name, false, false, window));
+    }
+    if pause {
+        set_paused(world, true, true);
     }
 }
 
@@ -412,12 +456,12 @@ pub(crate) fn advance_frame_step(world: &mut World) {
     }
     step.remaining -= 1;
     match until_met {
-        Some(Ok(true)) => return end_step(world, "until"),
+        Some(Ok(true)) => return end_step(world, "until", true),
         Some(Err(err)) => step.errors.push(format!("frame {frame}: until: {err}")),
         _ => {}
     }
     if step.remaining == 0 {
-        return end_step(world, "frames");
+        return end_step(world, "frames", true);
     }
     let next = frame + 1;
     let mut due = Vec::new();

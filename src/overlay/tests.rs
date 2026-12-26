@@ -174,6 +174,44 @@ fn f1_opens_the_overlay_paused_and_hidden_from_game_ui() {
     );
 }
 
+#[test]
+fn overlay_and_quick_capture_trigger_harness_time_events() {
+    #[derive(Resource, Default)]
+    struct Seen(Vec<crate::HarnessTimeEvent>);
+
+    let mut app = app();
+    app.init_resource::<Seen>().add_observer(
+        |event: On<crate::HarnessTimeEvent>, mut seen: ResMut<Seen>| {
+            seen.0.push(*event);
+        },
+    );
+
+    // F4 opens and pauses; F4 closes and resumes.
+    press_key(&mut app, "F4");
+    until(&mut app, "overlay opens", |app| {
+        app.world().resource::<Overlay>().open
+    });
+    press_key(&mut app, "F4");
+    until(&mut app, "overlay closes", |app| {
+        !app.world().resource::<Overlay>().open
+    });
+
+    // F5 quick capture pauses (and resumes on no-render abort).
+    press_key(&mut app, "F5");
+    frames(&mut app, 2);
+
+    use crate::HarnessTimeEvent as E;
+    assert_eq!(
+        app.world().resource::<Seen>().0,
+        vec![
+            E::Paused { stepping: false },
+            E::Resumed { stepping: false },
+            E::Paused { stepping: false },
+            E::Resumed { stepping: false },
+        ]
+    );
+}
+
 /// The text of every editable field.
 fn fields(app: &mut App) -> Vec<(String, bool)> {
     app.world_mut()

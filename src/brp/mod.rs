@@ -63,6 +63,7 @@ pub(crate) use logs::*;
 pub(crate) use marks::*;
 pub use screenshot::LastServedCapture;
 pub(crate) use screenshot::*;
+pub use time::HarnessTimeEvent;
 pub(crate) use time::*;
 pub(crate) use ui::*;
 pub(crate) use world::*;

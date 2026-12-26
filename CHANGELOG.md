@@ -70,6 +70,11 @@ The design history behind these changes lives in
 
 ### Added
 
+- **`HarnessTimeEvent`**: Bevy `Event` (`Paused { stepping }`, `Resumed { stepping }`,
+  `SpeedChanged { speed }`) triggered whenever the harness changes `Time<Virtual>` — via MCP
+  `time_control`/`step_frames`, the F4 playtest overlay (open/close, Pause, Resume, Step), or
+  F5 quick capture. Observe it with `app.add_observer(...)` to synchronize external clocks or
+  send pause/unpause messages to a game server.
 - **`screenshot {view}`**: captures from an arbitrary 3D world-space viewpoint
   `{position, look_at, up?, fov_deg?, hide_ui?}` by spawning a temporary `Camera3d` tagged
   with the newly re-exported [`HarnessCaptureCamera`] component for one capture (despawned

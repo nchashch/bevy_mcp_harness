@@ -57,7 +57,7 @@ file in the same change; do not append changelog entries. Release-facing changes
   A new tool that "just reads one component" still goes through a method.
 - **The public API is the crate root, and stays minimal.** `brp`, `mcp` and `headless` are
   private modules; what a host uses is re-exported at the root (the plugin and its config,
-  `register_game_method*`, `HarnessClient`/`HarnessTool`, `MethodResult`/`MethodError`,
+  `register_game_method*`, `HarnessClient`/`HarnessTool`, `HarnessTimeEvent`, `MethodResult`/`MethodError`,
   `McpAuth`, `log_capture_layer`, `CaptureComponents` and the `Salient` attribute, the `record` feature's `RecordMode`/`RecordSeed`/
   `RecordAppExt`, the `overlay` feature's `OverlayBindings`, the headless
   marker types (`HarnessCaptureCamera`, `HeadlessUiCameraBootstrap`, `NoRenderMode`, `OffscreenRenderTarget`), the hook type aliases, a few constants; `schemars`/`serde_json`, which the

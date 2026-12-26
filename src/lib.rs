@@ -146,6 +146,7 @@ mod record;
 mod run;
 mod woff2;
 
+pub use brp::HarnessTimeEvent;
 pub use build_info::GameBuild;
 pub use components::{CaptureComponents, Salient};
 pub use dispatch::{MethodError, MethodResult};
