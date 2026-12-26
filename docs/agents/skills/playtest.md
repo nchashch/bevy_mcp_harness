@@ -614,6 +614,19 @@ when comparing a log line to a query result.
 
 ## 6. Screenshots
 
+**Always pause before taking screenshots.** Call `time_control {"action":"pause"}` (or end
+your move with `input_sequence {"pause_after": true}`) before calling `screenshot` — and stay
+paused across every view you capture of that moment. On a running game, multi-view captures
+(`plain` + `debug_views` such as `depth`/`normals`/`ids`/`physics`, or a `view` camera waiting
+for pipelines to warm up) and the fused `<capture>.json` sidecar can land on **different
+simulation frames**, so an entity's sidecar position or collider overlay no longer matches the
+plain image. Freezing simulation time first guarantees every view and sidecar records the
+exact same world state — and lets CPU software rendering (lavapipe:
+`WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` — set
+`WGPU_BACKEND=vulkan` too so `wgpu` doesn't skip the CPU Vulkan adapter and fall back to a
+hardware OpenGL driver; 0 VRAM so a local LLM can own the GPU) take as many milliseconds per
+render frame as it needs with zero gameplay drift.
+
 **Screenshots are a last resort, not your eyes.** Understand the world through
 the structured data surfaces first: `game_state`, `ui_tree` (labeled rects +
 text for everything on screen), and `find_entities`/`inspect`.

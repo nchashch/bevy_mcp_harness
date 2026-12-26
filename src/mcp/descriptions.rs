@@ -30,7 +30,9 @@ pub(super) const GAME_STATE: &str = "\
 
 /// `screenshot`.
 pub(super) const SCREENSHOT: &str = "\
-    Capture the game. Returns a text block (path of the full-resolution PNG; the captured \
+    Capture the game. Pause first (time_control pause or input_sequence pause_after:true) so \
+    plain, debug_views, view cameras, and the sidecar all record the exact same frozen frame. \
+    Returns a text block (path of the full-resolution PNG; the captured \
     `frame`, its `state` as game_state gives it and its on-screen `entities` table, recorded \
     in that frame; `alignment`) then the image. \
     `max_dimension` ~640 for overview checks (≈4× fewer vision tokens); `crop` [x,y,w,h] (a \
