@@ -264,6 +264,15 @@ pub struct McpHarnessConfig {
     /// HostManaged`] the harness adds the marker but not the shim — the host owns
     /// `target_info` feeding (it owns the cameras).
     pub no_render: bool,
+    /// Render offscreen cameras only while a capture is in flight (default `true`; applies to
+    /// [`OffscreenMode::Owned`] and [`OffscreenMode::HostManaged`] when rendering is enabled,
+    /// ignored in [`OffscreenMode::Windowed`]). Between `screenshot` calls, the harness
+    /// suppresses offscreen camera extraction in the render sub-app so software drivers like
+    /// lavapipe spend near-zero CPU/RAM during text-only MCP turns while keeping main-world
+    /// `Camera::is_active`, UI layout, picking, `entities_on_screen` and asset extraction
+    /// untouched. `from_env` reads `--render-continuous` (sets `false`) and
+    /// `--render-on-demand` (sets `true`, the default).
+    pub render_on_demand: bool,
     /// The host's `game/state` snapshot hook — see [`StateSnapshotFn`]. `game/state` returns
     /// an empty object without one.
     pub state_snapshot: Option<StateSnapshotFn>,
@@ -403,6 +412,7 @@ impl Default for McpHarnessConfig {
             screenshots_dir: None,
             offscreen: OffscreenMode::Windowed,
             no_render: false,
+            render_on_demand: true,
             state_snapshot: None,
             client_info_host: None,
             clickable: None,
@@ -441,8 +451,9 @@ impl McpHarnessConfig {
     }
 
     /// Reads the CLI flags out of the process args: `--mcp-port N`, `--no-render`,
-    /// `--no-listener`, `--no-capture-blackout`, `--run-dir <dir>`, `--playtest <file>`
-    /// (feature `agent`), with the client-flavored default port (MCP 15710). Server binaries
+    /// `--render-continuous`, `--render-on-demand`, `--no-listener`, `--no-capture-blackout`,
+    /// `--run-dir <dir>`, `--playtest <file>` (feature `agent`), with the client-flavored
+    /// default port (MCP 15710). Server binaries
     /// with their own port convention use
     /// [`from_env_with_default_port`](Self::from_env_with_default_port) instead. Each run
     /// gets its own folder (see [`run_dir`](Self::run_dir)), so games on several ports never
@@ -475,6 +486,7 @@ impl McpHarnessConfig {
             mcp_listener: !args.iter().any(|arg| arg == "--no-listener"),
             mcp_port_exact: args.iter().any(|arg| arg == "--mcp-port-exact"),
             no_render: args.iter().any(|arg| arg == "--no-render"),
+            render_on_demand: !args.iter().any(|arg| arg == "--render-continuous"),
             capture_blackout: !args.iter().any(|arg| arg == "--no-capture-blackout"),
             #[cfg(feature = "record")]
             record: RecordMode::from_args(args),
@@ -634,6 +646,15 @@ impl Plugin for BevyMcpHarnessPlugin {
             }
         }
         brp::mirror_pending_pipelines(app);
+        if rendering
+            && app.world().get_resource::<McpHarnessConfig>().is_some_and(
+                |config| {
+                    config.render_on_demand && !matches!(config.offscreen, OffscreenMode::Windowed)
+                },
+            )
+        {
+            brp::install_on_demand_render(app);
+        }
         #[cfg(any(unix, windows))]
         brp::install_exit_signals(app);
     }
@@ -971,6 +992,12 @@ mod config_tests {
         assert!(!set.capture_blackout, "--no-capture-blackout turns it off");
         assert!(config(&["game"]).capture_blackout, "on by default");
         assert!(config(&["game", "--capture-blackout"]).capture_blackout);
+        assert!(config(&["game"]).render_on_demand, "on by default");
+        assert!(config(&["game", "--render-on-demand"]).render_on_demand);
+        assert!(
+            !config(&["game", "--render-continuous"]).render_on_demand,
+            "--render-continuous turns it off"
+        );
         assert!(config(&["game", "--mcp-port-exact"]).mcp_port_exact);
         assert!(
             !config(&["game"]).mcp_port_exact,

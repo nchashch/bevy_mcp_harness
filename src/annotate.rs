@@ -91,6 +91,12 @@ pub(crate) struct Anchors {
     /// stamping its image (playtest guide §6a) needs the time; one without a shell can't
     /// read a clock, and a time an agent writes by hand is often wrong.
     pub(crate) now: u64,
+    /// Capture frame number (`GameFrame`), from the capture's sidecar (or live world fallback):
+    /// `{{frame}}` and the provenance stamp use it.
+    pub(crate) frame: Option<u64>,
+    /// Real elapsed seconds since app startup, from the capture's sidecar (or live world
+    /// fallback): `{{uptime}}` and the provenance stamp use it.
+    pub(crate) elapsed_secs: Option<f64>,
     pub(crate) image: [f64; 2],
     pub(crate) entities: Vec<(u64, Option<String>, [f64; 4])>,
     pub(crate) ui: Vec<UiAnchor>,
@@ -125,6 +131,11 @@ impl Anchors {
         let Some(sidecar) = sidecar else {
             return anchors;
         };
+        anchors.frame = sidecar.get("frame").and_then(Value::as_u64);
+        anchors.elapsed_secs = sidecar
+            .get("elapsed_secs")
+            .and_then(Value::as_f64)
+            .filter(|secs| secs.is_finite() && *secs >= 0.0);
         let rows = |key: &str| {
             sidecar
                 .get(key)
@@ -367,12 +378,42 @@ pub(crate) fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// `secs` since startup as `+MM:SS.t` (or `+H:MM:SS.t` at 1 hour and above), rounded to the
+/// nearest tenth of a second. Non-finite or negative inputs clamp to `+00:00.0`.
+pub(crate) fn format_uptime(secs: f64) -> String {
+    let clamped = if secs.is_finite() && secs > 0.0 {
+        // Cap below 100_000 hours so integer conversion can never saturate/overflow.
+        secs.min(360_000_000.0)
+    } else {
+        0.0
+    };
+    let total_tenths = (clamped * 10.0).round() as u64;
+    let tenths = total_tenths % 10;
+    let total_secs = total_tenths / 10;
+    let whole_secs = total_secs % 60;
+    let total_mins = total_secs / 60;
+    let mins = total_mins % 60;
+    let hours = total_mins / 60;
+    if hours > 0 {
+        format!("+{hours}:{mins:02}:{whole_secs:02}.{tenths}")
+    } else {
+        format!("+{mins:02}:{whole_secs:02}.{tenths}")
+    }
+}
+
+/// Frame number and time since startup written into the provenance stamp's first line.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct StampTiming {
+    pub(crate) frame: Option<u64>,
+    pub(crate) elapsed_secs: Option<f64>,
+}
+
 /// `game/annotate`'s `stamp`: the provenance plate every annotated image carries (playtest
 /// guide §6a), drawn by the harness so it is the same everywhere — three bold lines in a
-/// corner, `<app> at <commit>`, `<UTC time> · bevy_mcp_harness <version>` and
-/// `annotated by <model>` (authorship last, like a signature), on a plate sized to them. The
-/// agent supplies what only it knows (its model, the commit); the host the app's name
-/// ([`crate::McpHarnessConfig::app_name`]); the harness the rest.
+/// corner, `<app> at <commit> · frame <n> · +<MM:SS.t>`, `<UTC time> · bevy_mcp_harness
+/// <version>` and `annotated by <model>` (authorship last, like a signature), on a plate sized
+/// to them. The agent supplies what only it knows (its model, the commit); the host the app's
+/// name ([`crate::McpHarnessConfig::app_name`]); the harness the rest.
 #[derive(serde::Deserialize, Clone, Debug, Default)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Stamp {
@@ -394,17 +435,18 @@ const STAMP_MARGIN: u32 = 16;
 const STAMP_HEIGHT: u32 = 72;
 
 /// The SVG for `stamp` of the app named `app` on an image of `[width, height]` at Unix time
-/// `now`: a `<rect>` plate and three bold `<text>` lines, its text XML-escaped. Appended to the overlay after its
-/// anchors are expanded (so `{{` in a model name is text, not an anchor), and checked by
-/// [`sanitize_svg`] with the rest. The plate is `characters × 7 + 2 × 14` px wide: the bundled
-/// font is exactly 0.5 em, bold too. An empty or over-long field, a control character, or
-/// an unknown corner is an error naming it (`app` is checked like the fields, and named
-/// as the config's).
+/// `now` with capture `timing` (frame + uptime since startup): a `<rect>` plate and three bold
+/// `<text>` lines, its text XML-escaped. Appended to the overlay after its anchors are expanded
+/// (so `{{` in a model name is text, not an anchor), and checked by [`sanitize_svg`] with the
+/// rest. The plate is `characters × 7 + 2 × 14` px wide: the bundled font is exactly 0.5 em,
+/// bold too. An empty or over-long field, a control character, or an unknown corner is an error
+/// naming it (`app` is checked like the fields, and named as the config's).
 pub(crate) fn stamp_svg(
     app: &str,
     stamp: &Stamp,
     [width, height]: [u32; 2],
     now: u64,
+    timing: StampTiming,
 ) -> Result<String, String> {
     let field = |name: &str, value: &str| -> Result<String, String> {
         let name = if name == "app_name" {
@@ -446,8 +488,15 @@ pub(crate) fn stamp_svg(
             ));
         }
     };
+    let mut line_one = format!("{app} at {commit}");
+    if let Some(frame) = timing.frame {
+        line_one.push_str(&format!(" · frame {frame}"));
+    }
+    if let Some(secs) = timing.elapsed_secs.filter(|s| s.is_finite() && *s >= 0.0) {
+        line_one.push_str(&format!(" · {}", format_uptime(secs)));
+    }
     let lines = [
-        format!("{app} at {commit}"),
+        line_one,
         format!(
             "{} · bevy_mcp_harness {}",
             format_utc(now),
@@ -536,6 +585,16 @@ pub(crate) fn expand_anchors(svg: &str, anchors: &Anchors) -> Result<(String, us
                 .replace('<', "&lt;")
                 .replace('>', "&gt;");
             out.push_str(&format!("bevy_mcp_harness {version}"));
+        } else if inner.trim() == "frame" {
+            let frame = anchors
+                .frame
+                .ok_or("anchor {{frame}}: capture sidecar has no frame number")?;
+            out.push_str(&frame.to_string());
+        } else if inner.trim() == "uptime" {
+            let secs = anchors
+                .elapsed_secs
+                .ok_or("anchor {{uptime}}: capture sidecar has no elapsed_secs")?;
+            out.push_str(&format_uptime(secs));
         } else {
             out.push_str(&format_number(resolve_anchor(inner, anchors)?));
         }

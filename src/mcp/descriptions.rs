@@ -149,10 +149,11 @@ pub(super) const ANNOTATE: &str = "\
     panel behind it — widen and draw again. Stamp every image: `stamp` = {model: your model \
     name, commit: the game's 8-char git commit (+dirty for uncommitted changes; never \
     invented), corner?: top-right (default), top-left, bottom-right, bottom-left} draws a \
-    bold plate: \"<app> at <commit>\", the UTC time and harness version, \"annotated by \
-    <model>\" — the harness writes the app's name (client_info app_name), time and version. \
-    `svg` may be left out to stamp only. ({{utc}} and {{harness}} write the same into your \
-    own text.)";
+    bold plate: \"<app> at <commit> · frame <n> · +<MM:SS.t>\", the UTC time and harness \
+    version, \"annotated by <model>\" — the harness writes the app's name (client_info \
+    app_name), capture frame, uptime since startup, UTC time and version. \
+    `svg` may be left out to stamp only. ({{utc}}, {{harness}}, {{frame}} and {{uptime}} write \
+    the same into your own text.)";
 
 /// `utc_now`.
 pub(super) const UTC_NOW: &str = "\

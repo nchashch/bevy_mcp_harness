@@ -429,6 +429,15 @@ in the launcher, or the recorder's last lines are only flushed on a clean exit.
   overlay; `Windowed` = primary-window captures.
 - `no_render: true`: `NoRenderMode` marker (screenshot methods return a clean error). The
   `target_info` shim is added only in `Owned` — a `HostManaged` host feeds its own.
+- `render_on_demand: bool` (default `true`; `--render-continuous` disables, `--render-on-demand`
+  enables): in offscreen modes (`Owned` / `HostManaged`) with rendering enabled, wraps
+  `RenderApp`'s extract (`brp::install_on_demand_render`) to hide offscreen cameras via
+  `bypass_change_detection` while idle, keeping `MainWorld` cameras, UI layout, picking, and
+  `AssetEvent` extraction untouched while cutting CPU/lavapipe idle load. Wakes for any
+  `CaptureInFlight` or `Screenshot` entity plus `ON_DEMAND_GRACE_FRAMES` (4) and waits for
+  `CAMERA_READY_FRAMES` (2) consecutive `waiting == 0` render passes (so Bevy's GPU light
+  clustering is populated) before capturing. `client_info` reports `render_on_demand` and
+  `render_frames_drawn`.
 - `state_snapshot` / `client_info_host`: the host's `game/state` payload, and extra mode flags
   merged under `"host"` in `game/client_info` (the harness payload is otherwise closed).
 - `capture_components: CaptureComponents`: which components every capture keeps the values
@@ -637,7 +646,9 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   resolve against the capture's **sidecar** (`frame`, `entities`, `ui`, `marks` of that
   frame — see "A capture's tables are its own frame's"), never the live game. `stamp`
   (`annotate::stamp_svg`) is the provenance plate drawn by the harness, three lines:
-  `<app_name> at <commit>`, `<UTC time> · bevy_mcp_harness <version>`, `annotated by
+  `<app_name> at <commit> · frame <n> · +<MM:SS.t>` (the capture's `frame` and startup
+  uptime `elapsed_secs` from the sidecar, falling back to the live world; omitted when
+  absent), `<UTC time> · bevy_mcp_harness <version>`, `annotated by
   <model>`. `model` and `commit` are the agent's, `app_name` the host's
   (`McpHarnessConfig::app_name`, default the executable's name; the demos set theirs) — each
   ≤ 64 characters, no control characters or U+FFFE/U+FFFF, XML-escaped. In a corner,
@@ -666,10 +677,12 @@ All guarded so a full `DefaultPlugins` host is unaffected:
   recompiles the crate, and watching the index and every ref recompiled it after each
   `git status`/`add`/`fetch` (review_0002 B04). `/build.rs` must stay
   in the package `include` list. `{{harness}}` writes the version XML-escaped (`&lt;unreleased&gt;`).
-- **`{{utc}}` and `{{harness}}` are the text anchors**: `{{utc}}` expands to the time the annotation was requested
+- **`{{utc}}`, `{{harness}}`, `{{frame}}`, and `{{uptime}}` are the text anchors**: `{{utc}}` expands to the time the annotation was requested
   (`Anchors::now`, `annotate::format_utc`: `2026-12-16 14:05 UTC`, a hand-rolled
   `civil_from_days` — no date crate), for the stamp every annotated image carries (playtest
-  §6a step 4). Placed in an attribute it fails the allowlist like any non-number. `utc_now`
+  §6a step 4); `{{frame}}` and `{{uptime}}` expand to the capture's game frame and
+  `+MM:SS.t` (or `+H:MM:SS.t`) time since startup (`annotate::format_uptime`, from the
+  sidecar's `frame`/`elapsed_secs`). Placed in an attribute they fail the allowlist like any non-number. `utc_now`
   shares `annotate::utc_parts`; `tests/annotate.rs` checks both against `date -u` values and a
   day-counting oracle.
 - **Step scripts** (`game/time` `step` `inputs`/`record`/`until`): everything is validated

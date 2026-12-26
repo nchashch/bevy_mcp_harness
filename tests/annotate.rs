@@ -529,3 +529,68 @@ fn anchors_accept_display_entity_ids() {
         ("25,180".to_owned(), 2)
     );
 }
+
+#[test]
+fn uptime_formatting_handles_edges_and_rounding() {
+    for (secs, expected) in [
+        (0.0, "+00:00.0"),
+        (-5.0, "+00:00.0"),
+        (f64::NAN, "+00:00.0"),
+        (f64::INFINITY, "+00:00.0"),
+        (0.04, "+00:00.0"),
+        (0.05, "+00:00.1"),
+        (12.34, "+00:12.3"),
+        (59.96, "+01:00.0"),
+        (84.52, "+01:24.5"),
+        (3599.96, "+1:00:00.0"),
+        (3661.24, "+1:01:01.2"),
+    ] {
+        assert_eq!(fuzz::format_uptime(secs), expected, "{secs}");
+    }
+}
+
+#[test]
+fn stamp_includes_frame_and_uptime_and_anchors_expand_them() {
+    let sidecar = json!({
+        "frame": 1969,
+        "elapsed_secs": 84.52,
+    });
+    let (expanded, count) =
+        fuzz::expand_anchors("<text x='8' y='20'>f={{frame}} t={{uptime}}</text>", [1280, 800], Some(&sidecar))
+            .unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(expanded, "<text x='8' y='20'>f=1969 t=+01:24.5</text>");
+    assert!(fuzz::sanitize_svg(&expanded).is_ok());
+
+    let svg = fuzz::annotation_stamp_with_timing(
+        "p19-client",
+        "Antigravity",
+        "10e3f2a7",
+        Some("top-right"),
+        [1280, 800],
+        1_797_370_000,
+        Some(1969),
+        Some(84.52),
+    )
+    .unwrap();
+    assert!(
+        svg.contains("p19-client at 10e3f2a7 · frame 1969 · +01:24.5"),
+        "{svg}"
+    );
+    let [_, _, w, h] = plate(&svg);
+    let line_one = "p19-client at 10e3f2a7 · frame 1969 · +01:24.5"
+        .chars()
+        .count();
+    let line_two = format!(
+        "{} · bevy_mcp_harness {}",
+        fuzz::format_utc(1_797_370_000),
+        bevy_mcp_harness::HARNESS_VERSION
+    )
+    .chars()
+    .count();
+    let line_three = "annotated by Antigravity".chars().count();
+    assert_eq!(w, line_one.max(line_two).max(line_three) as i64 * 7 + 28);
+    assert_eq!(h, 72);
+    let body = fuzz::sanitize_svg(&svg).unwrap();
+    assert_eq!(body.matches("<text").count(), 3);
+}

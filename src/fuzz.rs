@@ -1521,7 +1521,18 @@ fn check_stamp(u: &mut Unstructured) -> ArbResult<()> {
     let corner: Option<String> = u.arbitrary()?;
     let size = [u.int_in_range(0..=8192)?, u.int_in_range(0..=8192)?];
     let now: u64 = u.arbitrary()?;
-    if let Ok(svg) = annotation_stamp(&app, &model, &commit, corner.as_deref(), size, now) {
+    let frame: Option<u64> = u.arbitrary()?;
+    let elapsed_secs: Option<f64> = u.arbitrary()?;
+    if let Ok(svg) = annotation_stamp_with_timing(
+        &app,
+        &model,
+        &commit,
+        corner.as_deref(),
+        size,
+        now,
+        frame,
+        elapsed_secs,
+    ) {
         let body = sanitize_svg(&svg).expect("a stamp passes the allowlist");
         assert_eq!(body.matches("<text").count(), 3, "{body}");
     }
@@ -2036,6 +2047,21 @@ pub fn annotation_stamp(
     size: [u32; 2],
     now: u64,
 ) -> Result<String, String> {
+    annotation_stamp_with_timing(app, model, commit, corner, size, now, None, None)
+}
+
+/// [`annotation_stamp`] with capture `frame` and `elapsed_secs` since startup.
+#[allow(clippy::too_many_arguments)]
+pub fn annotation_stamp_with_timing(
+    app: &str,
+    model: &str,
+    commit: &str,
+    corner: Option<&str>,
+    size: [u32; 2],
+    now: u64,
+    frame: Option<u64>,
+    elapsed_secs: Option<f64>,
+) -> Result<String, String> {
     crate::annotate::stamp_svg(
         app,
         &crate::annotate::Stamp {
@@ -2045,7 +2071,16 @@ pub fn annotation_stamp(
         },
         size,
         now,
+        crate::annotate::StampTiming {
+            frame,
+            elapsed_secs,
+        },
     )
+}
+
+/// Formats seconds since startup as `+MM:SS.t` / `+H:MM:SS.t` (`crate::annotate::format_uptime`).
+pub fn format_uptime(secs: f64) -> String {
+    crate::annotate::format_uptime(secs)
 }
 
 /// Levenshtein distance (the unknown-argument check's "did you mean").

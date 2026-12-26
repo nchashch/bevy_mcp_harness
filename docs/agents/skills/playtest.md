@@ -625,7 +625,11 @@ exact same world state — and lets CPU software rendering (lavapipe:
 `WGPU_BACKEND=vulkan VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json` — set
 `WGPU_BACKEND=vulkan` too so `wgpu` doesn't skip the CPU Vulkan adapter and fall back to a
 hardware OpenGL driver; 0 VRAM so a local LLM can own the GPU) take as many milliseconds per
-render frame as it needs with zero gameplay drift.
+render frame as it needs with zero gameplay drift. Offscreen builds render **on demand by
+default** (`render_on_demand: true`): cameras sleep between `screenshot` calls so lavapipe
+stays near-idle during text-only turns and only renders when you capture (pass
+`--render-continuous` if you need continuous offscreen rendering; `client_info` reports
+`render_on_demand` and `render_frames_drawn`).
 
 **Screenshots are a last resort, not your eyes.** Understand the world through
 the structured data surfaces first: `game_state`, `ui_tree` (labeled rects +
@@ -727,7 +731,8 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
      `{{image.<field>}}`. Fields `x y w h cx cy right bottom`, plus an offset (`+8`,
      `-4.5`). An unknown or ambiguous name is an error that lists what the capture has.
      `{{utc}}` is text, not a number: the time of the annotation, `2026-12-16 14:05 UTC`
-     (for the stamp below).
+     (for the stamp below); `{{frame}}` and `{{uptime}}` expand to the capture's game frame
+     number and `+MM:SS.t` time since startup.
    - Elements: `g rect circle ellipse line polyline polygon path text tspan`. Presentation
      attributes or `style="…"`; `transform` with `translate`/`rotate`;
      `marker-end="url(#arrow)"` for an arrowhead in the line's colour. Not allowed: other
@@ -774,13 +779,16 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
    seen alone (pasted in a chat, attached to an issue): a small plate in a corner, three lines:
 
    ```text
-   <app> at <commit>
+   <app> at <commit> · frame <n> · +<MM:SS.t>
    <time> · bevy_mcp_harness <version>
    annotated by <model>
    ```
 
    - `<app>`: the game's name, which the host configures (`client_info` `app_name`); the
      harness writes it.
+   - `frame <n> · +<MM:SS.t>`: the capture's game frame number (`{{frame}}`) and real time
+     since startup (`{{uptime}}`, `+H:MM:SS.t` at 1 h+), read from the capture sidecar by the
+     harness.
 
    - `<model>`: your own model name as you know it (`Claude Opus 5.5`), not a vendor name
      or "an AI".
@@ -808,10 +816,10 @@ arithmetic: boxes land exactly because their coordinates come from the capture's
    works with or without `svg`, so an image can be stamped alone.
 
    Drawing it yourself (a corner position the argument doesn't offer): a `<rect>` plate and
-   three `<text font-weight="bold">` lines — `<app> at <commit>` with `client_info`'s
-   `app_name`, then `{{utc}} · {{harness}}`, then `annotated by <model>` — sized by the
-   panel rule above. Raw captures are never stamped: they stay the untouched record, and their
-   sidecar and file name (a millisecond timestamp) already carry the time.
+   three `<text font-weight="bold">` lines — `<app> at <commit> · frame {{frame}} · {{uptime}}`
+   with `client_info`'s `app_name`, then `{{utc}} · {{harness}}`, then `annotated by <model>`
+   — sized by the panel rule above. Raw captures are never stamped: they stay the untouched
+   record, and their sidecar and file name (a millisecond timestamp) already carry the time.
 5. **Naming and provenance**: the result is `<capture>-<label>.png` beside the capture (full
    resolution; `label` defaults to `annotated`), with the exact SVG drawn as
    `<capture>-<label>.svg` next to it. The raw capture stays the record of what rendered; the

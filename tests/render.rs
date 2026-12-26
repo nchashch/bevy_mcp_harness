@@ -418,3 +418,88 @@ fn the_physics_view_draws_the_colliders_for_one_capture() {
         "and only for that capture"
     );
 }
+
+/// On-demand offscreen rendering (default for offscreen hosts): before any screenshot is
+/// requested, zero render frames are drawn while `ui_tree`, `cameras`, and `entities_on_screen`
+/// keep working normally; taking a screenshot wakes the renderer, draws the full scene, and
+/// returns to sleep after the grace window; a subsequent capture wakes it cleanly again.
+#[test]
+#[ignore = "needs a Vulkan device (lavapipe in CI)"]
+fn on_demand_rendering_sleeps_between_captures() {
+    let game = launch("headless", "--render");
+
+    // Let the main loop tick without taking a screenshot: on-demand rendering must stay asleep.
+    std::thread::sleep(Duration::from_millis(400));
+    let info = game.ok("client_info", json!({}));
+    assert_eq!(info["render_on_demand"], json!(true), "{info}");
+    assert_eq!(
+        info["render_frames_drawn"],
+        json!(0),
+        "no frames drawn before the first screenshot: {info}"
+    );
+
+    // Non-screenshot tools still see active cameras, laid-out UI, and projected entities.
+    let ui = game.ok("ui_tree", json!({}));
+    assert!(
+        ui["nodes"]
+            .as_array()
+            .is_some_and(|nodes| nodes.iter().any(|n| n["text"] == json!("Play"))),
+        "ui_tree works while renderer sleeps: {ui}"
+    );
+    let cams = game.ok("cameras", json!({}));
+    assert!(
+        cams["cameras"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|c| c["name"] == json!("main_camera") && c["active"] == json!(true))),
+        "main-world Camera::is_active stays true while sleeping: {cams}"
+    );
+    let eos = game.ok("entities_on_screen", json!({}));
+    assert!(
+        eos["entities"]
+            .as_array()
+            .is_some_and(|rows| rows.iter().any(|e| e["name"] == json!("red_cube"))),
+        "entities_on_screen works while renderer sleeps: {eos}"
+    );
+    assert_eq!(
+        game.ok("client_info", json!({}))["render_frames_drawn"],
+        json!(0),
+        "text-only tools do not wake the renderer"
+    );
+
+    // First screenshot wakes the renderer, compiles pipelines, and draws the full scene.
+    let first = game.capture(json!({}));
+    assert!(colours(&first.view) > 1000, "woke up and rendered the scene");
+    let after_first = game.ok("client_info", json!({}))["render_frames_drawn"]
+        .as_u64()
+        .unwrap();
+    assert!(after_first > 0, "at least one frame drawn for capture");
+
+    // Wait past ON_DEMAND_GRACE_FRAMES, then confirm the renderer went back to sleep.
+    std::thread::sleep(Duration::from_millis(350));
+    let settled = game.ok("client_info", json!({}))["render_frames_drawn"]
+        .as_u64()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(450));
+    let later = game.ok("client_info", json!({}))["render_frames_drawn"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        later, settled,
+        "renderer returned to sleep after capture (settled={settled}, later={later})"
+    );
+
+    // A second capture from an arbitrary `view` wakes the renderer cleanly again.
+    let second = game.capture(json!({
+        "view": {
+            "position": [0.0, 6.0, 6.0],
+            "look_at": [0.0, 0.5, 0.0],
+            "fov_deg": 55.0,
+        }
+    }));
+    assert!(colours(&second.view) > 1000, "second wake rendered the view");
+    assert_ne!(second.view, first.view, "second capture shows the new view");
+    let after_second = game.ok("client_info", json!({}))["render_frames_drawn"]
+        .as_u64()
+        .unwrap();
+    assert!(after_second > settled, "woke up to render the second capture");
+}

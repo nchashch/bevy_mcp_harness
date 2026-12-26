@@ -134,13 +134,24 @@ pub(crate) fn annotate_method(
     let sidecar = std::fs::read(capture.with_extension("json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
-    let anchors = crate::annotate::Anchors::from_sidecar(size, sidecar.as_ref());
+    let mut anchors = crate::annotate::Anchors::from_sidecar(size, sidecar.as_ref());
+    if anchors.frame.is_none() {
+        anchors.frame = Some(u64::from(crate::game_frame::now(world)));
+    }
+    if anchors.elapsed_secs.is_none() {
+        anchors.elapsed_secs = elapsed_secs_since_startup(world);
+    }
     let (mut expanded, anchor_count) =
         crate::annotate::expand_anchors(&params.svg, &anchors).map_err(invalid_params)?;
     // After the anchors: the stamp's text is the agent's, and `{{` in it stays text.
     if let Some(stamp) = &params.stamp {
+        let timing = crate::annotate::StampTiming {
+            frame: anchors.frame,
+            elapsed_secs: anchors.elapsed_secs,
+        };
         expanded.push_str(
-            &crate::annotate::stamp_svg(&app, stamp, size, anchors.now).map_err(invalid_params)?,
+            &crate::annotate::stamp_svg(&app, stamp, size, anchors.now, timing)
+                .map_err(invalid_params)?,
         );
     }
     let body = crate::annotate::sanitize_svg(&expanded).map_err(invalid_params)?;

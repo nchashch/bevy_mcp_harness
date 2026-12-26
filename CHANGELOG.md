@@ -70,6 +70,19 @@ The design history behind these changes lives in
 
 ### Added
 
+- **On-demand offscreen rendering (`McpHarnessConfig::render_on_demand`, default `true`)**:
+  headless offscreen clients (`OffscreenMode::Owned` / `HostManaged`) now skip extracting
+  offscreen cameras between captures and wake automatically when `screenshot` is called
+  (waiting for pipelines and two consecutive active render passes so GPU light clustering
+  settles, then returning to sleep after 4 grace frames). Main-world cameras, UI layout,
+  picking, and `AssetEvent` extraction keep running normally, while CPU software rendering
+  (lavapipe) drops to near-idle CPU and lower pre-capture RAM during text-only turns. Pass
+  `--render-continuous` (or `render_on_demand: false`) to keep rendering every frame.
+  `client_info` now reports `render_on_demand` and `render_frames_drawn`.
+- **Frame number and uptime in annotation stamps and capture sidecars**: captures now record
+  `elapsed_secs` (real time since startup) in their `<capture>.json` sidecar alongside
+  `frame`; `annotate`'s provenance `stamp` appends `· frame <n> · +<MM:SS.t>` to line 1
+  (and exposes `{{frame}}` and `{{uptime}}` text anchors for custom SVG overlays).
 - **`input_sequence` turn-based mode (`pause_after`, `include_state`, `observe`)**: setting
   `pause_after: true` turns `input_sequence` into one atomic offline turn — resumes if paused,
   executes timed device inputs in real time (staying synchronized with networked game servers

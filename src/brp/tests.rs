@@ -3670,11 +3670,23 @@ fn view_capture_spawns_temp_camera_and_despawns_on_restore() {
     super::plain_capture_runner(&mut world);
     assert!(world.contains_resource::<super::PendingPlainCapture>());
 
-    // Render world completes with 0 waiting pipelines and `temp` in `ready_cameras`: captures!
+    // Render world completes with 0 waiting pipelines: 1 pass is not enough (GPU light
+    // clustering needs CAMERA_READY_FRAMES consecutive passes), 2 passes captures!
     pending
         .waiting
         .store(0, std::sync::atomic::Ordering::Relaxed);
-    pending.ready_cameras.lock().unwrap().push(temp.to_bits());
+    pending
+        .ready_cameras
+        .lock()
+        .unwrap()
+        .insert(temp.to_bits(), super::CAMERA_READY_FRAMES - 1);
+    super::plain_capture_runner(&mut world);
+    assert!(world.contains_resource::<super::PendingPlainCapture>());
+    pending
+        .ready_cameras
+        .lock()
+        .unwrap()
+        .insert(temp.to_bits(), super::CAMERA_READY_FRAMES);
     super::plain_capture_runner(&mut world);
     assert!(!world.contains_resource::<super::PendingPlainCapture>());
 
@@ -3684,5 +3696,172 @@ fn view_capture_spawns_temp_camera_and_despawns_on_restore() {
     assert!(
         world.get::<Camera>(fps_cam).unwrap().is_active,
         "original FPS camera restored"
+    );
+}
+
+#[test]
+fn on_demand_render_gates_extract_and_waits_for_fresh_frame() {
+    use bevy::app::{AppLabel, SubApp};
+    use bevy::camera::RenderTarget;
+    use bevy::render::RenderApp;
+    use std::path::PathBuf;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    let mut app = App::new();
+    app.init_resource::<Assets<Image>>();
+    let target_handle = {
+        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
+        crate::headless::OffscreenRenderTarget::new(640, 480, &mut images).0
+    };
+    app.insert_resource(crate::headless::CaptureTarget(target_handle.clone()));
+
+    let active_cam = app
+        .world_mut()
+        .spawn((
+            Camera::default(),
+            RenderTarget::Image(target_handle.clone().into()),
+        ))
+        .id();
+    let inactive_cam = app
+        .world_mut()
+        .spawn((
+            Camera {
+                is_active: false,
+                ..default()
+            },
+            RenderTarget::Image(target_handle.clone().into()),
+        ))
+        .id();
+    // Resolve target_info so `active_capture_cameras_ready` can check `ready_cameras`.
+    app.world_mut()
+        .get_mut::<Camera>(active_cam)
+        .unwrap()
+        .computed
+        .target_info = Some(bevy::camera::RenderTargetInfo {
+        physical_size: UVec2::new(640, 480),
+        scale_factor: 1.0,
+    });
+
+    // Install a minimal mock RenderApp whose extract observes `Camera::is_active`.
+    let saw_active_during_extract = Arc::new(AtomicBool::new(false));
+    let saw_inactive_during_extract = Arc::new(AtomicBool::new(false));
+    let probe_active = saw_active_during_extract.clone();
+    let probe_inactive = saw_inactive_during_extract.clone();
+    let mut render_sub = SubApp::new();
+    render_sub.set_extract(move |main, _render| {
+        probe_active.store(
+            main.get::<Camera>(active_cam).unwrap().is_active,
+            Ordering::SeqCst,
+        );
+        probe_inactive.store(
+            main.get::<Camera>(inactive_cam).unwrap().is_active,
+            Ordering::SeqCst,
+        );
+    });
+    app.insert_sub_app(RenderApp, render_sub);
+    super::install_on_demand_render(&mut app);
+
+    let run_extract = |app: &mut App| {
+        let bevy::app::SubApps { main, sub_apps } = app.sub_apps_mut();
+        sub_apps
+            .get_mut(&RenderApp.intern())
+            .unwrap()
+            .extract(main.world_mut());
+    };
+
+    // Idle: active_cam is suppressed ONLY inside extract, then immediately restored in MainWorld.
+    let change_tick_before = app
+        .world()
+        .entity(active_cam)
+        .get_ref::<Camera>()
+        .unwrap()
+        .last_changed();
+    run_extract(&mut app);
+    assert!(
+        !saw_active_during_extract.load(Ordering::SeqCst),
+        "idle extract sees offscreen camera inactive"
+    );
+    assert!(
+        !saw_inactive_during_extract.load(Ordering::SeqCst),
+        "already-inactive camera stays inactive"
+    );
+    assert!(
+        app.world().get::<Camera>(active_cam).unwrap().is_active,
+        "main-world active camera restored immediately after extract"
+    );
+    assert!(
+        !app.world().get::<Camera>(inactive_cam).unwrap().is_active,
+        "already-inactive camera is not accidentally activated"
+    );
+    assert_eq!(
+        app.world()
+            .entity(active_cam)
+            .get_ref::<Camera>()
+            .unwrap()
+            .last_changed(),
+        change_tick_before,
+        "extract suppression bypasses change detection"
+    );
+
+    // While CaptureInFlight is present, extract keeps the camera active.
+    app.insert_resource(super::CaptureInFlight::for_test_at(
+        PathBuf::from("/tmp/on-demand-test.png"),
+        0,
+    ));
+    run_extract(&mut app);
+    assert!(
+        saw_active_during_extract.load(Ordering::SeqCst),
+        "capture in flight wakes camera extraction"
+    );
+    assert!(
+        !saw_inactive_during_extract.load(Ordering::SeqCst),
+        "already-inactive camera still inactive during capture"
+    );
+
+    // After CaptureInFlight clears, ON_DEMAND_GRACE_FRAMES stay awake, then it sleeps again.
+    app.world_mut().remove_resource::<super::CaptureInFlight>();
+    for _ in 0..super::ON_DEMAND_GRACE_FRAMES {
+        run_extract(&mut app);
+        assert!(
+            saw_active_during_extract.load(Ordering::SeqCst),
+            "grace frames stay awake"
+        );
+    }
+    run_extract(&mut app);
+    assert!(
+        !saw_active_during_extract.load(Ordering::SeqCst),
+        "returns to sleep once grace window expires"
+    );
+
+    // Plain capture waits for `ready_cameras` when waking from on-demand sleep.
+    let pending = super::PendingPipelines::default();
+    pending
+        .rendered
+        .store(super::RENDER_STARTUP_FRAMES, Ordering::Relaxed);
+    app.insert_resource(pending.clone());
+    assert!(
+        !super::active_capture_cameras_ready(app.world()),
+        "sleeping (empty ready_cameras) defers plain capture for 1 fresh frame"
+    );
+    pending
+        .ready_cameras
+        .lock()
+        .unwrap()
+        .insert(active_cam.to_bits(), super::CAMERA_READY_FRAMES - 1);
+    assert!(
+        !super::active_capture_cameras_ready(app.world()),
+        "1 pass after wake still waits for GPU light clustering"
+    );
+    pending
+        .ready_cameras
+        .lock()
+        .unwrap()
+        .insert(active_cam.to_bits(), super::CAMERA_READY_FRAMES);
+    assert!(
+        super::active_capture_cameras_ready(app.world()),
+        "ready once active capture camera completed CAMERA_READY_FRAMES passes with 0 waiting pipelines"
     );
 }

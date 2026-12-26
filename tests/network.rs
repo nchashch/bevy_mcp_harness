@@ -590,7 +590,10 @@ fn mcp_tools_do_what_they_say() {
         let meta: Value = serde_json::from_str(plated["result"]["content"][0]["text"].as_str().unwrap()).unwrap_or_else(|_| panic!("{plated}"));
         assert!(meta.get("warnings").is_none_or(|w| w.as_array().is_some_and(Vec::is_empty)), "{meta}");
         let plate_svg = std::fs::read_to_string(dir.join("6-plate-annotated.svg")).unwrap();
-        assert!(plate_svg.contains(">served_app at abcdef12<"), "{plate_svg}");
+        assert!(
+            plate_svg.contains(">served_app at abcdef12 · frame ") && plate_svg.contains(" · +"),
+            "{plate_svg}"
+        );
         assert!(plate_svg.contains(">annotated by Test &lt;Model&gt;<"), "{plate_svg}");
         assert!(plate_svg.contains(&format!("bevy_mcp_harness {}", bevy_mcp_harness::HARNESS_VERSION.replace('<', "&lt;").replace('>', "&gt;"))), "{plate_svg}");
         let plate_drawn = image::open(dir.join("6-plate-annotated.png")).unwrap().to_rgb8();

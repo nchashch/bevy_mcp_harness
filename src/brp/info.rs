@@ -66,6 +66,8 @@ pub(crate) fn client_info_method(
         "screenshots_dir": crate::brp::screenshots_dir(world).map(|dir| dir.display().to_string()),
         "screenshots_available": rendering,
         "rendering": rendering,
+        "render_on_demand": world.contains_resource::<OnDemandRenderActive>(),
+        "render_frames_drawn": render_frames_drawn(world),
         "target_size": world
             .get_resource::<CaptureTarget>()
             .and_then(|target| {

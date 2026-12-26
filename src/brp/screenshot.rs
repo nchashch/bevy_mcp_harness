@@ -51,12 +51,32 @@ pub(crate) fn keep_warming_up(world: &World, frames: u32, what: &str) -> bool {
 pub(crate) struct PendingPipelines {
     pub(crate) waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     pub(crate) rendered: std::sync::Arc<std::sync::atomic::AtomicU32>,
-    /// Main-world entity bits of every `ExtractedCamera` that completed a `Render` pass
-    /// (after `QueueSweep` and `Render`) with `waiting_pipelines() == 0`. Used by
-    /// `screenshot {view}` to wait for the actual render-ready condition rather than a fixed
-    /// frame count.
-    pub(crate) ready_cameras: std::sync::Arc<std::sync::Mutex<Vec<u64>>>,
+    /// Total render passes executed with at least one active `ExtractedCamera`. Stays constant
+    /// while on-demand offscreen rendering is sleeping between captures.
+    pub(crate) frames_drawn: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    /// Consecutive `Render` passes (with `waiting_pipelines() == 0`) each main-world camera
+    /// entity (`Entity::to_bits`) has completed without interruption. A camera absent from a
+    /// pass (e.g. while on-demand rendering sleeps, or while `ids`/camera capture deactivates
+    /// it) drops out and restarts from 0 on wake. Requiring [`CAMERA_READY_FRAMES`] ensures
+    /// both pipeline compilation and Bevy 0.20's GPU light-clustering readback have settled
+    /// before capturing (1 frame after wake missed point lights in `the_ids_view_names_every_pixel`).
+    pub(crate) ready_cameras: std::sync::Arc<std::sync::Mutex<HashMap<u64, u32>>>,
 }
+
+/// Consecutive `waiting == 0` render passes a camera must complete after spawn or wake before
+/// a plain/`view` capture reads back its output: frame 1 extracts the camera and runs initial
+/// GPU light clustering (`ExtractedClusterConfig`), frame 2 populates cluster index lists.
+pub(crate) const CAMERA_READY_FRAMES: u32 = 2;
+
+/// Marker inserted when on-demand offscreen rendering is installed on `RenderApp` (see
+/// [`install_on_demand_render`]).
+#[derive(Resource, Clone, Copy, Debug)]
+pub(crate) struct OnDemandRenderActive;
+
+/// Frames after a capture finishes before on-demand offscreen rendering puts cameras back to
+/// sleep: covers back-to-back captures (e.g. plain + `physics`) and restore-frame cleanup
+/// without re-sleeping in between.
+pub(crate) const ON_DEMAND_GRACE_FRAMES: u32 = 4;
 
 /// Render frames a capture waits for after start-up, before "no pipelines compiling" is
 /// believed: the first frame queues the scene's pipelines, the next ones report them.
@@ -85,23 +105,183 @@ pub(crate) fn mirror_pending_pipelines(app: &mut App) {
                 pending
                     .waiting
                     .store(waiting, std::sync::atomic::Ordering::Relaxed);
-                let rendered = &pending.rendered;
-                if rendered.load(std::sync::atomic::Ordering::Relaxed) < RENDER_STARTUP_FRAMES {
-                    rendered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let has_cameras = !cameras.is_empty();
+                if has_cameras {
+                    pending
+                        .frames_drawn
+                        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let rendered = &pending.rendered;
+                    if rendered.load(std::sync::atomic::Ordering::Relaxed) < RENDER_STARTUP_FRAMES {
+                        rendered.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
                 }
                 let mut ready = pending
                     .ready_cameras
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                ready.clear();
-                if waiting == 0 {
-                    ready.extend(cameras.iter().map(|main| main.id().to_bits()));
+                if waiting == 0 && has_cameras {
+                    let present: HashSet<u64> =
+                        cameras.iter().map(|main| main.id().to_bits()).collect();
+                    ready.retain(|bits, _| present.contains(bits));
+                    for bits in present {
+                        let streak = ready.entry(bits).or_insert(0);
+                        *streak = streak.saturating_add(1);
+                    }
+                } else {
+                    ready.clear();
                 }
             },
         )
             .in_set(RenderSystems::Cleanup),
     );
     app.insert_resource(pending);
+}
+
+/// Total render frames executed with at least one active extracted camera (0 without a render
+/// sub-app). Reported by `game/client_info` (`render_frames_drawn`).
+pub(crate) fn render_frames_drawn(world: &World) -> u64 {
+    world
+        .get_resource::<PendingPipelines>()
+        .map_or(0, |pending| {
+            pending
+                .frames_drawn
+                .load(std::sync::atomic::Ordering::Relaxed)
+        })
+}
+
+/// Installs the on-demand offscreen rendering gate on `RenderApp` (called from
+/// `Plugin::finish` when rendering is enabled in an offscreen mode and
+/// `McpHarnessConfig::render_on_demand` is true).
+///
+/// Wraps `RenderApp`'s `extract` callback so that whenever no capture is in flight (and the
+/// post-capture [`ON_DEMAND_GRACE_FRAMES`] window has elapsed), cameras targeting
+/// [`CaptureTarget`] are temporarily marked `is_active = false` *without* triggering change
+/// detection for the duration of `ExtractSchedule`, then immediately restored to `true` before
+/// `extract` returns.
+///
+/// Why this works cleanly:
+/// - Main-world systems (`camera_system`, `bevy_ui` layout, `bevy_picking`,
+///   `entities_on_screen`, `cameras`, host camera controllers) always observe the real
+///   `Camera::is_active == true`.
+/// - `ExtractSchedule` still runs for `AssetEvent`s (`Mesh`, `Image`, `Shader`, `Material`), so
+///   levels loaded while sleeping never drop asset events.
+/// - With zero `ExtractedCamera`s in the render world, `RenderGraph` executes zero 3D/2D/shadow
+///   passes (near-zero lavapipe CPU), `TextureCache` frees unused `ViewTarget`/depth/MSAA
+///   textures after 3 idle frames, and shader pipelines stay uncompiled until the first
+///   `screenshot` call.
+pub(crate) fn install_on_demand_render(app: &mut App) {
+    use bevy::render::RenderApp;
+    let Some(render_app) = app.get_sub_app_mut(RenderApp) else {
+        return;
+    };
+    let mut inner_extract = render_app.take_extract();
+    let mut grace_remaining: u32 = 0;
+    render_app.set_extract(move |main_world, render_world| {
+        let capture_active = main_world.contains_resource::<CaptureInFlight>()
+            || main_world
+                .query_filtered::<(), With<Screenshot>>()
+                .iter(main_world)
+                .next()
+                .is_some();
+        let should_render = if capture_active {
+            grace_remaining = ON_DEMAND_GRACE_FRAMES;
+            true
+        } else if grace_remaining > 0 {
+            grace_remaining -= 1;
+            true
+        } else {
+            false
+        };
+
+        if should_render {
+            if let Some(extract) = inner_extract.as_mut() {
+                extract(main_world, render_world);
+            }
+            return;
+        }
+
+        let target_id = main_world
+            .get_resource::<CaptureTarget>()
+            .map(|target| target.0.id());
+        let mut suppressed: Vec<Entity> = Vec::new();
+        if let Some(target_id) = target_id {
+            let mut cameras = main_world.query::<(Entity, &mut Camera, &RenderTarget)>();
+            for (entity, mut camera, target) in cameras.iter_mut(main_world) {
+                if camera.is_active
+                    && matches!(target, RenderTarget::Image(image) if image.handle.id() == target_id)
+                {
+                    camera.bypass_change_detection().is_active = false;
+                    suppressed.push(entity);
+                }
+            }
+        }
+
+        if let Some(extract) = inner_extract.as_mut() {
+            extract(main_world, render_world);
+        }
+
+        for entity in suppressed {
+            if let Some(mut camera) = main_world.get_mut::<Camera>(entity) {
+                camera.bypass_change_detection().is_active = true;
+            }
+        }
+    });
+    app.insert_resource(OnDemandRenderActive);
+    info!(
+        "on-demand offscreen rendering enabled: cameras render only during captures \
+         (--render-continuous to disable)"
+    );
+}
+
+/// Whether all active cameras on the capture surface are ready for an immediate plain capture.
+/// Always true without a render app (unit tests). When [`OnDemandRenderActive`] is present,
+/// requires every active camera on the capture target to have resolved `target_info` AND
+/// completed a `Render` pass with zero waiting pipelines (`ready_cameras`), so waking from
+/// sleep always draws a fresh, fully-compiled frame before spawning `Screenshot`.
+pub(crate) fn active_capture_cameras_ready(world: &World) -> bool {
+    let Some(pending) = world.get_resource::<PendingPipelines>() else {
+        return true;
+    };
+    if !render_warm(world) {
+        return false;
+    }
+    if !world.contains_resource::<OnDemandRenderActive>() {
+        return true;
+    }
+    let capture_id = super::curtain::capture_image(world).map(|img| img.handle.id());
+    let ready = pending
+        .ready_cameras
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    for entity in world.iter_entities() {
+        let Some(camera) = entity.get::<Camera>() else {
+            continue;
+        };
+        if !camera.is_active {
+            continue;
+        }
+        let Some(target) = entity.get::<RenderTarget>() else {
+            continue;
+        };
+        let on_target = match (capture_id, target) {
+            (Some(id), RenderTarget::Image(image)) => image.handle.id() == id,
+            (None, RenderTarget::Window(WindowRef::Primary)) => true,
+            _ => false,
+        };
+        if !on_target {
+            continue;
+        }
+        if camera.computed.target_info.is_none()
+            || ready
+                .get(&entity.id().to_bits())
+                .copied()
+                .unwrap_or(0)
+                < CAMERA_READY_FRAMES
+        {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether `camera` has resolved its render target on the main world AND completed a
@@ -126,7 +306,10 @@ fn view_camera_ready(world: &World, camera: Entity) -> bool {
         .ready_cameras
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .contains(&bits)
+        .get(&bits)
+        .copied()
+        .unwrap_or(0)
+        >= CAMERA_READY_FRAMES
 }
 
 /// Render pipelines still compiling as of the last render frame (0 without a render app).
@@ -202,12 +385,24 @@ impl CaptureRecords {
     }
 }
 
+/// Real elapsed seconds since app startup (`Time<Real>`, falling back to `Time`), rounded to
+/// 10 ms. Recorded in every capture's sidecar and used by the annotation provenance stamp.
+pub(crate) fn elapsed_secs_since_startup(world: &World) -> Option<f64> {
+    world
+        .get_resource::<Time<Real>>()
+        .map(Time::elapsed_secs_f64)
+        .or_else(|| world.get_resource::<Time>().map(Time::elapsed_secs_f64))
+        .filter(|secs| secs.is_finite() && *secs >= 0.0)
+        .map(|secs| (secs * 100.0).round() / 100.0)
+}
+
 /// Records the frame a capture shows (see [`CaptureRecords`]), and its view (`debug_view`:
 /// `plain`, `depth`, …) — the files of one overlay Capture were otherwise told apart only by
 /// their order and size.
 fn record_capture(world: &mut World, path: &Path) {
     // The game's frame, as notes and logs have it (`GameFrame`).
     let frame = Some(crate::game_frame::now(world));
+    let elapsed_secs = elapsed_secs_since_startup(world);
     let view = world
         .get_resource::<CaptureInFlight>()
         .filter(|in_flight| in_flight.path == path)
@@ -224,6 +419,7 @@ fn record_capture(world: &mut World, path: &Path) {
     let utc_ms = crate::run::unix_ms();
     let record = json!({
         "frame": frame,
+        "elapsed_secs": elapsed_secs,
         "utc_ms": utc_ms,
         "utc": crate::run::iso_utc(utc_ms),
         "debug_view": view,
@@ -440,7 +636,7 @@ pub(crate) fn plain_capture_runner(world: &mut World) {
     };
     let ready = match wait_camera {
         Some(camera) => view_camera_ready(world, camera),
-        None => render_warm(world),
+        None => active_capture_cameras_ready(world),
     };
     if !ready && frames < MAX_WARMUP_FRAMES {
         return;
@@ -695,7 +891,7 @@ pub(crate) fn screenshot_start_method(
         // compiling (see [`PendingPipelines`]).
         DebugView::Plain
             if !is_temp_view
-                && render_warm(world)
+                && active_capture_cameras_ready(world)
                 && !world.contains_resource::<DeferPlainCaptures>() =>
         {
             spawn_plain_capture(world, path);
@@ -713,7 +909,9 @@ pub(crate) fn screenshot_start_method(
             None
         }
         DebugView::Plain if render_warm(world) => {
-            // Harness UI is on screen: one frame for it to hide.
+            // Either harness UI is hiding (one frame), or on-demand rendering just woke from
+            // sleep and needs one render pass to draw a fresh frame and verify zero waiting
+            // pipelines.
             world.insert_resource(PendingPlainCapture {
                 path,
                 frames: 0,
