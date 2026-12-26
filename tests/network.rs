@@ -712,6 +712,33 @@ fn mcp_tools_do_what_they_say() {
         assert_eq!(call("game/keyboard", json!({"reset": true})).await["released"], json!(2));
         assert_eq!(call("game/gamepad", json!({"input": "reset"})).await["released"], json!(1));
 
+        // Turn-based `input_sequence`: resumes if paused, runs steps, re-pauses, and returns
+        // post-turn `state` and `observed` entities in one call.
+        tool(&mut mcp, "time_control", json!({"action": "pause"})).await;
+        let turn = tool(
+            &mut mcp,
+            "input_sequence",
+            json!({
+                "steps": [{"keyboard": {"key": "KeyB", "tap": true}}, {"ticks": 3}],
+                "pause_after": true,
+                "observe": {"name_contains": "fuzz_cube", "values": ["Transform"]},
+            }),
+        )
+        .await;
+        assert_eq!(turn["steps_executed"], json!(2), "{turn}");
+        assert_eq!(turn["paused"], json!(true), "{turn}");
+        assert!(turn["state"].is_object(), "{turn}");
+        assert_eq!(turn["observed"]["total"], json!(1), "{turn}");
+        assert!(
+            turn["observed"]["entities"][0]["values"]["Transform"].is_object(),
+            "{turn}"
+        );
+        assert_eq!(
+            tool(&mut mcp, "time_control", json!({"action": "status"})).await["paused"],
+            json!(true)
+        );
+        tool(&mut mcp, "time_control", json!({"action": "resume"})).await;
+
         let moved = tool(&mut mcp, "mouse_input", json!({"input": "move_to", "x": 10, "y": 20})).await;
         assert_eq!((moved["x"].as_f64(), moved["y"].as_f64()), (Some(10.0), Some(20.0)));
 

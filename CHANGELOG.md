@@ -70,6 +70,11 @@ The design history behind these changes lives in
 
 ### Added
 
+- **`input_sequence` turn-based mode (`pause_after`, `include_state`, `observe`)**: setting
+  `pause_after: true` turns `input_sequence` into one atomic offline turn — resumes if paused,
+  executes timed device inputs in real time (staying synchronized with networked game servers
+  via `HarnessTimeEvent`), pauses again (even on step failure), and returns post-turn `state`
+  and optional `observed` entity component values (`find_entities`) in the same response.
 - **`HarnessTimeEvent`**: Bevy `Event` (`Paused { stepping }`, `Resumed { stepping }`,
   `SpeedChanged { speed }`) triggered whenever the harness changes `Time<Virtual>` — via MCP
   `time_control`/`step_frames`, the F4 playtest overlay (open/close, Pause, Resume, Step), or

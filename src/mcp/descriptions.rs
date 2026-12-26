@@ -15,7 +15,7 @@ pub(super) const INSTRUCTIONS: &str = "\
     mouse_input; wait with wait_until; end the game with exit_game. More tools come in groups — enable_tools lists them: \
     scene (cameras, entities_on_screen, click_entity, aim_at), world (find_entities, inspect), \
     time (time_control, step_frames: pause, step exact frames with scripted input), \
-    input (gamepad_input, input_sequence), checks (game_assert, plan_check), report (annotate: \
+    input (gamepad_input, input_sequence: timed inputs or turn-based with pause_after + observe), checks (game_assert, plan_check), report (annotate: \
     draw on a screenshot for a human, utc_now), human (post_instructions, read_notes, \
     wait_for_human: collaborate with a person in the playtest overlay). Several games on one \
     machine listen on consecutive \
@@ -183,8 +183,12 @@ pub(super) const INPUT_SEQUENCE: &str = "\
     Run device inputs with timing in one call: `steps`, each a call ({\"keyboard\": {…}}, \
     {\"gamepad\": {…}}, {\"mouse\": {…}} — that tool's arguments) or a wait ({\"ticks\": 60} ≈ \
     1 s). Inputs stay held as the sequence leaves them — release explicitly, or press with \
-    tap: true (released hold_frames, 2, frames later). At most 3600 \
-    ticks. For frame-exact input on a paused game use step_frames inputs.";
+    tap: true (released hold_frames, 2, frames later). At most 3600 ticks. Set \
+    `pause_after: true` for turn-based play (resumes if paused, runs steps in real time, \
+    pauses again, and returns `state`; also works across networked client/server pause sync). \
+    Optional `include_state` and `observe` ({with, name_contains, values, limit}) return \
+    post-turn state and entity values in the same response. For frame-exact deterministic \
+    stepping on a single-process game use step_frames.";
 
 /// `game_assert`.
 pub(super) const GAME_ASSERT: &str = "\
@@ -246,7 +250,8 @@ pub(super) const INSPECT: &str = "\
 pub(super) const TIME_CONTROL: &str = "\
     The game clock: pause (gameplay that reads Time freezes; rendering, UI and these tools \
     keep working), resume, speed (0.25 = quarter speed), status → {paused, speed, \
-    elapsed_secs, frame, stepping}. Pause to think, then step_frames.";
+    elapsed_secs, frame, stepping}. Pause to think, then step_frames (single-process) or \
+    input_sequence with pause_after: true (real-time / networked turns).";
 
 /// `step_frames`.
 pub(super) const STEP_FRAMES: &str = "\

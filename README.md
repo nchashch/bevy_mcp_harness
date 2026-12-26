@@ -5,8 +5,8 @@ Let an AI agent play your [Bevy](https://bevyengine.org) game.
 `bevy_mcp_harness` is a Bevy plugin that opens your running game to AI agents such as Claude
 Code. Through a set of [MCP](https://modelcontextprotocol.io) tools, an agent can read
 your UI as structured data, click buttons, type into text fields, press keys, move the mouse,
-take screenshots, inspect and edit the game world, and pause the game to step through it one
-frame at a time. It works on a normal windowed game, and also on a headless one with no window
+take screenshots, inspect the game world, and pause the game to step through it one
+frame at a time or in offline turns. It works on a normal windowed game, and also on a headless one with no window
 or GPU at all.
 
 > **For development and QA builds only.** The plugin gives anything on your machine control of
@@ -57,8 +57,8 @@ the things only pixels can show: layout bugs, missing textures, lighting.
 - **Verifying changes while you work.** After a coding agent edits a menu or a mechanic, it can
   run the game and confirm that the change does what it was meant to.
 - **Reproducing bugs.** Pause, step frame by frame, inspect any entity, set up exact
-  situations (teleport the player, set a health value), and repeat a run with the same result
-  each time.
+  situations (via custom host tools like a teleport or level skip), and repeat a run with
+  the same result each time.
 - **Automated checks without a GPU.** In render-less mode, the game runs on a CI machine with
   no graphics. UI layout, clicks, input and game logic all still work.
 - **Exploring a game you don't know.** List the entities, read their components, see what each
@@ -126,7 +126,7 @@ agent plays it too.
 | | Tools | What they do |
 |---|---|---|
 | **See** | `ui_tree` | Every UI element on screen: its text, its exact visible rectangle, whether it's clickable, and widget state. Widget state means a text field's contents, a slider's value, whether a checkbox is checked, and what has focus. Rows scrolled out of view are left out unless asked for (`include_hidden`, with the side they went out on). Reading again after a change returns only what changed. |
-| | `screenshot` | A capture of the frame, optionally cropped or downscaled to save tokens. Every capture comes with the game state and the positions of objects on screen. With `marks`, every object and clickable element is numbered on the image, with a table of where each number is. |
+| | `screenshot` | A capture of the frame, optionally cropped or downscaled to save tokens, or taken from an arbitrary 3D viewpoint (`view`) without a second observer client. Every capture comes with the game state and the positions of objects on screen. With `marks`, every object and clickable element is numbered on the image, with a table of where each number is. |
 | | `game_state` | Your game's own summary of its state, if you register one. Otherwise, every `State<T>` and your game's reflected resources (score, wave, settings). |
 | | `logs` | What the game logged since the agent last asked: warnings and errors by default. |
 | | `entities_on_screen`, `cameras` | Where each named 3D or 2D object is on screen, and where the cameras are. |
@@ -135,12 +135,12 @@ agent plays it too.
 | | `aim_at` | Turn a mouse-look camera onto an object, correcting until it is centered. |
 | | `type_text` | Type a string, including capitals, punctuation, Enter and Backspace, optionally clearing the field first. |
 | | `keyboard_input`, `mouse_input`, `gamepad_input` | Real input events: keys, mouse buttons and movement, the scroll wheel, a virtual gamepad. The game can't tell them apart from a person's input. A `tap` presses and releases after an exact number of frames. |
-| | `input_sequence` | A timed series of inputs in one call (a combo, a held key). |
+| | `input_sequence` | A timed series of inputs in one call (a combo, a held key). With `pause_after: true` and `observe`, runs as one atomic offline turn (resumes, executes inputs in real time, pauses again, and returns post-turn state and entity values). |
 | **Check** | `wait_until`, `game_assert` | Wait for a condition, then check expectations against the game state, the UI or any reflected value, server-side, in one call. A wait can count frames instead of milliseconds. |
 | | `plan_check` | Check a planned series of tool calls ahead of time: each tool exists, its arguments fit its schema, and the game would accept it now. |
 | **Control time** | `time_control` | Pause, resume, or slow the game down. Menus, input and rendering keep working while the game is paused. |
 | | `step_frames` | Run exactly N frames, then pause again, like a tool-assisted speedrun. Inputs can be scripted for exact frames, values recorded on every frame, and the step can stop on the frame a condition comes true. Returns the new state and, optionally, a screenshot. |
-| **The world** | `find_entities`, `inspect` | Find entities by name or component, read any component or resource (or one field of it). Covers any type that derives `Reflect`. Reading only: an agent changes the game by playing it, or with shortcuts the game offers as its own tools. |
+| **The world** | `find_entities`, `inspect` | Find entities by name or component (and batch-read up to 16 component values inline with `values`), or read any component or resource (or one field of it). Covers any type that derives `Reflect`. Reading only: an agent changes the game by playing it, or with shortcuts the game offers as its own tools. |
 | **Report** | `annotate`, `utc_now` | Draw boxes, arrows and text on a copy of a screenshot to show a person what the agent found, positioned on the objects and UI elements the capture recorded; read the current time in UTC for dates in reports. |
 | **Help** | `identify`, `client_info`, `read_guide`, `enable_tools` | What this game instance supports, the agent guides compiled into the plugin, and more tools. |
 | **End** | `exit_game` | End the game, so the run records its end as a closed window does. So do Ctrl+C and `kill`. |
@@ -267,7 +267,7 @@ app.add_plugins(BevyMcpHarnessPlugin {
     config: McpHarnessConfig {
         offscreen: OffscreenMode::Owned(DEFAULT_OFFSCREEN_SIZE), // render into a 1280×800 image
         no_render: false,                                        // true: no GPU at all
-        ..McpHarnessConfig::from_env() // reads --brp-port N, --mcp-port N, --no-render
+        ..McpHarnessConfig::from_env() // reads --mcp-port N, --no-render, --no-listener, …
     },
 });
 ```
@@ -343,6 +343,10 @@ The harness works with any Bevy game. A few habits make agents noticeably better
   an agent plays your game the way a person does. A teleport, a level skip or god mode is a
   method you register (`register_game_method`) with a tool that calls it (`HarnessTool`),
   typed and named by you; replay runs it again at the frame it ran.
+- **Observe clock transitions when networked.** `HarnessTimeEvent` (`Paused`, `Resumed`,
+  `SpeedChanged`) fires whenever MCP `time_control`/`step_frames`, turn-based
+  `input_sequence`, F4 overlay, or F5 quick capture changes `Time<Virtual>` — attach an
+  observer to mirror pause/resume to a game server or real-time audio.
 - **Name things.** A `Name` component on a widget or an entity gives the agent a stable handle
   to use: `click_node {"text_contains": "name_field"}`.
 - **Use real widgets.** Classic `Button` + `Interaction` buttons and the `bevy_ui_widgets`
@@ -441,7 +445,7 @@ The full method reference, the playtesting playbook and the design records live 
 
 ### Cargo features
 
-All features are off by default.
+Only `record` is enabled by default (`default-features = false` turns it off).
 
 | Feature | What it enables |
 |---|---|

@@ -747,6 +747,21 @@ pub struct StepFramesParams {
     pub until: Option<Value>,
 }
 
+/// Entity observation query for `input_sequence`'s `observe` parameter (same semantics as
+/// `find_entities`, returned inline under `observed` after the sequence finishes).
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub struct ObserveEntitiesParams {
+    /// Entities must carry every component listed (short names, e.g. `["Cube"]`).
+    pub with: Option<Vec<String>>,
+    /// Substring match on `Name` (case-insensitive).
+    pub name_contains: Option<String>,
+    /// Reflected component values to include inline per match (up to 16 short names,
+    /// e.g. `["Position", "LinearVelocity"]`).
+    pub values: Option<Vec<String>>,
+    /// Max matches returned (default 50, max 200).
+    pub limit: Option<usize>,
+}
+
 /// The `input_sequence` tool's parameters.
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub struct InputSequenceParams {
@@ -756,6 +771,17 @@ pub struct InputSequenceParams {
     pub steps: Vec<serde_json::Value>,
     /// Milliseconds per tick for `ticks` steps. Default 16.7 (60 Hz), clamped 1..=1000.
     pub tick_ms: Option<f64>,
+    /// Turn-based mode: resume the clock if paused before running `steps`, then pause it again
+    /// afterwards (even on step error). Triggers `HarnessTimeEvent` so networked hosts can
+    /// pause/unpause their server in lockstep. Defaults `include_state` to `true` and omits
+    /// the verbose per-step echo on success.
+    pub pause_after: Option<bool>,
+    /// Include the post-sequence `game_state` snapshot under `state`. Defaults to `true` when
+    /// `pause_after` is `true`, otherwise `false`.
+    pub include_state: Option<bool>,
+    /// Query matching world entities (`find_entities`) after the sequence finishes (and after
+    /// pausing when `pause_after` is `true`) and return the result under `observed`.
+    pub observe: Option<ObserveEntitiesParams>,
 }
 
 /// `input_sequence` limits: steps per call, and the total of all `ticks` waits.
@@ -2718,13 +2744,28 @@ impl GameTools {
     }
 
     /// Scripted device-mock input with internal timing: one call instead of a chain of mock
-    /// calls with sleeps between them.
+    /// calls with sleeps between them. With `pause_after: true`, runs as an atomic offline
+    /// turn: resumes if paused, runs `steps` in wall-clock time, pauses again, and returns
+    /// post-turn `state` (and optional `observed` entities).
     #[rmcp::tool(description = descriptions::INPUT_SEQUENCE)]
     async fn input_sequence(
         &self,
-        Parameters(InputSequenceParams { steps, tick_ms }): Parameters<InputSequenceParams>,
+        Parameters(InputSequenceParams {
+            steps,
+            tick_ms,
+            pause_after,
+            include_state,
+            observe,
+        }): Parameters<InputSequenceParams>,
     ) -> Result<CallToolResult, ErrorData> {
         let (tick, plan) = plan_sequence(&steps, tick_ms)?;
+        let turn = pause_after == Some(true);
+        let want_state = include_state.unwrap_or(turn);
+
+        if turn {
+            self.brp(&self.method("time"), json!({"action": "resume"}))
+                .await?;
+        }
 
         let mut executed = Vec::new();
         let started = std::time::Instant::now();
@@ -2736,6 +2777,11 @@ impl GameTools {
                 }
                 SequenceStep::Device(device, params) => {
                     if let Err(err) = self.brp(&self.method(&device), params).await {
+                        if turn {
+                            let _ = self
+                                .brp(&self.method("time"), json!({"action": "pause"}))
+                                .await;
+                        }
                         // A failed step is a tool error the agent reads, with what already ran —
                         // presses from earlier steps are still held.
                         let response = json!({
@@ -2753,11 +2799,41 @@ impl GameTools {
                 }
             }
         }
-        let response = json!({
+        if turn {
+            self.brp(&self.method("time"), json!({"action": "pause"}))
+                .await?;
+        }
+        let mut response = json!({
             "steps_executed": executed.len(),
             "elapsed_ms": started.elapsed().as_millis() as u64,
-            "steps": executed,
         });
+        if turn {
+            response["paused"] = json!(true);
+        } else {
+            response["steps"] = json!(executed);
+        }
+        if want_state {
+            response["state"] = self.brp(&self.method("state"), json!({})).await?;
+        }
+        if let Some(ObserveEntitiesParams {
+            with,
+            name_contains,
+            values,
+            limit,
+        }) = observe
+        {
+            response["observed"] = self
+                .brp(
+                    &self.method("find"),
+                    json!({
+                        "with": with,
+                        "name_contains": name_contains,
+                        "values": values,
+                        "limit": limit,
+                    }),
+                )
+                .await?;
+        }
         Self::text_result(response)
     }
 
